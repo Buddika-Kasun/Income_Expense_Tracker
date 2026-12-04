@@ -1,0 +1,546 @@
+import { motion } from 'motion/react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Info,
+  LayoutGrid,
+  Plus,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { CardEvalContext, evaluateBuilderKpi } from '../lib/cardBuilder';
+import { formatCurrency } from '../lib/formatters';
+import { SortButton, useTableSort } from '../lib/tableSort';
+import {
+  BillingCycleItem,
+  CategoryPivotRow,
+  ChartVariant,
+  CustomTypeItem,
+  CycleAnalyticsPayload,
+  CycleEntryItem,
+  DashboardWidgetItem,
+  FinancialPlanItem,
+  MatrixPayload,
+  OverallAnalyticsPayload,
+  SafeCardConfig,
+  UserPreferences,
+} from '../shared/types';
+import { CardBuilderModal } from './CardBuilderModal';
+import { DynamicChartCard } from './DynamicChartCard';
+
+interface OverviewViewProps {
+  analytics: CycleAnalyticsPayload | null;
+  overall: OverallAnalyticsPayload;
+  cycles: BillingCycleItem[];
+  entries: CycleEntryItem[];
+  types: CustomTypeItem[];
+  matrix: MatrixPayload;
+  plans: FinancialPlanItem[];
+  preferences: UserPreferences;
+  widgets: DashboardWidgetItem[];
+  isDark: boolean;
+  onUpdateWidgets: (next: DashboardWidgetItem[]) => Promise<void>;
+  onAddWidget: (payload: {
+    kind: 'KPI' | 'CHART';
+    title: string;
+    chartType: ChartVariant;
+    colSpan: number;
+    config: SafeCardConfig;
+  }) => Promise<void>;
+  onDeleteWidget: (id: number) => Promise<void>;
+  onResetWidgets: () => Promise<void>;
+  onOpenQuickEntry: () => void;
+}
+
+export function OverviewView({
+  analytics,
+  overall,
+  cycles,
+  entries,
+  types,
+  matrix,
+  plans,
+  preferences,
+  widgets,
+  isDark,
+  onUpdateWidgets,
+  onAddWidget,
+  onDeleteWidget,
+  onResetWidgets,
+  onOpenQuickEntry,
+}: OverviewViewProps) {
+  const [editMode, setEditMode] = useState(false);
+  const [builderOpen, setBuilderOpen] = useState(false);
+
+  const evalCtx: CardEvalContext = {
+    cycles,
+    entries,
+    types,
+    matrix,
+    plans,
+    analytics,
+    overall,
+    preferences,
+  };
+
+  const catAccessors = useMemo(
+    () => ({
+      name: (r: CategoryPivotRow) => r.name,
+      amount: (r: CategoryPivotRow) => r.amount,
+      shareOfOutflowPct: (r: CategoryPivotRow) => r.shareOfOutflowPct,
+      shareOfIncomePct: (r: CategoryPivotRow) => r.shareOfIncomePct,
+    }),
+    []
+  );
+
+  const {
+    sortedRows: sortedOverallCategories,
+    sortKey: catSortKey,
+    sortDir: catSortDir,
+    toggleSort: toggleCatSort,
+  } = useTableSort(overall.overallCategoryPivot, catAccessors, 'amount', 'desc');
+
+  if (!analytics) {
+    return (
+      <div className="p-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-center space-y-3">
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          No billing cycles exist yet. Create your first pay cycle or add a transaction to begin.
+        </p>
+        <button
+          type="button"
+          onClick={onOpenQuickEntry}
+          className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs cursor-pointer"
+        >
+          Log First Entry
+        </button>
+      </div>
+    );
+  }
+
+  const moveWidget = (id: number, direction: -1 | 1) => {
+    const idx = widgets.findIndex((w) => w.id === id);
+    const target = idx + direction;
+    if (idx < 0 || target < 0 || target >= widgets.length) return;
+    const copy = [...widgets];
+    const [removed] = copy.splice(idx, 1);
+    copy.splice(target, 0, removed);
+    onUpdateWidgets(copy.map((w, i) => ({ ...w, sortOrder: i })));
+  };
+
+  const changeChartType = (id: number, chartType: ChartVariant) => {
+    const next = widgets.map((w) => (w.id === id ? { ...w, chartType } : w));
+    onUpdateWidgets(next);
+  };
+
+  const changeColSpan = (id: number, colSpan: number) => {
+    const next = widgets.map((w) => (w.id === id ? { ...w, colSpan } : w));
+    onUpdateWidgets(next);
+  };
+
+  const toggleVisibility = (id: number) => {
+    const next = widgets.map((w) => (w.id === id ? { ...w, isVisible: !w.isVisible } : w));
+    onUpdateWidgets(next);
+  };
+
+  const resolveKpiContent = (w: DashboardWidgetItem) => {
+    if (w.config?.source === 'builder') {
+      const res = evaluateBuilderKpi(w.config, evalCtx);
+      return {
+        value: res.formattedValue,
+        sub: res.subtitle,
+        tone: 'text-slate-900 dark:text-white',
+      };
+    }
+
+    const metric = String(w.config?.metric || w.widgetKey);
+    if (metric === 'overall_income') {
+      return {
+        value: formatCurrency(overall.totalIncome, preferences),
+        sub: `Across ${overall.totalCycles} cycles · Avg ${formatCurrency(overall.avgCycleIncome, preferences)}/cycle`,
+        tone: 'text-emerald-600 dark:text-emerald-400',
+      };
+    }
+    if (metric === 'overall_outflow') {
+      return {
+        value: formatCurrency(overall.totalOutflow, preferences),
+        sub: `${overall.totalEntries} total entries · Avg ${formatCurrency(overall.avgCycleOutflow, preferences)}/cycle`,
+        tone: 'text-slate-900 dark:text-white',
+      };
+    }
+    if (metric === 'overall_consumption') {
+      return {
+        value: formatCurrency(overall.totalConsumption, preferences),
+        sub: `Excludes savings · Avg ${formatCurrency(overall.avgCycleConsumption, preferences)}/cycle`,
+        tone: 'text-pink-600 dark:text-pink-400',
+      };
+    }
+    if (metric === 'overall_savings') {
+      return {
+        value: formatCurrency(overall.totalSavings, preferences),
+        sub: `${overall.overallSavingsRatePct}% overall savings rate`,
+        tone: 'text-sky-600 dark:text-sky-400',
+      };
+    }
+    if (metric === 'overall_balance') {
+      return {
+        value: formatCurrency(overall.netRemaining, preferences),
+        sub: `${overall.runningCycles} running · ${overall.closedCycles} closed cycles`,
+        tone:
+          overall.netRemaining >= 0
+            ? 'text-emerald-600 dark:text-emerald-400'
+            : 'text-red-600 dark:text-red-400',
+      };
+    }
+    if (metric === 'overall_good_days') {
+      return {
+        value: `${overall.overallGoodDaysPct}%`,
+        sub: `${overall.overallGoodDays} Good Days across ${overall.overallTotalDays} tracked days`,
+        tone: 'text-emerald-600 dark:text-emerald-400',
+      };
+    }
+    if (metric === 'overall_matrix') {
+      return {
+        value: formatCurrency(overall.matrixGrandTotalPaid, preferences),
+        sub: `${formatCurrency(overall.matrixPlannedMonthly, preferences)}/mo planned · ${formatCurrency(overall.matrixUnpaidCurrentMonth, preferences)} pending`,
+        tone: 'text-amber-600 dark:text-amber-400',
+      };
+    }
+    if (metric === 'overall_plans') {
+      return {
+        value: `${overall.plansCompletionPct}%`,
+        sub: `${formatCurrency(overall.plansTotalSaved, preferences)} of ${formatCurrency(overall.plansTotalTarget, preferences)} saved`,
+        tone: 'text-violet-600 dark:text-violet-400',
+      };
+    }
+
+    return {
+      value: formatCurrency(overall.netRemaining, preferences),
+      sub: 'Overall metric',
+      tone: 'text-slate-900 dark:text-white',
+    };
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Overall Workspace Header & Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="font-display text-lg font-semibold">Overall Financial Analytics</h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Aggregated across {overall.totalCycles} pay cycles, {matrix.items.length} recurring
+            obligations, and {plans.length} financial goals. Open any Ledger for cycle-level
+            breakdowns.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setEditMode((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              editMode
+                ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+            <span>{editMode ? 'Done Editing' : 'Customize Layout'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setBuilderOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 text-xs font-semibold hover:opacity-95 transition-opacity cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Create Card</span>
+          </button>
+
+          {editMode && (
+            <button
+              type="button"
+              onClick={onResetWidgets}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset Layout</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Hidden widgets tray in edit mode */}
+      {editMode && widgets.some((w) => !w.isVisible) && (
+        <div className="p-4 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/50 flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-slate-500 mr-2">Hidden Cards:</span>
+          {widgets
+            .filter((w) => !w.isVisible)
+            .map((w) => (
+              <button
+                key={w.id}
+                type="button"
+                onClick={() => toggleVisibility(w.id)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-700 dark:text-slate-300 hover:border-emerald-500 cursor-pointer"
+              >
+                <Eye className="w-3 h-3" />
+                <span>Show {w.title}</span>
+              </button>
+            ))}
+        </div>
+      )}
+
+      {/* Customizable Overall Bento Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+        {widgets
+          .filter((w) => w.isVisible)
+          .map((widget) => {
+            if (widget.kind === 'CHART') {
+              return (
+                <DynamicChartCard
+                  key={widget.id}
+                  widget={widget}
+                  analytics={analytics}
+                  overall={overall}
+                  cycles={cycles}
+                  entries={entries}
+                  types={types}
+                  matrix={matrix}
+                  plans={plans}
+                  preferences={preferences}
+                  isDark={isDark}
+                  editMode={editMode}
+                  onChangeChartType={changeChartType}
+                  onChangeSpan={changeColSpan}
+                  onMove={moveWidget}
+                  onToggleVisibility={toggleVisibility}
+                  onDelete={onDeleteWidget}
+                />
+              );
+            }
+
+            const kpi = resolveKpiContent(widget);
+            const spanClass =
+              widget.colSpan >= 4
+                ? 'md:col-span-2 xl:col-span-4'
+                : widget.colSpan === 3
+                  ? 'md:col-span-2 xl:col-span-3'
+                  : widget.colSpan === 2
+                    ? 'md:col-span-2 xl:col-span-2'
+                    : 'md:col-span-1 xl:col-span-1';
+
+            return (
+              <motion.div
+                layout
+                key={widget.id}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.22 }}
+                className={`${spanClass} rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 flex flex-col justify-between gap-2.5`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    {widget.title}
+                  </span>
+
+                  {editMode && (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => moveWidget(widget.id, -1)}
+                        aria-label="Move card earlier"
+                        className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => moveWidget(widget.id, 1)}
+                        aria-label="Move card later"
+                        className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                      >
+                        <ChevronRight className="w-3 h-3" />
+                      </button>
+                      <select
+                        value={widget.colSpan}
+                        onChange={(e) => changeColSpan(widget.id, Number(e.target.value))}
+                        aria-label="KPI width"
+                        className="px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-transparent text-[10px] font-mono"
+                      >
+                        <option value={1}>1c</option>
+                        <option value={2}>2c</option>
+                        <option value={3}>3c</option>
+                        <option value={4}>4c</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => toggleVisibility(widget.id)}
+                        aria-label="Hide KPI"
+                        className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-amber-500 cursor-pointer"
+                      >
+                        <EyeOff className="w-3 h-3" />
+                      </button>
+                      {widget.widgetKey.startsWith('custom_') && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteWidget(widget.id)}
+                          aria-label="Delete KPI"
+                          className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-500 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className={`font-mono text-2xl font-bold tracking-tight tabular-nums ${kpi.tone}`}>
+                  {kpi.value}
+                </div>
+
+                <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  {kpi.sub}
+                </div>
+              </motion.div>
+            );
+          })}
+      </div>
+
+      {/* Overall Category Leaderboard & Smart Insights */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+        <div className="xl:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="font-display text-sm font-semibold">
+              Overall Category Leaderboard (All Cycles)
+            </h3>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              {overall.overallCategoryPivot.length} categories
+            </span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                  <th className="py-2 font-medium">
+                    <SortButton
+                      label="Type"
+                      active={catSortKey === 'name'}
+                      direction={catSortDir}
+                      onClick={() => toggleCatSort('name')}
+                    />
+                  </th>
+                  <th className="py-2 font-medium text-right">
+                    <SortButton
+                      label="Total Spend"
+                      align="right"
+                      active={catSortKey === 'amount'}
+                      direction={catSortDir}
+                      onClick={() => toggleCatSort('amount')}
+                    />
+                  </th>
+                  <th className="py-2 font-medium text-right">
+                    <SortButton
+                      label="% of Outflow"
+                      align="right"
+                      active={catSortKey === 'shareOfOutflowPct'}
+                      direction={catSortDir}
+                      onClick={() => toggleCatSort('shareOfOutflowPct')}
+                    />
+                  </th>
+                  <th className="py-2 font-medium text-right">
+                    <SortButton
+                      label="% of Income"
+                      align="right"
+                      active={catSortKey === 'shareOfIncomePct'}
+                      direction={catSortDir}
+                      onClick={() => toggleCatSort('shareOfIncomePct')}
+                    />
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
+                {sortedOverallCategories.map((row) => (
+                  <tr key={row.typeId} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                    <td className="py-2.5 pr-3">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="w-2.5 h-2.5 rounded-sm shrink-0"
+                          style={{ backgroundColor: row.color }}
+                        />
+                        <span className="font-medium text-slate-900 dark:text-slate-100">
+                          {row.name}
+                        </span>
+                        <span className="text-slate-400">· {row.entryCount}</span>
+                      </div>
+                    </td>
+                    <td className="py-2.5 text-right font-mono tabular-nums font-medium">
+                      {formatCurrency(row.amount, preferences)}
+                    </td>
+                    <td className="py-2.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                      {row.shareOfOutflowPct}%
+                    </td>
+                    <td className="py-2.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                      {row.shareOfIncomePct}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="xl:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="font-display text-sm font-semibold">Smart Suggestions</h3>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              {analytics.insights.length} active insights
+            </span>
+          </div>
+
+          <div className="space-y-3">
+            {analytics.insights.map((ins) => (
+              <div
+                key={ins.id}
+                className="p-3.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {ins.severity === 'positive' ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                    ) : ins.severity === 'warning' || ins.severity === 'alert' ? (
+                      <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                    ) : (
+                      <Info className="w-4 h-4 text-sky-500 shrink-0" />
+                    )}
+                    <span>{ins.title}</span>
+                  </div>
+                  {ins.metricLabel && (
+                    <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                      {ins.metricLabel}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed pl-6">
+                  {ins.message}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {builderOpen && (
+        <CardBuilderModal
+          ctx={evalCtx}
+          onClose={() => setBuilderOpen(false)}
+          onCreate={onAddWidget}
+        />
+      )}
+    </div>
+  );
+}

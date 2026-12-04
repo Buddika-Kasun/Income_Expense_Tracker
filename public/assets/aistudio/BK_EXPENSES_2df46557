@@ -1,0 +1,10 @@
+,Fixed Expenses,,,,,
+,,,,,,
+Item,Value,Months,,,,Total 
+,,Oct -2026,Nov -2026,Dec -2026,,
+Savings,"Rs20,000.00",TRUE,TRUE,FALSE,,"Rs40,000.00"
+Manika - Saving,"Rs2,000.00",TRUE,FALSE,FALSE,,"Rs2,000.00"
+Home bills,"Rs15,000.00",TRUE,FALSE,FALSE,,"Rs15,000.00"
+Home,"Rs20,000.00",,FALSE,FALSE,,Rs0.00
+,,,,,,
+Total ,"Rs57,000.00","Rs37,000.00","Rs20,000.00",Rs0.00,,"Rs57,000.00"

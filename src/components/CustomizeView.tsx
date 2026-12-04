@@ -1,0 +1,523 @@
+import { ArrowDown, ArrowUp, Plus, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import {
+  AVAILABLE_ICON_NAMES,
+  CURATED_COLORS,
+  getTypeIcon,
+} from '../lib/formatters';
+import {
+  CustomTypeItem,
+  TypeNature,
+  UserPreferences,
+  UserProfile,
+} from '../shared/types';
+
+interface CustomizeViewProps {
+  user: UserProfile;
+  preferences: UserPreferences;
+  types: CustomTypeItem[];
+  onUpdatePreferences: (patch: Partial<UserPreferences>) => Promise<void>;
+  onCreateType: (payload: {
+    kind: TypeNature;
+    name: string;
+    color: string;
+    icon: string;
+  }) => Promise<void>;
+  onUpdateType: (id: number, patch: Partial<CustomTypeItem>) => Promise<void>;
+  onDeleteType: (id: number) => Promise<void>;
+  onResetWidgets: () => Promise<void>;
+  onClaimInitialRoles?: () => Promise<void>;
+}
+
+export function CustomizeView({
+  user,
+  preferences,
+  types,
+  onUpdatePreferences,
+  onCreateType,
+  onUpdateType,
+  onDeleteType,
+  onResetWidgets,
+  onClaimInitialRoles,
+}: CustomizeViewProps) {
+  const [newName, setNewName] = useState('');
+  const [newKind, setNewKind] = useState<TypeNature>('EXPENSE');
+  const [newColor, setNewColor] = useState('#10b981');
+  const [newIcon, setNewIcon] = useState('Tag');
+  const [typeError, setTypeError] = useState<string | null>(null);
+
+  const [symbol, setSymbol] = useState(preferences.currencySymbol);
+  const [code, setCode] = useState(preferences.currencyCode);
+  const [claimingRoles, setClaimingRoles] = useState(false);
+  const [claimError, setClaimError] = useState<string | null>(null);
+
+  const handleAddType = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim()) return;
+    setTypeError(null);
+    try {
+      await onCreateType({
+        kind: newKind,
+        name: newName.trim(),
+        color: newColor,
+        icon: newIcon,
+      });
+      setNewName('');
+    } catch (err: unknown) {
+      setTypeError(err instanceof Error ? err.message : 'Failed to create type');
+    }
+  };
+
+  const handleDeleteType = async (id: number) => {
+    setTypeError(null);
+    try {
+      await onDeleteType(id);
+    } catch (err: unknown) {
+      setTypeError(err instanceof Error ? err.message : 'Cannot delete type in use');
+    }
+  };
+
+  const handleReorderType = async (idx: number, dir: -1 | 1) => {
+    const target = idx + dir;
+    if (target < 0 || target >= types.length) return;
+    const current = types[idx];
+    const swap = types[target];
+    await Promise.all([
+      onUpdateType(current.id, { sortOrder: swap.sortOrder }),
+      onUpdateType(swap.id, { sortOrder: current.sortOrder }),
+    ]);
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Regional Formats, Theme & Pace Preferences */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4">
+          <h2 className="font-display text-base font-semibold">Currency & Date Formatting</h2>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-slate-500">Currency Symbol</label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={symbol}
+                  onChange={(e) => setSymbol(e.target.value)}
+                  maxLength={8}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => onUpdatePreferences({ currencySymbol: symbol, currencyCode: code })}
+                  className="px-3 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer shrink-0"
+                >
+                  Apply
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-slate-500">Currency Code</label>
+              <input
+                type="text"
+                value={code}
+                onChange={(e) => setCode(e.target.value.toUpperCase())}
+                maxLength={8}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              { code: 'LKR', sym: 'Rs' },
+              { code: 'USD', sym: '$' },
+              { code: 'EUR', sym: '€' },
+              { code: 'GBP', sym: '£' },
+              { code: 'JPY', sym: '¥' },
+            ].map((preset) => (
+              <button
+                key={preset.code}
+                type="button"
+                onClick={() => {
+                  setCode(preset.code);
+                  setSymbol(preset.sym);
+                  onUpdatePreferences({ currencyCode: preset.code, currencySymbol: preset.sym });
+                }}
+                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 text-xs font-mono hover:border-emerald-500 cursor-pointer"
+              >
+                {preset.sym} {preset.code}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-slate-500">Symbol Placement</label>
+              <select
+                value={preferences.currencyPlacement}
+                onChange={(e) =>
+                  onUpdatePreferences({
+                    currencyPlacement: e.target.value as 'prefix' | 'suffix',
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+              >
+                <option value="prefix">Prefix ({preferences.currencySymbol} 1,250)</option>
+                <option value="suffix">Suffix (1,250 {preferences.currencySymbol})</option>
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-slate-500">Decimal Precision</label>
+              <select
+                value={preferences.decimalPlaces}
+                onChange={(e) =>
+                  onUpdatePreferences({ decimalPlaces: Number(e.target.value) })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+              >
+                <option value={2}>2 decimals (.00)</option>
+                <option value={0}>Whole numbers (0 decimals)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-slate-500">Ledger Date Format</label>
+              <select
+                value={preferences.dateFormat}
+                onChange={(e) =>
+                  onUpdatePreferences({
+                    dateFormat: e.target.value as UserPreferences['dateFormat'],
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+              >
+                <option value="yyyy-MMM-dd">2026-Dec-03</option>
+                <option value="dd/MM/yyyy">03/12/2026</option>
+                <option value="yyyy-MM-dd">2026-12-03</option>
+                <option value="MMM d, yyyy">Dec 3, 2026</option>
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-slate-500">Matrix Month Format</label>
+              <select
+                value={preferences.matrixDateFormat}
+                onChange={(e) =>
+                  onUpdatePreferences({
+                    matrixDateFormat: e.target.value as UserPreferences['matrixDateFormat'],
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+              >
+                <option value="MMM -yyyy">Oct -2026</option>
+                <option value="MM/yyyy">10/2026</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Appearance & Behavior */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4">
+          <h2 className="font-display text-base font-semibold">Theme, Accent & Pace Engine</h2>
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-slate-500">Color Theme</label>
+            <div className="grid grid-cols-3 gap-2">
+              {(['dark', 'light', 'system'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => onUpdatePreferences({ theme: mode })}
+                  className={`py-2 rounded-lg border text-xs font-medium capitalize cursor-pointer ${
+                    preferences.theme === mode
+                      ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                      : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-slate-500">Primary Accent Color</label>
+            <div className="flex flex-wrap items-center gap-2">
+              {CURATED_COLORS.slice(0, 8).map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => onUpdatePreferences({ accentColor: c })}
+                  className={`w-7 h-7 rounded-full border-2 cursor-pointer transition-transform ${
+                    preferences.accentColor === c
+                      ? 'border-slate-900 dark:border-white scale-110'
+                      : 'border-transparent'
+                  }`}
+                  style={{ backgroundColor: c }}
+                />
+              ))}
+              <input
+                type="color"
+                value={preferences.accentColor}
+                onChange={(e) => onUpdatePreferences({ accentColor: e.target.value })}
+                aria-label="Custom accent color"
+                className="w-8 h-8 rounded cursor-pointer bg-transparent"
+              />
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-3">
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={preferences.includeSavingsInPace}
+                onChange={(e) =>
+                  onUpdatePreferences({ includeSavingsInPace: e.target.checked })
+                }
+                className="mt-1 rounded"
+              />
+              <div>
+                <div className="text-xs font-semibold">Include Savings in Cycle Pace</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  When enabled, fixed savings transfers count toward Salary Usage %. Turn off for
+                  Consumption-Only pace tracking.
+                </div>
+              </div>
+            </label>
+
+            <button
+              type="button"
+              onClick={onResetWidgets}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Restore Default Dashboard Layout</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Custom Types, Colors & Natures Manager */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4">
+        <div>
+          <h2 className="font-display text-base font-semibold">Custom Transaction Types & Colors</h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Create, rename, recolor, assign icons, and classify categories as Income, Expense, or
+            Savings.
+          </p>
+        </div>
+
+        <form
+          onSubmit={handleAddType}
+          className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800"
+        >
+          <input
+            type="text"
+            required
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="New type name (e.g. Investments, Freelance)"
+            className="sm:col-span-4 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
+          />
+          <select
+            value={newKind}
+            onChange={(e) => setNewKind(e.target.value as TypeNature)}
+            className="sm:col-span-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
+          >
+            <option value="EXPENSE">Expense</option>
+            <option value="INCOME">Income</option>
+            <option value="SAVINGS">Savings</option>
+          </select>
+          <select
+            value={newIcon}
+            onChange={(e) => setNewIcon(e.target.value)}
+            className="sm:col-span-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
+          >
+            {AVAILABLE_ICON_NAMES.map((icon) => (
+              <option key={icon} value={icon}>
+                {icon}
+              </option>
+            ))}
+          </select>
+          <div className="sm:col-span-2 flex items-center gap-2">
+            <input
+              type="color"
+              value={newColor}
+              onChange={(e) => setNewColor(e.target.value)}
+              aria-label="New type color"
+              className="w-9 h-9 rounded cursor-pointer bg-transparent"
+            />
+            <span className="text-xs font-mono text-slate-500">{newColor}</span>
+          </div>
+          <button
+            type="submit"
+            className="sm:col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Type</span>
+          </button>
+        </form>
+
+        {typeError && (
+          <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+            {typeError}
+          </div>
+        )}
+
+        <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
+          {types.map((t, idx) => {
+            const Icon = getTypeIcon(t.icon);
+            return (
+              <div
+                key={t.id}
+                className="py-3 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-3 min-w-[200px] flex-1">
+                  <div
+                    className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: `${t.color}20`, color: t.color }}
+                  >
+                    <Icon className="w-4 h-4" />
+                  </div>
+                  <input
+                    type="text"
+                    defaultValue={t.name}
+                    onBlur={(e) => {
+                      if (e.target.value.trim() && e.target.value.trim() !== t.name) {
+                        onUpdateType(t.id, { name: e.target.value.trim() });
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-md border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-emerald-500 bg-transparent text-sm font-medium focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <select
+                    value={t.kind}
+                    onChange={(e) =>
+                      onUpdateType(t.id, { kind: e.target.value as TypeNature })
+                    }
+                    aria-label={`Nature for ${t.name}`}
+                    className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
+                  >
+                    <option value="INCOME">INCOME</option>
+                    <option value="EXPENSE">EXPENSE</option>
+                    <option value="SAVINGS">SAVINGS</option>
+                  </select>
+
+                  <select
+                    value={t.icon}
+                    onChange={(e) => onUpdateType(t.id, { icon: e.target.value })}
+                    aria-label={`Icon for ${t.name}`}
+                    className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
+                  >
+                    {AVAILABLE_ICON_NAMES.map((ic) => (
+                      <option key={ic} value={ic}>
+                        {ic}
+                      </option>
+                    ))}
+                  </select>
+
+                  <input
+                    type="color"
+                    value={t.color}
+                    onChange={(e) => onUpdateType(t.id, { color: e.target.value })}
+                    aria-label={`Color for ${t.name}`}
+                    className="w-7 h-7 rounded cursor-pointer bg-transparent"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => handleReorderType(idx, -1)}
+                    disabled={idx === 0}
+                    aria-label={`Move ${t.name} up`}
+                    className="p-1.5 rounded border border-slate-200 dark:border-slate-800 text-slate-500 disabled:opacity-30 cursor-pointer"
+                  >
+                    <ArrowUp className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleReorderType(idx, 1)}
+                    disabled={idx === types.length - 1}
+                    aria-label={`Move ${t.name} down`}
+                    className="p-1.5 rounded border border-slate-200 dark:border-slate-800 text-slate-500 disabled:opacity-30 cursor-pointer"
+                  >
+                    <ArrowDown className="w-3.5 h-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteType(t.id)}
+                    aria-label={`Delete ${t.name}`}
+                    className="p-1.5 rounded border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-red-500 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Admin & Developer Account Access */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-500" />
+            <h2 className="font-display text-base font-semibold">Admin & Developer Access</h2>
+          </div>
+          <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+            {[user.isAdmin ? 'Admin' : null, user.isDev ? 'Developer' : null]
+              .filter(Boolean)
+              .join(' · ') || 'Standard User'}
+          </span>
+        </div>
+
+        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+          Signed in as <span className="font-mono text-slate-700 dark:text-slate-200">{user.email}</span>.
+          Admin and Dev tabs appear automatically in both the sidebar and mobile bottom navigation
+          when your Gmail is listed in the server <span className="font-mono">ADMIN_EMAILS</span>{' '}
+          or <span className="font-mono">DEV_EMAILS</span> environment variables.
+        </p>
+
+        {claimError && (
+          <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+            {claimError}
+          </div>
+        )}
+
+        {user.canClaimInitialRoles && onClaimInitialRoles && (
+          <div className="pt-1 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800">
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              No environment allowlists are configured yet. You can claim one-time preview Admin &
+              Dev access for testing.
+            </span>
+            <button
+              type="button"
+              disabled={claimingRoles}
+              onClick={async () => {
+                setClaimingRoles(true);
+                setClaimError(null);
+                try {
+                  await onClaimInitialRoles();
+                } catch (err: unknown) {
+                  setClaimError(err instanceof Error ? err.message : 'Unable to claim roles');
+                } finally {
+                  setClaimingRoles(false);
+                }
+              }}
+              className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+            >
+              {claimingRoles ? 'Activating...' : 'Claim Preview Admin & Dev Access'}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

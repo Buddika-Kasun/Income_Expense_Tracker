@@ -1,0 +1,136 @@
+import { motion } from 'motion/react';
+import { ArrowRight, BarChart3, CalendarCheck2, Moon, SlidersHorizontal, Sun } from 'lucide-react';
+
+interface AuthGateProps {
+  onSignIn: () => Promise<void>;
+  loading: boolean;
+  error: string | null;
+  isDark: boolean;
+  onToggleTheme: () => void;
+}
+
+export function AuthGate({ onSignIn, loading, error, isDark, onToggleTheme }: AuthGateProps) {
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-[#090d14] text-slate-900 dark:text-slate-100 flex flex-col justify-between px-4 py-6 sm:px-8">
+      <header className="max-w-6xl w-full mx-auto flex items-center justify-between gap-8">
+        <span className="font-display text-xl font-bold tracking-tight whitespace-nowrap shrink-0">
+          FinPulse
+        </span>
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          aria-label="Toggle color theme"
+          className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        >
+          {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          <span>{isDark ? 'Light mode' : 'Dark mode'}</span>
+        </button>
+      </header>
+
+      <main className="max-w-5xl w-full mx-auto my-auto py-12 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.35 }}
+          className="lg:col-span-7 space-y-6"
+        >
+          <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400 tracking-wide">
+            Personal Pay-Cycle & Analytics Workspace
+          </p>
+          <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
+            Replace manual expense spreadsheets with live cycle intelligence.
+          </h1>
+          <p className="text-base text-slate-600 dark:text-slate-400 max-w-xl leading-relaxed">
+            Track salary-to-salary cycles, recurring monthly obligations, Good-Day discipline, and
+            cross-cycle comparisons—with full control over categories, colors, currencies, chart
+            types, and dashboard layout.
+          </p>
+
+          <div className="pt-2 flex flex-col sm:flex-row sm:items-center gap-4">
+            <button
+              type="button"
+              onClick={onSignIn}
+              disabled={loading}
+              className="inline-flex items-center justify-center gap-3 px-6 py-3.5 rounded-xl bg-slate-900 dark:bg-emerald-500 text-white dark:text-slate-950 font-semibold text-sm hover:opacity-95 active:scale-[0.99] transition-all disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27c3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10c5.35 0 9.25-3.67 9.25-9.09c0-1.15-.15-1.81-.15-1.81Z"
+                />
+              </svg>
+              <span>{loading ? 'Signing in...' : 'Continue with Google'}</span>
+              <ArrowRight className="w-4 h-4 shrink-0" />
+            </button>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              Includes pre-loaded salary cycle & TODO matrix starter workspace
+            </span>
+          </div>
+
+          {error && (
+            <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+              {error}
+            </div>
+          )}
+        </motion.div>
+
+        <motion.div
+          initial={{ opacity: 0, y: 16 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4, delay: 0.08 }}
+          className="lg:col-span-5 space-y-3"
+        >
+          <div className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+            <div className="flex items-start gap-3.5">
+              <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shrink-0">
+                <CalendarCheck2 className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="font-display text-sm font-semibold">Pay-Cycle & TODO Matrix</h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  Combine salary-to-salary ledgers with a cross-month recurring commitments grid
+                  supporting full, unpaid, and partial actual payments.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+            <div className="flex items-start gap-3.5">
+              <div className="p-2 rounded-lg bg-sky-500/10 text-sky-600 dark:text-sky-400 shrink-0">
+                <BarChart3 className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="font-display text-sm font-semibold">Pace, Good Days & Forecasting</h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  Track elapsed cycle days vs. salary usage, toggle savings out of pace alerts, and
+                  compare spending across cycles and months.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+            <div className="flex items-start gap-3.5">
+              <div className="p-2 rounded-lg bg-violet-500/10 text-violet-600 dark:text-violet-400 shrink-0">
+                <SlidersHorizontal className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="font-display text-sm font-semibold">Complete Layout Freedom</h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  Customize types, colors, currency & date formats, add KPI cards, switch chart
+                  types inline, and arrange your dashboard freely.
+                </p>
+              </div>
+            </div>
+          </div>
+        </motion.div>
+      </main>
+
+      <footer className="max-w-6xl w-full mx-auto text-xs text-slate-500 dark:text-slate-500 flex items-center justify-between">
+        <span>FinPulse Personal Finance</span>
+        <span>PostgreSQL-backed workspace</span>
+      </footer>
+    </div>
+  );
+}

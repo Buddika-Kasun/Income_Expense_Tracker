@@ -1,0 +1,1549 @@
+import { motion } from 'motion/react';
+import {
+  Activity,
+  AreaChart as AreaIcon,
+  BarChart2,
+  Download,
+  Lock,
+  Pencil,
+  PieChart as PieIcon,
+  Plus,
+  Printer,
+  Search,
+  Settings2,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Legend,
+  Line,
+  LineChart,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { formatCurrency, formatDisplayDate, getTypeIcon } from '../lib/formatters';
+import { SortButton, useTableSort } from '../lib/tableSort';
+import {
+  BillingCycleItem,
+  CategoryPivotRow,
+  ChartVariant,
+  CustomTypeItem,
+  CycleAnalyticsPayload,
+  CycleEntryItem,
+  CycleStatus,
+  DateExpenseRow,
+  TypeNature,
+  UserPreferences,
+} from '../shared/types';
+
+interface LedgerViewProps {
+  cycles: BillingCycleItem[];
+  selectedCycleId: number | null;
+  onSelectCycle: (id: number) => void;
+  analytics: CycleAnalyticsPayload | null;
+  entries: CycleEntryItem[];
+  types: CustomTypeItem[];
+  preferences: UserPreferences;
+  isDark: boolean;
+  onTogglePaceMode: (includeSavings: boolean) => void;
+  onCreateCycle: (payload: {
+    title: string;
+    startDate: string;
+    endDate?: string;
+    expectedEnd?: string;
+    status: CycleStatus;
+  }) => Promise<void>;
+  onUpdateCycle: (
+    cycleId: number,
+    payload: {
+      title: string;
+      startDate: string;
+      endDate?: string | null;
+      expectedEnd?: string;
+      status: CycleStatus;
+    }
+  ) => Promise<void>;
+  onCloseCycle: (
+    cycleId: number,
+    payload: {
+      endDate: string;
+      createNextCycle: boolean;
+      nextTitle: string;
+      rolloverBalance: number;
+    }
+  ) => Promise<void>;
+  onSaveEntry: (
+    cycleId: number,
+    payload: { id?: number; typeId: number; date: string; name: string; value: number; note: string }
+  ) => Promise<void>;
+  onDeleteEntry: (entryId: number) => Promise<void>;
+  onOpenImporter: () => void;
+}
+
+export function LedgerView({
+  cycles,
+  selectedCycleId,
+  onSelectCycle,
+  analytics,
+  entries,
+  types,
+  preferences,
+  isDark,
+  onTogglePaceMode,
+  onCreateCycle,
+  onUpdateCycle,
+  onCloseCycle,
+  onSaveEntry,
+  onDeleteEntry,
+  onOpenImporter,
+}: LedgerViewProps) {
+  const activeCycle =
+    cycles.find((c) => c.id === selectedCycleId) ||
+    cycles.find((c) => c.status === 'RUNNING') ||
+    cycles[0] ||
+    null;
+
+  const [search, setSearch] = useState('');
+  const [kindFilter, setKindFilter] = useState<'ALL' | TypeNature>('ALL');
+  const [typeFilter, setTypeFilter] = useState<string>('ALL');
+
+  // Inline chart type switchers for per-ledger analytics
+  const [typePieVariant, setTypePieVariant] = useState<'donut' | 'bar'>('donut');
+  const [typeBarVariant, setTypeBarVariant] = useState<ChartVariant>('bar');
+  const [dateChartVariant, setDateChartVariant] = useState<ChartVariant>('bar');
+
+  const [entryModalOpen, setEntryModalOpen] = useState(false);
+  const [editingEntry, setEditingEntry] = useState<CycleEntryItem | null>(null);
+  const [formDate, setFormDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [formName, setFormName] = useState('');
+  const [formValue, setFormValue] = useState('');
+  const [formTypeId, setFormTypeId] = useState<number>(types[0]?.id || 0);
+  const [formNote, setFormNote] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  // Create / Edit Cycle modal
+  const [cycleModalMode, setCycleModalMode] = useState<'create' | 'edit' | null>(null);
+  const [cycleTitle, setCycleTitle] = useState('');
+  const [cycleStart, setCycleStart] = useState('2026-12-01');
+  const [cycleEnd, setCycleEnd] = useState('');
+  const [cycleExpectedEnd, setCycleExpectedEnd] = useState('2027-01-01');
+  const [cycleStatus, setCycleStatus] = useState<CycleStatus>('RUNNING');
+
+  const [closeModalOpen, setCloseModalOpen] = useState(false);
+  const [closeDate, setCloseDate] = useState('2026-12-23');
+  const [createNext, setCreateNext] = useState(true);
+  const [nextTitle, setNextTitle] = useState('2026-Dec-23 to 2027-Jan-');
+  const [carryRollover, setCarryRollover] = useState(true);
+
+  const typeMap = useMemo(() => new Map(types.map((t) => [t.id, t])), [types]);
+
+  const cycleEntries = useMemo(() => {
+    if (!activeCycle) return [];
+    return entries.filter((e) => e.cycleId === activeCycle.id);
+  }, [entries, activeCycle]);
+
+  const filteredEntries = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return cycleEntries.filter((e) => {
+      if (kindFilter !== 'ALL' && e.entryKind !== kindFilter) return false;
+      if (typeFilter !== 'ALL' && String(e.typeId) !== typeFilter) return false;
+      if (q) {
+        const tName = typeMap.get(e.typeId)?.name.toLowerCase() || '';
+        const match =
+          e.name.toLowerCase().includes(q) ||
+          e.note.toLowerCase().includes(q) ||
+          tName.includes(q);
+        if (!match) return false;
+      }
+      return true;
+    });
+  }, [cycleEntries, kindFilter, typeFilter, search, typeMap]);
+
+  const typeWiseRaw = analytics?.typeWiseBreakdown || [];
+  const dateWiseRaw = analytics?.dateWiseExpenses || [];
+
+  const typeWiseAccessors = useMemo(
+    () => ({
+      name: (r: CategoryPivotRow) => r.name,
+      amount: (r: CategoryPivotRow) => r.amount,
+    }),
+    []
+  );
+  const {
+    sortedRows: sortedTypeWise,
+    sortKey: typeSortKey,
+    sortDir: typeSortDir,
+    toggleSort: toggleTypeSort,
+  } = useTableSort(typeWiseRaw, typeWiseAccessors, 'amount', 'desc');
+
+  const dateWiseAccessors = useMemo(
+    () => ({
+      date: (r: DateExpenseRow) => r.date,
+      amount: (r: DateExpenseRow) => r.amount,
+    }),
+    []
+  );
+  const {
+    sortedRows: sortedDateWise,
+    sortKey: dateSortKey,
+    sortDir: dateSortDir,
+    toggleSort: toggleDateSort,
+  } = useTableSort(dateWiseRaw, dateWiseAccessors, 'date', 'asc');
+
+  const entryAccessors = useMemo(
+    () => ({
+      date: (e: CycleEntryItem) => e.date,
+      name: (e: CycleEntryItem) => e.name,
+      type: (e: CycleEntryItem) => typeMap.get(e.typeId)?.name || 'Other',
+      note: (e: CycleEntryItem) => e.note,
+      value: (e: CycleEntryItem) => e.value,
+    }),
+    [typeMap]
+  );
+  const {
+    sortedRows: sortedEntries,
+    sortKey: entrySortKey,
+    sortDir: entrySortDir,
+    toggleSort: toggleEntrySort,
+  } = useTableSort(filteredEntries, entryAccessors, 'date', 'desc');
+
+  const totals = useMemo(() => {
+    let income = 0;
+    let outflow = 0;
+    let savings = 0;
+    for (const e of cycleEntries) {
+      if (e.entryKind === 'INCOME') income += e.value;
+      else {
+        outflow += e.value;
+        if (e.entryKind === 'SAVINGS') savings += e.value;
+      }
+    }
+    return { income, outflow, savings, remaining: income - outflow };
+  }, [cycleEntries]);
+
+  const openAddEntry = () => {
+    setEditingEntry(null);
+    setFormDate(new Date().toISOString().slice(0, 10));
+    setFormName('');
+    setFormValue('');
+    const defaultExpense = types.find((t) => t.kind === 'EXPENSE') || types[0];
+    setFormTypeId(defaultExpense?.id || 0);
+    setFormNote('');
+    setEntryModalOpen(true);
+  };
+
+  const openEditEntry = (entry: CycleEntryItem) => {
+    setEditingEntry(entry);
+    setFormDate(entry.date);
+    setFormName(entry.name);
+    setFormValue(String(entry.value));
+    setFormTypeId(entry.typeId);
+    setFormNote(entry.note);
+    setEntryModalOpen(true);
+  };
+
+  const openCreateCycleModal = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const dt = new Date(`${today}T00:00:00Z`);
+    dt.setUTCMonth(dt.getUTCMonth() + 1);
+    const nextMonth = dt.toISOString().slice(0, 10);
+    setCycleModalMode('create');
+    setCycleTitle(`${today} to ${nextMonth.slice(0, 8)}`);
+    setCycleStart(today);
+    setCycleEnd('');
+    setCycleExpectedEnd(nextMonth);
+    setCycleStatus('RUNNING');
+  };
+
+  const openEditCycleModal = () => {
+    if (!activeCycle) return;
+    setCycleModalMode('edit');
+    setCycleTitle(activeCycle.title);
+    setCycleStart(activeCycle.startDate);
+    setCycleEnd(activeCycle.endDate || '');
+    setCycleExpectedEnd(activeCycle.expectedEnd);
+    setCycleStatus(activeCycle.status);
+  };
+
+  const handleSaveEntrySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeCycle) return;
+    const val = Number(formValue);
+    if (!formName.trim() || !Number.isFinite(val) || val <= 0 || !formTypeId) return;
+    setSubmitting(true);
+    try {
+      await onSaveEntry(activeCycle.id, {
+        id: editingEntry?.id,
+        typeId: formTypeId,
+        date: formDate,
+        name: formName.trim(),
+        value: val,
+        note: formNote.trim(),
+      });
+      setEntryModalOpen(false);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const exportCsv = () => {
+    if (!activeCycle) return;
+    const rows = [
+      ['Date', 'Name', 'Type', 'Nature', 'Value', 'Note'],
+      ...filteredEntries.map((e) => [
+        e.date,
+        `"${e.name.replace(/"/g, '""')}"`,
+        `"${(typeMap.get(e.typeId)?.name || '').replace(/"/g, '""')}"`,
+        e.entryKind,
+        String(e.value),
+        `"${e.note.replace(/"/g, '""')}"`,
+      ]),
+    ];
+    const csv = rows.map((r) => r.join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${activeCycle.title.replace(/[^a-zA-Z0-9_-]/g, '_')}_ledger.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const gridStroke = isDark ? 'rgba(148, 163, 184, 0.12)' : 'rgba(15, 23, 42, 0.08)';
+  const tickColor = isDark ? '#94a3b8' : '#64748b';
+  const tooltipStyle = {
+    backgroundColor: isDark ? '#0f172a' : '#ffffff',
+    borderColor: isDark ? '#1e293b' : '#e2e8f0',
+    borderRadius: '10px',
+    fontSize: '12px',
+    color: isDark ? '#f8fafc' : '#0f172a',
+  };
+
+  const summary = analytics?.summary;
+  const typeWise = analytics?.typeWiseBreakdown || [];
+  const typeNonZero = typeWise.filter((t) => t.amount > 0);
+  const dateWise = analytics?.dateWiseExpenses || [];
+  const activeUsagePct = summary
+    ? preferences.includeSavingsInPace
+      ? summary.salaryUsagePct
+      : summary.consumptionUsagePct
+    : 0;
+
+  return (
+    <div className="space-y-6">
+      {/* Cycle Selector & Actions Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={activeCycle?.id || ''}
+            onChange={(e) => onSelectCycle(Number(e.target.value))}
+            aria-label="Select billing cycle"
+            className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-sm font-medium"
+          >
+            {cycles.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.title} [{c.status}]
+              </option>
+            ))}
+          </select>
+
+          {activeCycle && (
+            <button
+              type="button"
+              onClick={openEditCycleModal}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              <span>Edit Cycle</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={openCreateCycleModal}
+            className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+          >
+            + New Cycle
+          </button>
+
+          {activeCycle && activeCycle.status === 'RUNNING' && (
+            <button
+              type="button"
+              onClick={() => {
+                setCloseDate(activeCycle.expectedEnd);
+                setCloseModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 text-xs font-medium cursor-pointer whitespace-nowrap"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Close Cycle</span>
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 no-print">
+          <button
+            type="button"
+            onClick={onOpenImporter}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Import Sheet</span>
+          </button>
+          <button
+            type="button"
+            onClick={exportCsv}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Print PDF</span>
+          </button>
+          {activeCycle && (
+            <button
+              type="button"
+              onClick={openAddEntry}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold hover:opacity-95 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Entry</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Per-Ledger Analytics Section (Matching Reference Sheet Layout) */}
+      {activeCycle && summary && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                {activeCycle.title}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {formatDisplayDate(activeCycle.startDate, preferences.dateFormat)} to{' '}
+                {activeCycle.status === 'CLOSED' && activeCycle.endDate
+                  ? formatDisplayDate(activeCycle.endDate, preferences.dateFormat)
+                  : 'Current Date'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>{activeCycle.status}</span>
+            </div>
+
+            <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => onTogglePaceMode(true)}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  preferences.includeSavingsInPace
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Pace: With Savings
+              </button>
+              <button
+                type="button"
+                onClick={() => onTogglePaceMode(false)}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  !preferences.includeSavingsInPace
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Consumption Only
+              </button>
+            </div>
+          </div>
+
+          {/* Top Row: Summary Table (left) + 6 Discipline & Pace KPI Tiles (right) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between">
+                <span className="font-display text-xs font-semibold">Cycle Summary</span>
+                <span className="font-mono text-[11px] text-slate-500">
+                  {activeCycle.status === 'CLOSED' && activeCycle.endDate
+                    ? formatDisplayDate(activeCycle.endDate, preferences.dateFormat)
+                    : formatDisplayDate(new Date().toISOString().slice(0, 10), preferences.dateFormat)}
+                </span>
+              </div>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
+                <div className="px-4 py-2.5 flex items-center justify-between">
+                  <span className="text-slate-600 dark:text-slate-400">Total Income</span>
+                  <span className="font-mono tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
+                    {formatCurrency(summary.totalIncome, preferences)}
+                  </span>
+                </div>
+                <div className="px-4 py-2.5 flex items-center justify-between">
+                  <span className="text-slate-600 dark:text-slate-400">Total Expense</span>
+                  <span className="font-mono tabular-nums font-semibold">
+                    {formatCurrency(summary.totalOutflow, preferences)}
+                  </span>
+                </div>
+                <div className="px-4 py-3 flex items-center justify-between bg-slate-50/60 dark:bg-slate-900/40">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">Remaining</span>
+                  <span
+                    className={`font-mono tabular-nums font-bold text-sm ${
+                      summary.remainingBalance >= 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {formatCurrency(summary.remainingBalance, preferences)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="lg:col-span-8 grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  No of Days
+                </span>
+                <span className="font-mono text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">
+                  {summary.totalDays}
+                </span>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  No of Expenses Days
+                </span>
+                <span className="font-mono text-2xl font-bold tabular-nums text-rose-600 dark:text-rose-400 mt-1">
+                  {summary.expenseDays}
+                </span>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Good Days
+                </span>
+                <span className="font-mono text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
+                  {summary.goodDays}
+                </span>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Spent Days
+                </span>
+                <div className="flex items-baseline justify-between gap-2 mt-1">
+                  <span className="font-mono text-base font-semibold tabular-nums text-slate-700 dark:text-slate-300">
+                    {summary.totalDays}/{summary.expectedCycleDays}
+                  </span>
+                  <span className="font-mono text-xl font-bold tabular-nums">
+                    {summary.spentDaysPct}%
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  {preferences.includeSavingsInPace ? 'Salary Usage' : 'Consumption Usage'}
+                </span>
+                <span className="font-mono text-2xl font-bold tabular-nums text-sky-600 dark:text-sky-400 mt-1">
+                  {activeUsagePct}%
+                </span>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between">
+                <span
+                  className={`text-xs font-semibold ${
+                    summary.budgetStatus === 'OVER_BUDGET'
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {summary.budgetStatus === 'OVER_BUDGET'
+                    ? 'Over Budget'
+                    : summary.budgetStatus === 'UNDER_BUDGET'
+                      ? 'Under Budget'
+                      : 'On Track'}
+                </span>
+                <div className="flex items-baseline justify-between gap-2 mt-1">
+                  <span className="font-mono text-sm font-semibold tabular-nums">
+                    {Math.abs(summary.variancePct)}%
+                  </span>
+                  <span
+                    className={`font-mono text-base font-bold tabular-nums ${
+                      summary.budgetStatus === 'OVER_BUDGET'
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                    }`}
+                  >
+                    {formatCurrency(Math.abs(summary.varianceAmount), preferences)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Middle Row: Type wise Expenses Table + Pie Chart + Bar Chart */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            {/* Type wise Pivot Table */}
+            <div className="xl:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden flex flex-col justify-between">
+              <div>
+                <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between">
+                  <span className="font-display text-xs font-semibold">Type wise Expenses</span>
+                  <span className="text-[11px] text-slate-500">Sum of Value</span>
+                </div>
+                <div className="max-h-[260px] overflow-y-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="sticky top-0 bg-white dark:bg-[#111827] border-b border-slate-200 dark:border-slate-800">
+                      <tr>
+                        <th className="py-2 px-3.5 font-medium">
+                          <SortButton
+                            label="Type"
+                            active={typeSortKey === 'name'}
+                            direction={typeSortDir}
+                            onClick={() => toggleTypeSort('name')}
+                          />
+                        </th>
+                        <th className="py-2 px-3.5 font-medium text-right">
+                          <SortButton
+                            label="Amount"
+                            align="right"
+                            active={typeSortKey === 'amount'}
+                            direction={typeSortDir}
+                            onClick={() => toggleTypeSort('amount')}
+                          />
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                      {sortedTypeWise.map((row) => (
+                        <tr key={row.typeId} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                          <td className="py-2 px-3.5">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className="w-2.5 h-2.5 rounded-xs shrink-0"
+                                style={{ backgroundColor: row.color }}
+                              />
+                              <span className="truncate font-medium">{row.name}</span>
+                            </div>
+                          </td>
+                          <td className="py-2 px-3.5 text-right font-mono tabular-nums whitespace-nowrap">
+                            {formatCurrency(row.amount, preferences)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <div className="px-3.5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between text-xs font-bold">
+                <span>Grand Total</span>
+                <span className="font-mono tabular-nums">
+                  {formatCurrency(summary.totalOutflow, preferences)}
+                </span>
+              </div>
+            </div>
+
+            {/* Type wise Pie / Donut Chart */}
+            <div className="xl:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold">Type wise Share</h3>
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80">
+                  <button
+                    type="button"
+                    onClick={() => setTypePieVariant('donut')}
+                    className={`p-1 rounded-md cursor-pointer ${
+                      typePieVariant === 'donut'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white'
+                        : 'text-slate-500'
+                    }`}
+                    title="Donut Chart"
+                  >
+                    <PieIcon className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTypePieVariant('bar')}
+                    className={`p-1 rounded-md cursor-pointer ${
+                      typePieVariant === 'bar'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white'
+                        : 'text-slate-500'
+                    }`}
+                    title="Bar Chart"
+                  >
+                    <BarChart2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+              <div className="h-[240px] w-full">
+                {typeNonZero.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-500">
+                    No expenses logged yet
+                  </div>
+                ) : typePieVariant === 'donut' ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={typeNonZero}
+                        dataKey="amount"
+                        nameKey="name"
+                        cx="50%"
+                        cy="50%"
+                        innerRadius={45}
+                        outerRadius={80}
+                        paddingAngle={2}
+                      >
+                        {typeNonZero.map((entry) => (
+                          <Cell key={entry.typeId} fill={entry.color} stroke="none" />
+                        ))}
+                      </Pie>
+                      <Tooltip
+                        formatter={(v: unknown) => formatCurrency(Number(v), preferences)}
+                        contentStyle={tooltipStyle}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '11px' }} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={typeNonZero} layout="vertical" margin={{ left: 10, right: 12 }}>
+                      <CartesianGrid stroke={gridStroke} horizontal={false} />
+                      <XAxis type="number" tick={{ fill: tickColor, fontSize: 10 }} />
+                      <YAxis
+                        type="category"
+                        dataKey="name"
+                        tick={{ fill: tickColor, fontSize: 10 }}
+                        width={90}
+                      />
+                      <Tooltip
+                        formatter={(v: unknown) => formatCurrency(Number(v), preferences)}
+                        contentStyle={tooltipStyle}
+                      />
+                      <Bar dataKey="amount" radius={[0, 4, 4, 0]}>
+                        {typeNonZero.map((entry) => (
+                          <Cell key={entry.typeId} fill={entry.color} />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+
+            {/* Type wise Bar / Line / Area Chart */}
+            <div className="xl:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold">Type wise Expenses</h3>
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80">
+                  {(['bar', 'line', 'area'] as const).map((v) => {
+                    const Icon = v === 'bar' ? BarChart2 : v === 'line' ? Activity : AreaIcon;
+                    return (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => setTypeBarVariant(v)}
+                        className={`p-1 rounded-md cursor-pointer ${
+                          typeBarVariant === v
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white'
+                            : 'text-slate-500'
+                        }`}
+                        title={`${v} chart`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="h-[240px] w-full">
+                {typeWise.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-500">
+                    No types defined
+                  </div>
+                ) : typeBarVariant === 'line' ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={typeWise}>
+                      <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="name" tick={{ fill: tickColor, fontSize: 10 }} />
+                      <YAxis tick={{ fill: tickColor, fontSize: 10 }} width={56} />
+                      <Tooltip
+                        formatter={(v: unknown) => formatCurrency(Number(v), preferences)}
+                        contentStyle={tooltipStyle}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="amount"
+                        name="Amount"
+                        stroke={preferences.accentColor}
+                        strokeWidth={2}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                ) : typeBarVariant === 'area' ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={typeWise}>
+                      <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="name" tick={{ fill: tickColor, fontSize: 10 }} />
+                      <YAxis tick={{ fill: tickColor, fontSize: 10 }} width={56} />
+                      <Tooltip
+                        formatter={(v: unknown) => formatCurrency(Number(v), preferences)}
+                        contentStyle={tooltipStyle}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="amount"
+                        name="Amount"
+                        stroke={preferences.accentColor}
+                        fill={preferences.accentColor}
+                        fillOpacity={0.2}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={typeWise}>
+                      <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="name" tick={{ fill: tickColor, fontSize: 10 }} />
+                      <YAxis tick={{ fill: tickColor, fontSize: 10 }} width={56} />
+                      <Tooltip
+                        formatter={(v: unknown) => formatCurrency(Number(v), preferences)}
+                        contentStyle={tooltipStyle}
+                      />
+                      <Bar dataKey="amount" name="Expenses" radius={[4, 4, 0, 0]}>
+                        {typeWise.map((entry) => (
+                          <Cell key={entry.typeId} fill={entry.color} />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Row: Date wise Expenses Table + Date wise Chart */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className="xl:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden flex flex-col justify-between">
+              <div>
+                <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between">
+                  <span className="font-display text-xs font-semibold">Date wise Expenses</span>
+                  <span className="text-[11px] text-slate-500">SUM of Value</span>
+                </div>
+                <div className="max-h-[240px] overflow-y-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="sticky top-0 bg-white dark:bg-[#111827] border-b border-slate-200 dark:border-slate-800">
+                      <tr>
+                        <th className="py-2 px-3.5 font-medium">
+                          <SortButton
+                            label="Date"
+                            active={dateSortKey === 'date'}
+                            direction={dateSortDir}
+                            onClick={() => toggleDateSort('date')}
+                          />
+                        </th>
+                        <th className="py-2 px-3.5 font-medium text-right">
+                          <SortButton
+                            label="Amount"
+                            align="right"
+                            active={dateSortKey === 'amount'}
+                            direction={dateSortDir}
+                            onClick={() => toggleDateSort('amount')}
+                          />
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                      {sortedDateWise.map((d) => (
+                        <tr key={d.date} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                          <td className="py-2 px-3.5 font-mono text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            {formatDisplayDate(d.date, preferences.dateFormat)}
+                          </td>
+                          <td className="py-2 px-3.5 text-right font-mono tabular-nums font-medium whitespace-nowrap">
+                            {formatCurrency(d.amount, preferences)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <div className="px-3.5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between text-xs font-bold">
+                <span>Grand Total</span>
+                <span className="font-mono tabular-nums">
+                  {formatCurrency(summary.totalOutflow, preferences)}
+                </span>
+              </div>
+            </div>
+
+            <div className="xl:col-span-9 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-semibold">Date wise Expenses</h3>
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80">
+                  {(['bar', 'line', 'area'] as const).map((v) => {
+                    const Icon = v === 'bar' ? BarChart2 : v === 'line' ? Activity : AreaIcon;
+                    return (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => setDateChartVariant(v)}
+                        className={`p-1 rounded-md cursor-pointer ${
+                          dateChartVariant === v
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white'
+                            : 'text-slate-500'
+                        }`}
+                        title={`${v} chart`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="h-[240px] w-full">
+                {dateWise.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-500">
+                    No daily outflow entries in this cycle yet.
+                  </div>
+                ) : dateChartVariant === 'line' ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={dateWise}>
+                      <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="label" tick={{ fill: tickColor, fontSize: 11 }} />
+                      <YAxis tick={{ fill: tickColor, fontSize: 11 }} width={58} />
+                      <Tooltip
+                        formatter={(v: unknown) => formatCurrency(Number(v), preferences)}
+                        contentStyle={tooltipStyle}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="amount"
+                        name="Daily Spend"
+                        stroke="#c06c84"
+                        strokeWidth={2.2}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                ) : dateChartVariant === 'area' ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={dateWise}>
+                      <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="label" tick={{ fill: tickColor, fontSize: 11 }} />
+                      <YAxis tick={{ fill: tickColor, fontSize: 11 }} width={58} />
+                      <Tooltip
+                        formatter={(v: unknown) => formatCurrency(Number(v), preferences)}
+                        contentStyle={tooltipStyle}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="amount"
+                        name="Daily Spend"
+                        stroke="#c06c84"
+                        fill="#c06c84"
+                        fillOpacity={0.22}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={dateWise}>
+                      <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="label" tick={{ fill: tickColor, fontSize: 11 }} />
+                      <YAxis tick={{ fill: tickColor, fontSize: 11 }} width={58} />
+                      <Tooltip
+                        formatter={(v: unknown) => formatCurrency(Number(v), preferences)}
+                        contentStyle={tooltipStyle}
+                      />
+                      <Bar dataKey="amount" name="Daily Outflow" fill="#c06c84" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+        <div className="relative flex-1 min-w-[220px] max-w-md">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search ledger entries..."
+            className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800">
+            {(['ALL', 'INCOME', 'EXPENSE', 'SAVINGS'] as const).map((k) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setKindFilter(k)}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  kindFilter === k
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {k === 'ALL' ? 'All' : k.charAt(0) + k.slice(1).toLowerCase()}
+              </button>
+            ))}
+          </div>
+
+          <select
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+            aria-label="Filter by custom type"
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs"
+          >
+            <option value="ALL">All Categories</option>
+            {types.map((t) => (
+              <option key={t.id} value={String(t.id)}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Transactions Table */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
+        {filteredEntries.length === 0 ? (
+          <div className="p-10 text-center space-y-2">
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              No ledger entries match the current filters.
+            </p>
+            {activeCycle && (
+              <button
+                type="button"
+                onClick={openAddEntry}
+                className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
+              >
+                Add First Entry
+              </button>
+            )}
+          </div>
+        ) : (
+          <>
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                    <th className="py-3 px-4 font-medium">
+                      <SortButton
+                        label="Date"
+                        active={entrySortKey === 'date'}
+                        direction={entrySortDir}
+                        onClick={() => toggleEntrySort('date')}
+                      />
+                    </th>
+                    <th className="py-3 px-4 font-medium">
+                      <SortButton
+                        label="Description"
+                        active={entrySortKey === 'name'}
+                        direction={entrySortDir}
+                        onClick={() => toggleEntrySort('name')}
+                      />
+                    </th>
+                    <th className="py-3 px-4 font-medium">
+                      <SortButton
+                        label="Type"
+                        active={entrySortKey === 'type'}
+                        direction={entrySortDir}
+                        onClick={() => toggleEntrySort('type')}
+                      />
+                    </th>
+                    <th className="py-3 px-4 font-medium">
+                      <SortButton
+                        label="Note"
+                        active={entrySortKey === 'note'}
+                        direction={entrySortDir}
+                        onClick={() => toggleEntrySort('note')}
+                      />
+                    </th>
+                    <th className="py-3 px-4 font-medium text-right">
+                      <SortButton
+                        label="Amount"
+                        align="right"
+                        active={entrySortKey === 'value'}
+                        direction={entrySortDir}
+                        onClick={() => toggleEntrySort('value')}
+                      />
+                    </th>
+                    <th className="py-3 px-4 font-medium text-right no-print">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
+                  {sortedEntries.map((entry) => {
+                    const t = typeMap.get(entry.typeId);
+                    const Icon = getTypeIcon(t?.icon || 'Tag');
+                    return (
+                      <tr
+                        key={entry.id}
+                        className="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition-colors"
+                      >
+                        <td className="py-2.5 px-4 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          {formatDisplayDate(entry.date, preferences.dateFormat)}
+                        </td>
+                        <td className="py-2.5 px-4 font-medium text-slate-900 dark:text-slate-100">
+                          {entry.name}
+                        </td>
+                        <td className="py-2.5 px-4 text-xs whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                            <Icon
+                              className="w-3.5 h-3.5 shrink-0"
+                              style={{ color: t?.color || '#64748b' }}
+                            />
+                            <span>{t?.name || 'Other'}</span>
+                            <span className="text-slate-400">· {entry.entryKind.toLowerCase()}</span>
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-xs text-slate-500 dark:text-slate-400 max-w-xs truncate">
+                          {entry.note || '—'}
+                        </td>
+                        <td
+                          className={`py-2.5 px-4 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
+                            entry.entryKind === 'INCOME'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : entry.entryKind === 'SAVINGS'
+                                ? 'text-sky-600 dark:text-sky-400'
+                                : 'text-slate-900 dark:text-slate-100'
+                          }`}
+                        >
+                          {entry.entryKind === 'INCOME' ? '+' : '-'}
+                          {formatCurrency(entry.value, preferences)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap no-print">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditEntry(entry)}
+                              aria-label={`Edit ${entry.name}`}
+                              className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteEntry(entry.id)}
+                              aria-label={`Delete ${entry.name}`}
+                              className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/80">
+              {sortedEntries.map((entry) => {
+                const t = typeMap.get(entry.typeId);
+                return (
+                  <div key={entry.id} className="p-4 flex items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="font-medium text-sm text-slate-900 dark:text-slate-100 truncate">
+                        {entry.name}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
+                        <span>{formatDisplayDate(entry.date, preferences.dateFormat)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span style={{ color: t?.color }}>{t?.name || 'Other'}</span>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0 space-y-1">
+                      <div
+                        className={`font-mono text-sm font-semibold tabular-nums ${
+                          entry.entryKind === 'INCOME'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : entry.entryKind === 'SAVINGS'
+                              ? 'text-sky-600 dark:text-sky-400'
+                              : 'text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
+                        {entry.entryKind === 'INCOME' ? '+' : '-'}
+                        {formatCurrency(entry.value, preferences)}
+                      </div>
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openEditEntry(entry)}
+                          className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteEntry(entry.id)}
+                          className="text-xs text-red-500 cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Add / Edit Entry Modal */}
+      {entryModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+          >
+            <h3 className="font-display text-base font-semibold">
+              {editingEntry ? 'Edit Ledger Entry' : 'Add Ledger Entry'}
+            </h3>
+            <form onSubmit={handleSaveEntrySubmit} className="space-y-3.5">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-500">Date</label>
+                  <input
+                    type="date"
+                    required
+                    value={formDate}
+                    onChange={(e) => setFormDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-500">
+                    Amount ({preferences.currencySymbol})
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={formValue}
+                    onChange={(e) => setFormValue(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-500">Title / Item</label>
+                <input
+                  type="text"
+                  required
+                  value={formName}
+                  onChange={(e) => setFormName(e.target.value)}
+                  placeholder="e.g., Grocery Run, Salary, Savings Transfer"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-500">Type & Nature</label>
+                <select
+                  value={formTypeId}
+                  onChange={(e) => setFormTypeId(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                >
+                  {types.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.kind})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-500">Note (Optional)</label>
+                <input
+                  type="text"
+                  value={formNote}
+                  onChange={(e) => setFormNote(e.target.value)}
+                  placeholder="Extra context or receipt reference"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEntryModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {submitting ? 'Saving...' : editingEntry ? 'Update Entry' : 'Save Entry'}
+                </button>
+              </div>
+            </form>
+          </motion.div>
+        </div>
+      )}
+
+      {/* Create / Edit Cycle Modal */}
+      {cycleModalMode && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+          >
+            <h3 className="font-display text-base font-semibold">
+              {cycleModalMode === 'edit' ? 'Edit Pay Cycle' : 'Create New Pay Cycle'}
+            </h3>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!cycleStart) return;
+                if (cycleModalMode === 'edit' && activeCycle) {
+                  await onUpdateCycle(activeCycle.id, {
+                    title: cycleTitle.trim(),
+                    startDate: cycleStart,
+                    endDate: cycleStatus === 'CLOSED' ? cycleEnd || cycleExpectedEnd : null,
+                    expectedEnd: cycleExpectedEnd,
+                    status: cycleStatus,
+                  });
+                } else {
+                  await onCreateCycle({
+                    title: cycleTitle.trim(),
+                    startDate: cycleStart,
+                    endDate: cycleStatus === 'CLOSED' ? cycleEnd || cycleExpectedEnd : undefined,
+                    expectedEnd: cycleExpectedEnd,
+                    status: cycleStatus,
+                  });
+                }
+                setCycleModalMode(null);
+              }}
+              className="space-y-3.5"
+            >
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-500">Cycle Name</label>
+                <input
+                  type="text"
+                  required
+                  value={cycleTitle}
+                  onChange={(e) => setCycleTitle(e.target.value)}
+                  placeholder="e.g., 2026-Nov-23 to 2026-Dec-"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-500">Status</label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['RUNNING', 'CLOSED'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setCycleStatus(st)}
+                      className={`py-2 rounded-lg border text-xs font-medium cursor-pointer ${
+                        cycleStatus === st
+                          ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {st === 'RUNNING' ? 'Running (Uses Current Date)' : 'Closed (Fixed End Date)'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-500">Start Date</label>
+                  <input
+                    type="date"
+                    required
+                    value={cycleStart}
+                    onChange={(e) => setCycleStart(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  />
+                </div>
+
+                {cycleStatus === 'CLOSED' ? (
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-500">End Date</label>
+                    <input
+                      type="date"
+                      required
+                      value={cycleEnd}
+                      onChange={(e) => setCycleEnd(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-500">
+                      Expected Target End
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={cycleExpectedEnd}
+                      onChange={(e) => setCycleExpectedEnd(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {cycleStatus === 'RUNNING' && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Running cycles automatically calculate elapsed days using today&apos;s date—no end
+                  date is required until you close the cycle.
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCycleModalMode(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
+                >
+                  {cycleModalMode === 'edit' ? 'Save Cycle' : 'Create Cycle'}
+                </button>
+              </div>
+            </form>
+          </motion.div>
+        </div>
+      )}
+
+      {/* Close Cycle & Rollover Modal */}
+      {closeModalOpen && activeCycle && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+          >
+            <h3 className="font-display text-base font-semibold">Close Cycle & Rollover</h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Closing <strong>{activeCycle.title}</strong> locks its final date. Remaining balance:{' '}
+              <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                {formatCurrency(totals.remaining, preferences)}
+              </span>
+            </p>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await onCloseCycle(activeCycle.id, {
+                  endDate: closeDate,
+                  createNextCycle: createNext,
+                  nextTitle,
+                  rolloverBalance: carryRollover && totals.remaining > 0 ? totals.remaining : 0,
+                });
+                setCloseModalOpen(false);
+              }}
+              className="space-y-3.5"
+            >
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-500">Closing Date</label>
+                <input
+                  type="date"
+                  required
+                  value={closeDate}
+                  onChange={(e) => setCloseDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={createNext}
+                  onChange={(e) => setCreateNext(e.target.checked)}
+                  className="rounded"
+                />
+                <span>Start next RUNNING pay cycle immediately</span>
+              </label>
+
+              {createNext && (
+                <>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-500">
+                      Next Cycle Title
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={nextTitle}
+                      onChange={(e) => setNextTitle(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    />
+                  </div>
+                  {totals.remaining > 0 && (
+                    <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={carryRollover}
+                        onChange={(e) => setCarryRollover(e.target.checked)}
+                        className="rounded"
+                      />
+                      <span>
+                        Carry forward remaining {formatCurrency(totals.remaining, preferences)} as
+                        opening rollover
+                      </span>
+                    </label>
+                  )}
+                </>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCloseModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
+                >
+                  Confirm Close
+                </button>
+              </div>
+            </form>
+          </motion.div>
+        </div>
+      )}
+    </div>
+  );
+}

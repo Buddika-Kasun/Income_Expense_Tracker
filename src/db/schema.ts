@@ -1,0 +1,241 @@
+import { relations } from 'drizzle-orm';
+import {
+  boolean,
+  doublePrecision,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core';
+
+export const users = pgTable('users', {
+  id: serial('id').primaryKey(),
+  uid: text('uid').notNull().unique(),
+  email: text('email').notNull(),
+  name: text('name').notNull().default(''),
+  avatarUrl: text('avatar_url').notNull().default(''),
+  isAdminClaimed: boolean('is_admin_claimed').notNull().default(false),
+  isDevClaimed: boolean('is_dev_claimed').notNull().default(false),
+  isTestAccount: boolean('is_test_account').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const userPreferences = pgTable('user_preferences', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull()
+    .unique(),
+  theme: text('theme').notNull().default('dark'),
+  accentColor: text('accent_color').notNull().default('#10b981'),
+  currencyCode: text('currency_code').notNull().default('LKR'),
+  currencySymbol: text('currency_symbol').notNull().default('Rs'),
+  currencyPlacement: text('currency_placement').notNull().default('prefix'),
+  decimalPlaces: integer('decimal_places').notNull().default(2),
+  dateFormat: text('date_format').notNull().default('yyyy-MMM-dd'),
+  matrixDateFormat: text('matrix_date_format').notNull().default('MMM -yyyy'),
+  includeSavingsInPace: boolean('include_savings_in_pace').notNull().default(true),
+  activeMonths: jsonb('active_months')
+    .$type<string[]>()
+    .notNull()
+    .default(['Oct -2026', 'Nov -2026', 'Dec -2026']),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const customTypes = pgTable(
+  'custom_types',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    kind: text('kind').notNull(), // 'INCOME' | 'EXPENSE' | 'SAVINGS'
+    name: text('name').notNull(),
+    color: text('color').notNull(),
+    icon: text('icon').notNull().default('CircleDot'),
+    sortOrder: integer('sort_order').notNull().default(0),
+    isActive: boolean('is_active').notNull().default(true),
+  },
+  (table) => [index('custom_types_user_idx').on(table.userId)]
+);
+
+export const billingCycles = pgTable(
+  'billing_cycles',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    title: text('title').notNull(),
+    startDate: text('start_date').notNull(), // YYYY-MM-DD
+    endDate: text('end_date'), // YYYY-MM-DD or null
+    expectedEnd: text('expected_end').notNull(), // YYYY-MM-DD
+    status: text('status').notNull().default('RUNNING'), // 'RUNNING' | 'CLOSED'
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('billing_cycles_user_start_idx').on(table.userId, table.startDate)]
+);
+
+export const cycleEntries = pgTable(
+  'cycle_entries',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    cycleId: integer('cycle_id')
+      .references(() => billingCycles.id, { onDelete: 'cascade' })
+      .notNull(),
+    typeId: integer('type_id')
+      .references(() => customTypes.id, { onDelete: 'restrict' })
+      .notNull(),
+    entryKind: text('entry_kind').notNull(), // 'INCOME' | 'EXPENSE' | 'SAVINGS'
+    date: text('date').notNull(), // YYYY-MM-DD
+    name: text('name').notNull(),
+    value: doublePrecision('value').notNull(),
+    note: text('note').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('cycle_entries_cycle_date_idx').on(table.cycleId, table.date)]
+);
+
+export const fixedMatrixItems = pgTable(
+  'fixed_matrix_items',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    typeId: integer('type_id')
+      .references(() => customTypes.id, { onDelete: 'restrict' })
+      .notNull(),
+    name: text('name').notNull(),
+    plannedValue: doublePrecision('planned_value').notNull(),
+    isActive: boolean('is_active').notNull().default(true),
+    sortOrder: integer('sort_order').notNull().default(0),
+  },
+  (table) => [index('fixed_matrix_items_user_idx').on(table.userId)]
+);
+
+export const fixedCheckoffs = pgTable(
+  'fixed_checkoffs',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    itemId: integer('item_id')
+      .references(() => fixedMatrixItems.id, { onDelete: 'cascade' })
+      .notNull(),
+    monthKey: text('month_key').notNull(),
+    isPaid: boolean('is_paid').notNull().default(false),
+    actualAmount: doublePrecision('actual_amount'),
+  },
+  (table) => [uniqueIndex('fixed_checkoffs_item_month_uidx').on(table.itemId, table.monthKey)]
+);
+
+export const dashboardWidgets = pgTable(
+  'dashboard_widgets',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    widgetKey: text('widget_key').notNull(),
+    kind: text('kind').notNull(), // 'KPI' | 'CHART' | 'INSIGHTS'
+    title: text('title').notNull(),
+    chartType: text('chart_type').notNull().default('bar'), // 'bar' | 'stacked_bar' | 'line' | 'area' | 'donut'
+    colSpan: integer('col_span').notNull().default(2),
+    sortOrder: integer('sort_order').notNull().default(0),
+    isVisible: boolean('is_visible').notNull().default(true),
+    config: jsonb('config').$type<Record<string, unknown>>().notNull().default({}),
+  },
+  (table) => [index('dashboard_widgets_user_order_idx').on(table.userId, table.sortOrder)]
+);
+
+export const financialPlans = pgTable(
+  'financial_plans',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    title: text('title').notNull(),
+    targetAmount: doublePrecision('target_amount').notNull(),
+    currentAmount: doublePrecision('current_amount').notNull().default(0),
+    targetDate: text('target_date').notNull(),
+    color: text('color').notNull().default('#10b981'),
+    note: text('note').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('financial_plans_user_idx').on(table.userId)]
+);
+
+// Relations
+export const usersRelations = relations(users, ({ one, many }) => ({
+  preferences: one(userPreferences, {
+    fields: [users.id],
+    references: [userPreferences.userId],
+  }),
+  customTypes: many(customTypes),
+  billingCycles: many(billingCycles),
+  cycleEntries: many(cycleEntries),
+  fixedMatrixItems: many(fixedMatrixItems),
+  dashboardWidgets: many(dashboardWidgets),
+  financialPlans: many(financialPlans),
+}));
+
+export const customTypesRelations = relations(customTypes, ({ one, many }) => ({
+  user: one(users, {
+    fields: [customTypes.userId],
+    references: [users.id],
+  }),
+  entries: many(cycleEntries),
+  matrixItems: many(fixedMatrixItems),
+}));
+
+export const billingCyclesRelations = relations(billingCycles, ({ one, many }) => ({
+  user: one(users, {
+    fields: [billingCycles.userId],
+    references: [users.id],
+  }),
+  entries: many(cycleEntries),
+}));
+
+export const cycleEntriesRelations = relations(cycleEntries, ({ one }) => ({
+  user: one(users, {
+    fields: [cycleEntries.userId],
+    references: [users.id],
+  }),
+  cycle: one(billingCycles, {
+    fields: [cycleEntries.cycleId],
+    references: [billingCycles.id],
+  }),
+  type: one(customTypes, {
+    fields: [cycleEntries.typeId],
+    references: [customTypes.id],
+  }),
+}));
+
+export const fixedMatrixItemsRelations = relations(fixedMatrixItems, ({ one, many }) => ({
+  user: one(users, {
+    fields: [fixedMatrixItems.userId],
+    references: [users.id],
+  }),
+  type: one(customTypes, {
+    fields: [fixedMatrixItems.typeId],
+    references: [customTypes.id],
+  }),
+  checkoffs: many(fixedCheckoffs),
+}));
+
+export const fixedCheckoffsRelations = relations(fixedCheckoffs, ({ one }) => ({
+  item: one(fixedMatrixItems, {
+    fields: [fixedCheckoffs.itemId],
+    references: [fixedMatrixItems.id],
+  }),
+}));
