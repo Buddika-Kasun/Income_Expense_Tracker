@@ -72,7 +72,7 @@ interface LedgerViewProps {
       endDate?: string | null;
       expectedEnd?: string;
       status: CycleStatus;
-    }
+    },
   ) => Promise<void>;
   onCloseCycle: (
     cycleId: number,
@@ -81,14 +81,23 @@ interface LedgerViewProps {
       createNextCycle: boolean;
       nextTitle: string;
       rolloverBalance: number;
-    }
+    },
   ) => Promise<void>;
   onSaveEntry: (
     cycleId: number,
-    payload: { id?: number; typeId: number; date: string; name: string; value: number; note: string }
+    payload: {
+      id?: number;
+      typeId: number;
+      date: string;
+      name: string;
+      value: number;
+      note: string;
+    },
   ) => Promise<void>;
   onDeleteEntry: (entryId: number) => Promise<void>;
   onOpenImporter: () => void;
+  openCycleModalOnMount?: boolean;
+  onCycleModalOpened?: () => void;
 }
 
 export function LedgerView({
@@ -345,18 +354,20 @@ export function LedgerView({
       {/* Cycle Selector & Actions Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={activeCycle?.id || ''}
-            onChange={(e) => onSelectCycle(Number(e.target.value))}
-            aria-label="Select billing cycle"
-            className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-sm font-medium"
-          >
-            {cycles.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.title} [{c.status}]
-              </option>
-            ))}
-          </select>
+          {cycles.length > 0 && (
+            <select
+              value={activeCycle?.id || ""}
+              onChange={(e) => onSelectCycle(Number(e.target.value))}
+              aria-label="Select billing cycle"
+              className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-sm font-medium"
+            >
+              {cycles.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.title} [{c.status}]
+                </option>
+              ))}
+            </select>
+          )}
 
           {activeCycle && (
             <button
@@ -377,7 +388,7 @@ export function LedgerView({
             + New Cycle
           </button>
 
-          {activeCycle && activeCycle.status === 'RUNNING' && (
+          {activeCycle && activeCycle.status === "RUNNING" && (
             <button
               type="button"
               onClick={() => {
@@ -440,10 +451,17 @@ export function LedgerView({
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                {formatDisplayDate(activeCycle.startDate, preferences.dateFormat)} to{' '}
-                {activeCycle.status === 'CLOSED' && activeCycle.endDate
-                  ? formatDisplayDate(activeCycle.endDate, preferences.dateFormat)
-                  : 'Current Date'}
+                {formatDisplayDate(
+                  activeCycle.startDate,
+                  preferences.dateFormat,
+                )}{" "}
+                to{" "}
+                {activeCycle.status === "CLOSED" && activeCycle.endDate
+                  ? formatDisplayDate(
+                      activeCycle.endDate,
+                      preferences.dateFormat,
+                    )
+                  : "Current Date"}
               </span>
               <span aria-hidden="true">·</span>
               <span>{activeCycle.status}</span>
@@ -455,8 +473,8 @@ export function LedgerView({
                 onClick={() => onTogglePaceMode(true)}
                 className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   preferences.includeSavingsInPace
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
+                    ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                    : "text-slate-600 dark:text-slate-400"
                 }`}
               >
                 Pace: With Savings
@@ -466,8 +484,8 @@ export function LedgerView({
                 onClick={() => onTogglePaceMode(false)}
                 className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   !preferences.includeSavingsInPace
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
+                    ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                    : "text-slate-600 dark:text-slate-400"
                 }`}
               >
                 Consumption Only
@@ -479,33 +497,47 @@ export function LedgerView({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <div className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
               <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between">
-                <span className="font-display text-xs font-semibold">Cycle Summary</span>
+                <span className="font-display text-xs font-semibold">
+                  Cycle Summary
+                </span>
                 <span className="font-mono text-[11px] text-slate-500">
-                  {activeCycle.status === 'CLOSED' && activeCycle.endDate
-                    ? formatDisplayDate(activeCycle.endDate, preferences.dateFormat)
-                    : formatDisplayDate(new Date().toISOString().slice(0, 10), preferences.dateFormat)}
+                  {activeCycle.status === "CLOSED" && activeCycle.endDate
+                    ? formatDisplayDate(
+                        activeCycle.endDate,
+                        preferences.dateFormat,
+                      )
+                    : formatDisplayDate(
+                        new Date().toISOString().slice(0, 10),
+                        preferences.dateFormat,
+                      )}
                 </span>
               </div>
               <div className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
                 <div className="px-4 py-2.5 flex items-center justify-between">
-                  <span className="text-slate-600 dark:text-slate-400">Total Income</span>
+                  <span className="text-slate-600 dark:text-slate-400">
+                    Total Income
+                  </span>
                   <span className="font-mono tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
                     {formatCurrency(summary.totalIncome, preferences)}
                   </span>
                 </div>
                 <div className="px-4 py-2.5 flex items-center justify-between">
-                  <span className="text-slate-600 dark:text-slate-400">Total Expense</span>
+                  <span className="text-slate-600 dark:text-slate-400">
+                    Total Expense
+                  </span>
                   <span className="font-mono tabular-nums font-semibold">
                     {formatCurrency(summary.totalOutflow, preferences)}
                   </span>
                 </div>
                 <div className="px-4 py-3 flex items-center justify-between bg-slate-50/60 dark:bg-slate-900/40">
-                  <span className="font-semibold text-slate-900 dark:text-slate-100">Remaining</span>
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    Remaining
+                  </span>
                   <span
                     className={`font-mono tabular-nums font-bold text-sm ${
                       summary.remainingBalance >= 0
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-red-600 dark:text-red-400'
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-red-600 dark:text-red-400"
                     }`}
                   >
                     {formatCurrency(summary.remainingBalance, preferences)}
@@ -558,7 +590,9 @@ export function LedgerView({
 
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between">
                 <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  {preferences.includeSavingsInPace ? 'Salary Usage' : 'Consumption Usage'}
+                  {preferences.includeSavingsInPace
+                    ? "Salary Usage"
+                    : "Consumption Usage"}
                 </span>
                 <span className="font-mono text-2xl font-bold tabular-nums text-sky-600 dark:text-sky-400 mt-1">
                   {activeUsagePct}%
@@ -568,16 +602,16 @@ export function LedgerView({
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between">
                 <span
                   className={`text-xs font-semibold ${
-                    summary.budgetStatus === 'OVER_BUDGET'
-                      ? 'text-red-600 dark:text-red-400'
-                      : 'text-emerald-600 dark:text-emerald-400'
+                    summary.budgetStatus === "OVER_BUDGET"
+                      ? "text-red-600 dark:text-red-400"
+                      : "text-emerald-600 dark:text-emerald-400"
                   }`}
                 >
-                  {summary.budgetStatus === 'OVER_BUDGET'
-                    ? 'Over Budget'
-                    : summary.budgetStatus === 'UNDER_BUDGET'
-                      ? 'Under Budget'
-                      : 'On Track'}
+                  {summary.budgetStatus === "OVER_BUDGET"
+                    ? "Over Budget"
+                    : summary.budgetStatus === "UNDER_BUDGET"
+                      ? "Under Budget"
+                      : "On Track"}
                 </span>
                 <div className="flex items-baseline justify-between gap-2 mt-1">
                   <span className="font-mono text-sm font-semibold tabular-nums">
@@ -585,12 +619,15 @@ export function LedgerView({
                   </span>
                   <span
                     className={`font-mono text-base font-bold tabular-nums ${
-                      summary.budgetStatus === 'OVER_BUDGET'
-                        ? 'text-red-600 dark:text-red-400'
-                        : 'text-emerald-600 dark:text-emerald-400'
+                      summary.budgetStatus === "OVER_BUDGET"
+                        ? "text-red-600 dark:text-red-400"
+                        : "text-emerald-600 dark:text-emerald-400"
                     }`}
                   >
-                    {formatCurrency(Math.abs(summary.varianceAmount), preferences)}
+                    {formatCurrency(
+                      Math.abs(summary.varianceAmount),
+                      preferences,
+                    )}
                   </span>
                 </div>
               </div>
@@ -603,8 +640,12 @@ export function LedgerView({
             <div className="xl:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden flex flex-col justify-between">
               <div>
                 <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between">
-                  <span className="font-display text-xs font-semibold">Type wise Expenses</span>
-                  <span className="text-[11px] text-slate-500">Sum of Value</span>
+                  <span className="font-display text-xs font-semibold">
+                    Type wise Expenses
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    Sum of Value
+                  </span>
                 </div>
                 <div className="max-h-[260px] overflow-y-auto">
                   <table className="w-full text-left border-collapse text-xs">
@@ -613,32 +654,37 @@ export function LedgerView({
                         <th className="py-2 px-3.5 font-medium">
                           <SortButton
                             label="Type"
-                            active={typeSortKey === 'name'}
+                            active={typeSortKey === "name"}
                             direction={typeSortDir}
-                            onClick={() => toggleTypeSort('name')}
+                            onClick={() => toggleTypeSort("name")}
                           />
                         </th>
                         <th className="py-2 px-3.5 font-medium text-right">
                           <SortButton
                             label="Amount"
                             align="right"
-                            active={typeSortKey === 'amount'}
+                            active={typeSortKey === "amount"}
                             direction={typeSortDir}
-                            onClick={() => toggleTypeSort('amount')}
+                            onClick={() => toggleTypeSort("amount")}
                           />
                         </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
                       {sortedTypeWise.map((row) => (
-                        <tr key={row.typeId} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                        <tr
+                          key={row.typeId}
+                          className="hover:bg-slate-50 dark:hover:bg-slate-800/30"
+                        >
                           <td className="py-2 px-3.5">
                             <div className="flex items-center gap-2 min-w-0">
                               <span
                                 className="w-2.5 h-2.5 rounded-xs shrink-0"
                                 style={{ backgroundColor: row.color }}
                               />
-                              <span className="truncate font-medium">{row.name}</span>
+                              <span className="truncate font-medium">
+                                {row.name}
+                              </span>
                             </div>
                           </td>
                           <td className="py-2 px-3.5 text-right font-mono tabular-nums whitespace-nowrap">
@@ -661,15 +707,17 @@ export function LedgerView({
             {/* Type wise Pie / Donut Chart */}
             <div className="xl:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="font-display text-sm font-semibold">Type wise Share</h3>
+                <h3 className="font-display text-sm font-semibold">
+                  Type wise Share
+                </h3>
                 <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80">
                   <button
                     type="button"
-                    onClick={() => setTypePieVariant('donut')}
+                    onClick={() => setTypePieVariant("donut")}
                     className={`p-1 rounded-md cursor-pointer ${
-                      typePieVariant === 'donut'
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white'
-                        : 'text-slate-500'
+                      typePieVariant === "donut"
+                        ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                        : "text-slate-500"
                     }`}
                     title="Donut Chart"
                   >
@@ -677,11 +725,11 @@ export function LedgerView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setTypePieVariant('bar')}
+                    onClick={() => setTypePieVariant("bar")}
                     className={`p-1 rounded-md cursor-pointer ${
-                      typePieVariant === 'bar'
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white'
-                        : 'text-slate-500'
+                      typePieVariant === "bar"
+                        ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                        : "text-slate-500"
                     }`}
                     title="Bar Chart"
                   >
@@ -694,7 +742,7 @@ export function LedgerView({
                   <div className="h-full flex items-center justify-center text-xs text-slate-500">
                     No expenses logged yet
                   </div>
-                ) : typePieVariant === 'donut' ? (
+                ) : typePieVariant === "donut" ? (
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
                       <Pie
@@ -708,21 +756,34 @@ export function LedgerView({
                         paddingAngle={2}
                       >
                         {typeNonZero.map((entry) => (
-                          <Cell key={entry.typeId} fill={entry.color} stroke="none" />
+                          <Cell
+                            key={entry.typeId}
+                            fill={entry.color}
+                            stroke="none"
+                          />
                         ))}
                       </Pie>
                       <Tooltip
-                        formatter={(v: unknown) => formatCurrency(Number(v), preferences)}
+                        formatter={(v: unknown) =>
+                          formatCurrency(Number(v), preferences)
+                        }
                         contentStyle={tooltipStyle}
                       />
-                      <Legend wrapperStyle={{ fontSize: '11px' }} />
+                      <Legend wrapperStyle={{ fontSize: "11px" }} />
                     </PieChart>
                   </ResponsiveContainer>
                 ) : (
                   <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={typeNonZero} layout="vertical" margin={{ left: 10, right: 12 }}>
+                    <BarChart
+                      data={typeNonZero}
+                      layout="vertical"
+                      margin={{ left: 10, right: 12 }}
+                    >
                       <CartesianGrid stroke={gridStroke} horizontal={false} />
-                      <XAxis type="number" tick={{ fill: tickColor, fontSize: 10 }} />
+                      <XAxis
+                        type="number"
+                        tick={{ fill: tickColor, fontSize: 10 }}
+                      />
                       <YAxis
                         type="category"
                         dataKey="name"
@@ -730,7 +791,9 @@ export function LedgerView({
                         width={90}
                       />
                       <Tooltip
-                        formatter={(v: unknown) => formatCurrency(Number(v), preferences)}
+                        formatter={(v: unknown) =>
+                          formatCurrency(Number(v), preferences)
+                        }
                         contentStyle={tooltipStyle}
                       />
                       <Bar dataKey="amount" radius={[0, 4, 4, 0]}>
@@ -747,10 +810,17 @@ export function LedgerView({
             {/* Type wise Bar / Line / Area Chart */}
             <div className="xl:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="font-display text-sm font-semibold">Type wise Expenses</h3>
+                <h3 className="font-display text-sm font-semibold">
+                  Type wise Expenses
+                </h3>
                 <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80">
-                  {(['bar', 'line', 'area'] as const).map((v) => {
-                    const Icon = v === 'bar' ? BarChart2 : v === 'line' ? Activity : AreaIcon;
+                  {(["bar", "line", "area"] as const).map((v) => {
+                    const Icon =
+                      v === "bar"
+                        ? BarChart2
+                        : v === "line"
+                          ? Activity
+                          : AreaIcon;
                     return (
                       <button
                         key={v}
@@ -758,8 +828,8 @@ export function LedgerView({
                         onClick={() => setTypeBarVariant(v)}
                         className={`p-1 rounded-md cursor-pointer ${
                           typeBarVariant === v
-                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white'
-                            : 'text-slate-500'
+                            ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                            : "text-slate-500"
                         }`}
                         title={`${v} chart`}
                       >
@@ -774,14 +844,26 @@ export function LedgerView({
                   <div className="h-full flex items-center justify-center text-xs text-slate-500">
                     No types defined
                   </div>
-                ) : typeBarVariant === 'line' ? (
+                ) : typeBarVariant === "line" ? (
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart data={typeWise}>
-                      <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
-                      <XAxis dataKey="name" tick={{ fill: tickColor, fontSize: 10 }} />
-                      <YAxis tick={{ fill: tickColor, fontSize: 10 }} width={56} />
+                      <CartesianGrid
+                        stroke={gridStroke}
+                        strokeDasharray="3 3"
+                        vertical={false}
+                      />
+                      <XAxis
+                        dataKey="name"
+                        tick={{ fill: tickColor, fontSize: 10 }}
+                      />
+                      <YAxis
+                        tick={{ fill: tickColor, fontSize: 10 }}
+                        width={56}
+                      />
                       <Tooltip
-                        formatter={(v: unknown) => formatCurrency(Number(v), preferences)}
+                        formatter={(v: unknown) =>
+                          formatCurrency(Number(v), preferences)
+                        }
                         contentStyle={tooltipStyle}
                       />
                       <Line
@@ -793,14 +875,26 @@ export function LedgerView({
                       />
                     </LineChart>
                   </ResponsiveContainer>
-                ) : typeBarVariant === 'area' ? (
+                ) : typeBarVariant === "area" ? (
                   <ResponsiveContainer width="100%" height="100%">
                     <AreaChart data={typeWise}>
-                      <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
-                      <XAxis dataKey="name" tick={{ fill: tickColor, fontSize: 10 }} />
-                      <YAxis tick={{ fill: tickColor, fontSize: 10 }} width={56} />
+                      <CartesianGrid
+                        stroke={gridStroke}
+                        strokeDasharray="3 3"
+                        vertical={false}
+                      />
+                      <XAxis
+                        dataKey="name"
+                        tick={{ fill: tickColor, fontSize: 10 }}
+                      />
+                      <YAxis
+                        tick={{ fill: tickColor, fontSize: 10 }}
+                        width={56}
+                      />
                       <Tooltip
-                        formatter={(v: unknown) => formatCurrency(Number(v), preferences)}
+                        formatter={(v: unknown) =>
+                          formatCurrency(Number(v), preferences)
+                        }
                         contentStyle={tooltipStyle}
                       />
                       <Area
@@ -816,14 +910,30 @@ export function LedgerView({
                 ) : (
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={typeWise}>
-                      <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
-                      <XAxis dataKey="name" tick={{ fill: tickColor, fontSize: 10 }} />
-                      <YAxis tick={{ fill: tickColor, fontSize: 10 }} width={56} />
+                      <CartesianGrid
+                        stroke={gridStroke}
+                        strokeDasharray="3 3"
+                        vertical={false}
+                      />
+                      <XAxis
+                        dataKey="name"
+                        tick={{ fill: tickColor, fontSize: 10 }}
+                      />
+                      <YAxis
+                        tick={{ fill: tickColor, fontSize: 10 }}
+                        width={56}
+                      />
                       <Tooltip
-                        formatter={(v: unknown) => formatCurrency(Number(v), preferences)}
+                        formatter={(v: unknown) =>
+                          formatCurrency(Number(v), preferences)
+                        }
                         contentStyle={tooltipStyle}
                       />
-                      <Bar dataKey="amount" name="Expenses" radius={[4, 4, 0, 0]}>
+                      <Bar
+                        dataKey="amount"
+                        name="Expenses"
+                        radius={[4, 4, 0, 0]}
+                      >
                         {typeWise.map((entry) => (
                           <Cell key={entry.typeId} fill={entry.color} />
                         ))}
@@ -840,8 +950,12 @@ export function LedgerView({
             <div className="xl:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden flex flex-col justify-between">
               <div>
                 <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between">
-                  <span className="font-display text-xs font-semibold">Date wise Expenses</span>
-                  <span className="text-[11px] text-slate-500">SUM of Value</span>
+                  <span className="font-display text-xs font-semibold">
+                    Date wise Expenses
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    SUM of Value
+                  </span>
                 </div>
                 <div className="max-h-[240px] overflow-y-auto">
                   <table className="w-full text-left border-collapse text-xs">
@@ -850,25 +964,28 @@ export function LedgerView({
                         <th className="py-2 px-3.5 font-medium">
                           <SortButton
                             label="Date"
-                            active={dateSortKey === 'date'}
+                            active={dateSortKey === "date"}
                             direction={dateSortDir}
-                            onClick={() => toggleDateSort('date')}
+                            onClick={() => toggleDateSort("date")}
                           />
                         </th>
                         <th className="py-2 px-3.5 font-medium text-right">
                           <SortButton
                             label="Amount"
                             align="right"
-                            active={dateSortKey === 'amount'}
+                            active={dateSortKey === "amount"}
                             direction={dateSortDir}
-                            onClick={() => toggleDateSort('amount')}
+                            onClick={() => toggleDateSort("amount")}
                           />
                         </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
                       {sortedDateWise.map((d) => (
-                        <tr key={d.date} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                        <tr
+                          key={d.date}
+                          className="hover:bg-slate-50 dark:hover:bg-slate-800/30"
+                        >
                           <td className="py-2 px-3.5 font-mono text-slate-600 dark:text-slate-300 whitespace-nowrap">
                             {formatDisplayDate(d.date, preferences.dateFormat)}
                           </td>
@@ -891,10 +1008,17 @@ export function LedgerView({
 
             <div className="xl:col-span-9 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="font-display text-sm font-semibold">Date wise Expenses</h3>
+                <h3 className="font-display text-sm font-semibold">
+                  Date wise Expenses
+                </h3>
                 <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80">
-                  {(['bar', 'line', 'area'] as const).map((v) => {
-                    const Icon = v === 'bar' ? BarChart2 : v === 'line' ? Activity : AreaIcon;
+                  {(["bar", "line", "area"] as const).map((v) => {
+                    const Icon =
+                      v === "bar"
+                        ? BarChart2
+                        : v === "line"
+                          ? Activity
+                          : AreaIcon;
                     return (
                       <button
                         key={v}
@@ -902,8 +1026,8 @@ export function LedgerView({
                         onClick={() => setDateChartVariant(v)}
                         className={`p-1 rounded-md cursor-pointer ${
                           dateChartVariant === v
-                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white'
-                            : 'text-slate-500'
+                            ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                            : "text-slate-500"
                         }`}
                         title={`${v} chart`}
                       >
@@ -919,14 +1043,26 @@ export function LedgerView({
                   <div className="h-full flex items-center justify-center text-xs text-slate-500">
                     No daily outflow entries in this cycle yet.
                   </div>
-                ) : dateChartVariant === 'line' ? (
+                ) : dateChartVariant === "line" ? (
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart data={dateWise}>
-                      <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
-                      <XAxis dataKey="label" tick={{ fill: tickColor, fontSize: 11 }} />
-                      <YAxis tick={{ fill: tickColor, fontSize: 11 }} width={58} />
+                      <CartesianGrid
+                        stroke={gridStroke}
+                        strokeDasharray="3 3"
+                        vertical={false}
+                      />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fill: tickColor, fontSize: 11 }}
+                      />
+                      <YAxis
+                        tick={{ fill: tickColor, fontSize: 11 }}
+                        width={58}
+                      />
                       <Tooltip
-                        formatter={(v: unknown) => formatCurrency(Number(v), preferences)}
+                        formatter={(v: unknown) =>
+                          formatCurrency(Number(v), preferences)
+                        }
                         contentStyle={tooltipStyle}
                       />
                       <Line
@@ -938,14 +1074,26 @@ export function LedgerView({
                       />
                     </LineChart>
                   </ResponsiveContainer>
-                ) : dateChartVariant === 'area' ? (
+                ) : dateChartVariant === "area" ? (
                   <ResponsiveContainer width="100%" height="100%">
                     <AreaChart data={dateWise}>
-                      <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
-                      <XAxis dataKey="label" tick={{ fill: tickColor, fontSize: 11 }} />
-                      <YAxis tick={{ fill: tickColor, fontSize: 11 }} width={58} />
+                      <CartesianGrid
+                        stroke={gridStroke}
+                        strokeDasharray="3 3"
+                        vertical={false}
+                      />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fill: tickColor, fontSize: 11 }}
+                      />
+                      <YAxis
+                        tick={{ fill: tickColor, fontSize: 11 }}
+                        width={58}
+                      />
                       <Tooltip
-                        formatter={(v: unknown) => formatCurrency(Number(v), preferences)}
+                        formatter={(v: unknown) =>
+                          formatCurrency(Number(v), preferences)
+                        }
                         contentStyle={tooltipStyle}
                       />
                       <Area
@@ -961,14 +1109,31 @@ export function LedgerView({
                 ) : (
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={dateWise}>
-                      <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
-                      <XAxis dataKey="label" tick={{ fill: tickColor, fontSize: 11 }} />
-                      <YAxis tick={{ fill: tickColor, fontSize: 11 }} width={58} />
+                      <CartesianGrid
+                        stroke={gridStroke}
+                        strokeDasharray="3 3"
+                        vertical={false}
+                      />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fill: tickColor, fontSize: 11 }}
+                      />
+                      <YAxis
+                        tick={{ fill: tickColor, fontSize: 11 }}
+                        width={58}
+                      />
                       <Tooltip
-                        formatter={(v: unknown) => formatCurrency(Number(v), preferences)}
+                        formatter={(v: unknown) =>
+                          formatCurrency(Number(v), preferences)
+                        }
                         contentStyle={tooltipStyle}
                       />
-                      <Bar dataKey="amount" name="Daily Outflow" fill="#c06c84" radius={[4, 4, 0, 0]} />
+                      <Bar
+                        dataKey="amount"
+                        name="Daily Outflow"
+                        fill="#c06c84"
+                        radius={[4, 4, 0, 0]}
+                      />
                     </BarChart>
                   </ResponsiveContainer>
                 )}
@@ -993,18 +1158,18 @@ export function LedgerView({
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800">
-            {(['ALL', 'INCOME', 'EXPENSE', 'SAVINGS'] as const).map((k) => (
+            {(["ALL", "INCOME", "EXPENSE", "SAVINGS"] as const).map((k) => (
               <button
                 key={k}
                 type="button"
                 onClick={() => setKindFilter(k)}
                 className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   kindFilter === k
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
+                    ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
+                    : "text-slate-600 dark:text-slate-400"
                 }`}
               >
-                {k === 'ALL' ? 'All' : k.charAt(0) + k.slice(1).toLowerCase()}
+                {k === "ALL" ? "All" : k.charAt(0) + k.slice(1).toLowerCase()}
               </button>
             ))}
           </div>
@@ -1051,58 +1216,63 @@ export function LedgerView({
                     <th className="py-3 px-4 font-medium">
                       <SortButton
                         label="Date"
-                        active={entrySortKey === 'date'}
+                        active={entrySortKey === "date"}
                         direction={entrySortDir}
-                        onClick={() => toggleEntrySort('date')}
+                        onClick={() => toggleEntrySort("date")}
                       />
                     </th>
                     <th className="py-3 px-4 font-medium">
                       <SortButton
                         label="Description"
-                        active={entrySortKey === 'name'}
+                        active={entrySortKey === "name"}
                         direction={entrySortDir}
-                        onClick={() => toggleEntrySort('name')}
+                        onClick={() => toggleEntrySort("name")}
                       />
                     </th>
                     <th className="py-3 px-4 font-medium">
                       <SortButton
                         label="Type"
-                        active={entrySortKey === 'type'}
+                        active={entrySortKey === "type"}
                         direction={entrySortDir}
-                        onClick={() => toggleEntrySort('type')}
+                        onClick={() => toggleEntrySort("type")}
                       />
                     </th>
                     <th className="py-3 px-4 font-medium">
                       <SortButton
                         label="Note"
-                        active={entrySortKey === 'note'}
+                        active={entrySortKey === "note"}
                         direction={entrySortDir}
-                        onClick={() => toggleEntrySort('note')}
+                        onClick={() => toggleEntrySort("note")}
                       />
                     </th>
                     <th className="py-3 px-4 font-medium text-right">
                       <SortButton
                         label="Amount"
                         align="right"
-                        active={entrySortKey === 'value'}
+                        active={entrySortKey === "value"}
                         direction={entrySortDir}
-                        onClick={() => toggleEntrySort('value')}
+                        onClick={() => toggleEntrySort("value")}
                       />
                     </th>
-                    <th className="py-3 px-4 font-medium text-right no-print">Actions</th>
+                    <th className="py-3 px-4 font-medium text-right no-print">
+                      Actions
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
                   {sortedEntries.map((entry) => {
                     const t = typeMap.get(entry.typeId);
-                    const Icon = getTypeIcon(t?.icon || 'Tag');
+                    const Icon = getTypeIcon(t?.icon || "Tag");
                     return (
                       <tr
                         key={entry.id}
                         className="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition-colors"
                       >
                         <td className="py-2.5 px-4 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                          {formatDisplayDate(entry.date, preferences.dateFormat)}
+                          {formatDisplayDate(
+                            entry.date,
+                            preferences.dateFormat,
+                          )}
                         </td>
                         <td className="py-2.5 px-4 font-medium text-slate-900 dark:text-slate-100">
                           {entry.name}
@@ -1111,25 +1281,27 @@ export function LedgerView({
                           <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
                             <Icon
                               className="w-3.5 h-3.5 shrink-0"
-                              style={{ color: t?.color || '#64748b' }}
+                              style={{ color: t?.color || "#64748b" }}
                             />
-                            <span>{t?.name || 'Other'}</span>
-                            <span className="text-slate-400">· {entry.entryKind.toLowerCase()}</span>
+                            <span>{t?.name || "Other"}</span>
+                            <span className="text-slate-400">
+                              · {entry.entryKind.toLowerCase()}
+                            </span>
                           </span>
                         </td>
                         <td className="py-2.5 px-4 text-xs text-slate-500 dark:text-slate-400 max-w-xs truncate">
-                          {entry.note || '—'}
+                          {entry.note || "—"}
                         </td>
                         <td
                           className={`py-2.5 px-4 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
-                            entry.entryKind === 'INCOME'
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : entry.entryKind === 'SAVINGS'
-                                ? 'text-sky-600 dark:text-sky-400'
-                                : 'text-slate-900 dark:text-slate-100'
+                            entry.entryKind === "INCOME"
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : entry.entryKind === "SAVINGS"
+                                ? "text-sky-600 dark:text-sky-400"
+                                : "text-slate-900 dark:text-slate-100"
                           }`}
                         >
-                          {entry.entryKind === 'INCOME' ? '+' : '-'}
+                          {entry.entryKind === "INCOME" ? "+" : "-"}
                           {formatCurrency(entry.value, preferences)}
                         </td>
                         <td className="py-2.5 px-4 text-right whitespace-nowrap no-print">
@@ -1163,28 +1335,38 @@ export function LedgerView({
               {sortedEntries.map((entry) => {
                 const t = typeMap.get(entry.typeId);
                 return (
-                  <div key={entry.id} className="p-4 flex items-center justify-between gap-3">
+                  <div
+                    key={entry.id}
+                    className="p-4 flex items-center justify-between gap-3"
+                  >
                     <div className="min-w-0 space-y-1">
                       <div className="font-medium text-sm text-slate-900 dark:text-slate-100 truncate">
                         {entry.name}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
-                        <span>{formatDisplayDate(entry.date, preferences.dateFormat)}</span>
+                        <span>
+                          {formatDisplayDate(
+                            entry.date,
+                            preferences.dateFormat,
+                          )}
+                        </span>
                         <span aria-hidden="true">·</span>
-                        <span style={{ color: t?.color }}>{t?.name || 'Other'}</span>
+                        <span style={{ color: t?.color }}>
+                          {t?.name || "Other"}
+                        </span>
                       </div>
                     </div>
                     <div className="text-right shrink-0 space-y-1">
                       <div
                         className={`font-mono text-sm font-semibold tabular-nums ${
-                          entry.entryKind === 'INCOME'
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : entry.entryKind === 'SAVINGS'
-                              ? 'text-sky-600 dark:text-sky-400'
-                              : 'text-slate-900 dark:text-slate-100'
+                          entry.entryKind === "INCOME"
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : entry.entryKind === "SAVINGS"
+                              ? "text-sky-600 dark:text-sky-400"
+                              : "text-slate-900 dark:text-slate-100"
                         }`}
                       >
-                        {entry.entryKind === 'INCOME' ? '+' : '-'}
+                        {entry.entryKind === "INCOME" ? "+" : "-"}
                         {formatCurrency(entry.value, preferences)}
                       </div>
                       <div className="flex items-center justify-end gap-2">
@@ -1221,12 +1403,14 @@ export function LedgerView({
             className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
-              {editingEntry ? 'Edit Ledger Entry' : 'Add Ledger Entry'}
+              {editingEntry ? "Edit Ledger Entry" : "Add Ledger Entry"}
             </h3>
             <form onSubmit={handleSaveEntrySubmit} className="space-y-3.5">
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="block text-xs font-medium text-slate-500">Date</label>
+                  <label className="block text-xs font-medium text-slate-500">
+                    Date
+                  </label>
                   <input
                     type="date"
                     required
@@ -1253,7 +1437,9 @@ export function LedgerView({
               </div>
 
               <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-500">Title / Item</label>
+                <label className="block text-xs font-medium text-slate-500">
+                  Title / Item
+                </label>
                 <input
                   type="text"
                   required
@@ -1265,7 +1451,9 @@ export function LedgerView({
               </div>
 
               <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-500">Type & Nature</label>
+                <label className="block text-xs font-medium text-slate-500">
+                  Type & Nature
+                </label>
                 <select
                   value={formTypeId}
                   onChange={(e) => setFormTypeId(Number(e.target.value))}
@@ -1280,7 +1468,9 @@ export function LedgerView({
               </div>
 
               <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-500">Note (Optional)</label>
+                <label className="block text-xs font-medium text-slate-500">
+                  Note (Optional)
+                </label>
                 <input
                   type="text"
                   value={formNote}
@@ -1303,7 +1493,11 @@ export function LedgerView({
                   disabled={submitting}
                   className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
                 >
-                  {submitting ? 'Saving...' : editingEntry ? 'Update Entry' : 'Save Entry'}
+                  {submitting
+                    ? "Saving..."
+                    : editingEntry
+                      ? "Update Entry"
+                      : "Save Entry"}
                 </button>
               </div>
             </form>
@@ -1320,17 +1514,22 @@ export function LedgerView({
             className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
-              {cycleModalMode === 'edit' ? 'Edit Pay Cycle' : 'Create New Pay Cycle'}
+              {cycleModalMode === "edit"
+                ? "Edit Pay Cycle"
+                : "Create New Pay Cycle"}
             </h3>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (!cycleStart) return;
-                if (cycleModalMode === 'edit' && activeCycle) {
+                if (cycleModalMode === "edit" && activeCycle) {
                   await onUpdateCycle(activeCycle.id, {
                     title: cycleTitle.trim(),
                     startDate: cycleStart,
-                    endDate: cycleStatus === 'CLOSED' ? cycleEnd || cycleExpectedEnd : null,
+                    endDate:
+                      cycleStatus === "CLOSED"
+                        ? cycleEnd || cycleExpectedEnd
+                        : null,
                     expectedEnd: cycleExpectedEnd,
                     status: cycleStatus,
                   });
@@ -1338,7 +1537,10 @@ export function LedgerView({
                   await onCreateCycle({
                     title: cycleTitle.trim(),
                     startDate: cycleStart,
-                    endDate: cycleStatus === 'CLOSED' ? cycleEnd || cycleExpectedEnd : undefined,
+                    endDate:
+                      cycleStatus === "CLOSED"
+                        ? cycleEnd || cycleExpectedEnd
+                        : undefined,
                     expectedEnd: cycleExpectedEnd,
                     status: cycleStatus,
                   });
@@ -1348,7 +1550,9 @@ export function LedgerView({
               className="space-y-3.5"
             >
               <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-500">Cycle Name</label>
+                <label className="block text-xs font-medium text-slate-500">
+                  Cycle Name
+                </label>
                 <input
                   type="text"
                   required
@@ -1360,20 +1564,24 @@ export function LedgerView({
               </div>
 
               <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-500">Status</label>
+                <label className="block text-xs font-medium text-slate-500">
+                  Status
+                </label>
                 <div className="grid grid-cols-2 gap-2">
-                  {(['RUNNING', 'CLOSED'] as const).map((st) => (
+                  {(["RUNNING", "CLOSED"] as const).map((st) => (
                     <button
                       key={st}
                       type="button"
                       onClick={() => setCycleStatus(st)}
                       className={`py-2 rounded-lg border text-xs font-medium cursor-pointer ${
                         cycleStatus === st
-                          ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                          ? "border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                          : "border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400"
                       }`}
                     >
-                      {st === 'RUNNING' ? 'Running (Uses Current Date)' : 'Closed (Fixed End Date)'}
+                      {st === "RUNNING"
+                        ? "Running (Uses Current Date)"
+                        : "Closed (Fixed End Date)"}
                     </button>
                   ))}
                 </div>
@@ -1381,7 +1589,9 @@ export function LedgerView({
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="block text-xs font-medium text-slate-500">Start Date</label>
+                  <label className="block text-xs font-medium text-slate-500">
+                    Start Date
+                  </label>
                   <input
                     type="date"
                     required
@@ -1391,9 +1601,11 @@ export function LedgerView({
                   />
                 </div>
 
-                {cycleStatus === 'CLOSED' ? (
+                {cycleStatus === "CLOSED" ? (
                   <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-500">End Date</label>
+                    <label className="block text-xs font-medium text-slate-500">
+                      End Date
+                    </label>
                     <input
                       type="date"
                       required
@@ -1418,10 +1630,11 @@ export function LedgerView({
                 )}
               </div>
 
-              {cycleStatus === 'RUNNING' && (
+              {cycleStatus === "RUNNING" && (
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Running cycles automatically calculate elapsed days using today&apos;s date—no end
-                  date is required until you close the cycle.
+                  Running cycles automatically calculate elapsed days using
+                  today&apos;s date—no end date is required until you close the
+                  cycle.
                 </p>
               )}
 
@@ -1437,7 +1650,7 @@ export function LedgerView({
                   type="submit"
                   className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
                 >
-                  {cycleModalMode === 'edit' ? 'Save Cycle' : 'Create Cycle'}
+                  {cycleModalMode === "edit" ? "Save Cycle" : "Create Cycle"}
                 </button>
               </div>
             </form>
@@ -1453,9 +1666,12 @@ export function LedgerView({
             animate={{ opacity: 1, scale: 1 }}
             className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
           >
-            <h3 className="font-display text-base font-semibold">Close Cycle & Rollover</h3>
+            <h3 className="font-display text-base font-semibold">
+              Close Cycle & Rollover
+            </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Closing <strong>{activeCycle.title}</strong> locks its final date. Remaining balance:{' '}
+              Closing <strong>{activeCycle.title}</strong> locks its final date.
+              Remaining balance:{" "}
               <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
                 {formatCurrency(totals.remaining, preferences)}
               </span>
@@ -1467,14 +1683,19 @@ export function LedgerView({
                   endDate: closeDate,
                   createNextCycle: createNext,
                   nextTitle,
-                  rolloverBalance: carryRollover && totals.remaining > 0 ? totals.remaining : 0,
+                  rolloverBalance:
+                    carryRollover && totals.remaining > 0
+                      ? totals.remaining
+                      : 0,
                 });
                 setCloseModalOpen(false);
               }}
               className="space-y-3.5"
             >
               <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-500">Closing Date</label>
+                <label className="block text-xs font-medium text-slate-500">
+                  Closing Date
+                </label>
                 <input
                   type="date"
                   required
@@ -1517,7 +1738,8 @@ export function LedgerView({
                         className="rounded"
                       />
                       <span>
-                        Carry forward remaining {formatCurrency(totals.remaining, preferences)} as
+                        Carry forward remaining{" "}
+                        {formatCurrency(totals.remaining, preferences)} as
                         opening rollover
                       </span>
                     </label>

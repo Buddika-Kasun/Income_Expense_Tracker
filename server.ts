@@ -39,8 +39,11 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  app.listen(PORT, "0.0.0.0", () => {
     console.log(`FinPulse server running on http://0.0.0.0:${PORT}`);
+    console.log(`➜  Frontend:  http://localhost:${PORT}/`);
+    console.log(`➜  API:       http://localhost:${PORT}/api`);
+    console.log(`➜  Health:    http://localhost:${PORT}/api/health`);
   });
 }
 

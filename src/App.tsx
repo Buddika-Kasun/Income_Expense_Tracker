@@ -1,5 +1,10 @@
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
-import { AnimatePresence, motion } from 'motion/react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  User,
+} from "firebase/auth";
+import { AnimatePresence, motion } from "motion/react";
 import {
   BarChart3,
   BookOpen,
@@ -12,19 +17,23 @@ import {
   SlidersHorizontal,
   Sun,
   Terminal,
-} from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AdminView } from './components/AdminView';
-import { AnalyticsPlansView } from './components/AnalyticsPlansView';
-import { AuthGate } from './components/AuthGate';
-import { CustomizeView } from './components/CustomizeView';
-import { DevView } from './components/DevView';
-import { LedgerView } from './components/LedgerView';
-import { MatrixView } from './components/MatrixView';
-import { OverviewView } from './components/OverviewView';
-import { SheetImporterModal } from './components/SheetImporterModal';
-import { apiRequest, setAuthTokenProvider, setDevTestAccountId } from './lib/api';
-import { auth, googleAuthProvider } from './lib/firebase';
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AdminView } from "./components/AdminView";
+import { AnalyticsPlansView } from "./components/AnalyticsPlansView";
+import { AuthGate } from "./components/AuthGate";
+import { CustomizeView } from "./components/CustomizeView";
+import { DevView } from "./components/DevView";
+import { LedgerView } from "./components/LedgerView";
+import { MatrixView } from "./components/MatrixView";
+import { OverviewView } from "./components/OverviewView";
+import { SheetImporterModal } from "./components/SheetImporterModal";
+import {
+  apiRequest,
+  setAuthTokenProvider,
+  setDevTestAccountId,
+} from "./lib/api";
+import { auth, googleAuthProvider } from "./lib/firebase";
 import {
   ChartVariant,
   CustomTypeItem,
@@ -36,16 +45,16 @@ import {
   TypeNature,
   UserPreferences,
   WorkspaceBootstrap,
-} from './shared/types';
+} from "./shared/types";
 
 type ActiveTab =
-  | 'overview'
-  | 'ledger'
-  | 'matrix'
-  | 'analytics'
-  | 'customize'
-  | 'admin'
-  | 'dev';
+  | "overview"
+  | "ledger"
+  | "matrix"
+  | "analytics"
+  | "customize"
+  | "admin"
+  | "dev";
 
 interface NavItem {
   id: ActiveTab;
@@ -55,11 +64,31 @@ interface NavItem {
 }
 
 const BASE_NAV_ITEMS: NavItem[] = [
-  { id: 'overview', label: 'Overview', mobileLabel: 'Overview', icon: LayoutDashboard },
-  { id: 'ledger', label: 'Ledger', mobileLabel: 'Ledger', icon: BookOpen },
-  { id: 'matrix', label: 'TODO Matrix', mobileLabel: 'Matrix', icon: CalendarCheck2 },
-  { id: 'analytics', label: 'Analytics', mobileLabel: 'Analytics', icon: BarChart3 },
-  { id: 'customize', label: 'Customize', mobileLabel: 'Setup', icon: SlidersHorizontal },
+  {
+    id: "overview",
+    label: "Overview",
+    mobileLabel: "Overview",
+    icon: LayoutDashboard,
+  },
+  { id: "ledger", label: "Ledger", mobileLabel: "Ledger", icon: BookOpen },
+  {
+    id: "matrix",
+    label: "TODO Matrix",
+    mobileLabel: "Matrix",
+    icon: CalendarCheck2,
+  },
+  {
+    id: "analytics",
+    label: "Analytics",
+    mobileLabel: "Analytics",
+    icon: BarChart3,
+  },
+  {
+    id: "customize",
+    label: "Customize",
+    mobileLabel: "Setup",
+    icon: SlidersHorizontal,
+  },
 ];
 
 export default function App() {
@@ -72,43 +101,49 @@ export default function App() {
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
+  const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
   const [selectedCycleId, setSelectedCycleId] = useState<number | null>(null);
-  const [localTheme, setLocalTheme] = useState<ThemeMode>('dark');
+  const [localTheme, setLocalTheme] = useState<ThemeMode>("dark");
 
   const [quickEntryOpen, setQuickEntryOpen] = useState(false);
-  const [qeDate, setQeDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [qeName, setQeName] = useState('');
-  const [qeValue, setQeValue] = useState('');
+  const [qeDate, setQeDate] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
+  const [qeName, setQeName] = useState("");
+  const [qeValue, setQeValue] = useState("");
   const [qeTypeId, setQeTypeId] = useState<number>(0);
-  const [qeNote, setQeNote] = useState('');
+  const [qeNote, setQeNote] = useState("");
 
   const [importerOpen, setImporterOpen] = useState(false);
 
-  // Sync dark mode class on <html>
+  // ← NEW: flag that asks LedgerView to auto-open its cycle modal
+  const [requestCycleModal, setRequestCycleModal] = useState(false);
+
   const resolvedDark = (() => {
     const mode = workspace?.preferences.theme || localTheme;
-    if (mode === 'system') {
-      return typeof window !== 'undefined'
-        ? window.matchMedia('(prefers-color-scheme: dark)').matches
+    if (mode === "system") {
+      return typeof window !== "undefined"
+        ? window.matchMedia("(prefers-color-scheme: dark)").matches
         : true;
     }
-    return mode === 'dark';
+    return mode === "dark";
   })();
 
   useEffect(() => {
     const root = document.documentElement;
     if (resolvedDark) {
-      root.classList.add('dark');
+      root.classList.add("dark");
     } else {
-      root.classList.remove('dark');
+      root.classList.remove("dark");
     }
     if (workspace?.preferences.accentColor) {
-      root.style.setProperty('--accent-color', workspace.preferences.accentColor);
+      root.style.setProperty(
+        "--accent-color",
+        workspace.preferences.accentColor,
+      );
     }
   }, [resolvedDark, workspace?.preferences.accentColor]);
 
-  // Listen to Firebase Auth state
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
@@ -127,7 +162,7 @@ export default function App() {
     setLoadingWorkspace(true);
     setBannerError(null);
     try {
-      const qs = cycleId ? `?cycleId=${cycleId}` : '';
+      const qs = cycleId ? `?cycleId=${cycleId}` : "";
       const data = await apiRequest<WorkspaceBootstrap>(`/api/auth/me${qs}`);
       setWorkspace(data);
       if (data.analytics?.cycle.id && !cycleId) {
@@ -139,11 +174,14 @@ export default function App() {
         setQeTypeId((prev) =>
           prev && data.types.some((t) => t.id === prev)
             ? prev
-            : data.types.find((t) => t.kind === 'EXPENSE')?.id || data.types[0].id
+            : data.types.find((t) => t.kind === "EXPENSE")?.id ||
+              data.types[0].id,
         );
       }
     } catch (err: unknown) {
-      setBannerError(err instanceof Error ? err.message : 'Unable to load workspace');
+      setBannerError(
+        err instanceof Error ? err.message : "Unable to load workspace",
+      );
     } finally {
       setLoadingWorkspace(false);
     }
@@ -152,20 +190,30 @@ export default function App() {
   const visibleNavItems = useMemo<NavItem[]>(() => {
     const items = [...BASE_NAV_ITEMS];
     if (workspace?.user.isAdmin) {
-      items.push({ id: 'admin', label: 'Admin', mobileLabel: 'Admin', icon: ShieldCheck });
+      items.push({
+        id: "admin",
+        label: "Admin",
+        mobileLabel: "Admin",
+        icon: ShieldCheck,
+      });
     }
     if (workspace?.user.isDev) {
-      items.push({ id: 'dev', label: 'Dev Tools', mobileLabel: 'Dev', icon: Terminal });
+      items.push({
+        id: "dev",
+        label: "Dev Tools",
+        mobileLabel: "Dev",
+        icon: Terminal,
+      });
     }
     return items;
   }, [workspace?.user.isAdmin, workspace?.user.isDev]);
 
   useEffect(() => {
     if (!workspace) return;
-    if (activeTab === 'admin' && !workspace.user.isAdmin) {
-      setActiveTab('overview');
-    } else if (activeTab === 'dev' && !workspace.user.isDev) {
-      setActiveTab('overview');
+    if (activeTab === "admin" && !workspace.user.isAdmin) {
+      setActiveTab("overview");
+    } else if (activeTab === "dev" && !workspace.user.isDev) {
+      setActiveTab("overview");
     }
   }, [activeTab, workspace]);
 
@@ -181,7 +229,11 @@ export default function App() {
     try {
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : 'Google Sign-In was cancelled or failed.');
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : "Google Sign-In was cancelled or failed.",
+      );
     } finally {
       setAuthLoading(false);
     }
@@ -195,7 +247,7 @@ export default function App() {
 
   const handleSwitchToTestAccount = async (
     testUserId: number,
-    navigateToOverview = false
+    navigateToOverview = false,
   ) => {
     setDevTestAccountId(testUserId);
     if (selectedCycleId === null) {
@@ -204,7 +256,7 @@ export default function App() {
       setSelectedCycleId(null);
     }
     if (navigateToOverview) {
-      setActiveTab('overview');
+      setActiveTab("overview");
     }
   };
 
@@ -219,20 +271,19 @@ export default function App() {
 
   const handleUpdatePreferences = async (patch: Partial<UserPreferences>) => {
     if (!workspace) return;
-    // Optimistic update
     setWorkspace({
       ...workspace,
       preferences: { ...workspace.preferences, ...patch },
     });
-    await apiRequest('/api/preferences', {
-      method: 'PATCH',
+    await apiRequest("/api/preferences", {
+      method: "PATCH",
       body: JSON.stringify(patch),
     });
     await loadWorkspace(selectedCycleId);
   };
 
   const handleToggleTheme = () => {
-    const nextTheme: ThemeMode = resolvedDark ? 'light' : 'dark';
+    const nextTheme: ThemeMode = resolvedDark ? "light" : "dark";
     setLocalTheme(nextTheme);
     if (workspace) {
       handleUpdatePreferences({ theme: nextTheme });
@@ -242,33 +293,33 @@ export default function App() {
   const handleUpdateWidgets = async (nextWidgets: DashboardWidgetItem[]) => {
     if (!workspace) return;
     setWorkspace({ ...workspace, widgets: nextWidgets });
-    await apiRequest('/api/widgets/layout', {
-      method: 'PUT',
+    await apiRequest("/api/widgets/layout", {
+      method: "PUT",
       body: JSON.stringify({ widgets: nextWidgets }),
     });
   };
 
   const handleAddWidget = async (payload: {
-    kind: 'KPI' | 'CHART';
+    kind: "KPI" | "CHART";
     title: string;
     chartType: ChartVariant;
     colSpan: number;
     config: SafeCardConfig;
   }) => {
-    await apiRequest('/api/widgets', {
-      method: 'POST',
+    await apiRequest("/api/widgets", {
+      method: "POST",
       body: JSON.stringify(payload),
     });
     await loadWorkspace(selectedCycleId);
   };
 
   const handleDeleteWidget = async (id: number) => {
-    await apiRequest(`/api/widgets/${id}`, { method: 'DELETE' });
+    await apiRequest(`/api/widgets/${id}`, { method: "DELETE" });
     await loadWorkspace(selectedCycleId);
   };
 
   const handleResetWidgets = async () => {
-    await apiRequest('/api/widgets/reset', { method: 'POST' });
+    await apiRequest("/api/widgets/reset", { method: "POST" });
     await loadWorkspace(selectedCycleId);
   };
 
@@ -279,12 +330,18 @@ export default function App() {
     expectedEnd?: string;
     status: CycleStatus;
   }) => {
-    const created = await apiRequest<{ id: number }>('/api/cycles', {
-      method: 'POST',
+    const created = await apiRequest<{ id: number }>("/api/cycles", {
+      method: "POST",
       body: JSON.stringify(payload),
     });
     setSelectedCycleId(created.id);
     await loadWorkspace(created.id);
+  };
+
+  // ← NEW: jump to Ledger tab and request its cycle-creation modal
+  const handleCreateFirstCycle = () => {
+    setActiveTab("ledger");
+    setRequestCycleModal(true);
   };
 
   const handleUpdateCycle = async (
@@ -295,10 +352,10 @@ export default function App() {
       endDate?: string | null;
       expectedEnd?: string;
       status: CycleStatus;
-    }
+    },
   ) => {
     await apiRequest(`/api/cycles/${cycleId}`, {
-      method: 'PATCH',
+      method: "PATCH",
       body: JSON.stringify(payload),
     });
     await loadWorkspace(cycleId);
@@ -311,14 +368,14 @@ export default function App() {
       createNextCycle: boolean;
       nextTitle: string;
       rolloverBalance: number;
-    }
+    },
   ) => {
     const res = await apiRequest<{ nextCycle?: { id: number } | null }>(
       `/api/cycles/${cycleId}/close`,
       {
-        method: 'PATCH',
+        method: "PATCH",
         body: JSON.stringify(payload),
-      }
+      },
     );
     const nextId = res.nextCycle?.id ?? cycleId;
     setSelectedCycleId(nextId);
@@ -327,16 +384,23 @@ export default function App() {
 
   const handleSaveEntry = async (
     cycleId: number,
-    payload: { id?: number; typeId: number; date: string; name: string; value: number; note: string }
+    payload: {
+      id?: number;
+      typeId: number;
+      date: string;
+      name: string;
+      value: number;
+      note: string;
+    },
   ) => {
     if (payload.id) {
       await apiRequest(`/api/entries/${payload.id}`, {
-        method: 'PATCH',
+        method: "PATCH",
         body: JSON.stringify(payload),
       });
     } else {
       await apiRequest(`/api/cycles/${cycleId}/entries`, {
-        method: 'POST',
+        method: "POST",
         body: JSON.stringify(payload),
       });
     }
@@ -344,7 +408,7 @@ export default function App() {
   };
 
   const handleDeleteEntry = async (entryId: number) => {
-    await apiRequest(`/api/entries/${entryId}`, { method: 'DELETE' });
+    await apiRequest(`/api/entries/${entryId}`, { method: "DELETE" });
     await loadWorkspace(selectedCycleId);
   };
 
@@ -352,18 +416,21 @@ export default function App() {
     itemId: number,
     monthKey: string,
     isPaid: boolean,
-    actualAmount: number | null
+    actualAmount: number | null,
   ) => {
-    await apiRequest(`/api/matrix/${itemId}/checkoff/${encodeURIComponent(monthKey)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ isPaid, actualAmount }),
-    });
+    await apiRequest(
+      `/api/matrix/${itemId}/checkoff/${encodeURIComponent(monthKey)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ isPaid, actualAmount }),
+      },
+    );
     await loadWorkspace(selectedCycleId);
   };
 
   const handleAddMonth = async (monthKey?: string) => {
-    await apiRequest('/api/matrix/months', {
-      method: 'POST',
+    await apiRequest("/api/matrix/months", {
+      method: "POST",
       body: JSON.stringify({ monthKey }),
     });
     await loadWorkspace(selectedCycleId);
@@ -374,8 +441,8 @@ export default function App() {
     plannedValue: number;
     typeId: number;
   }) => {
-    await apiRequest('/api/matrix', {
-      method: 'POST',
+    await apiRequest("/api/matrix", {
+      method: "POST",
       body: JSON.stringify(payload),
     });
     await loadWorkspace(selectedCycleId);
@@ -383,17 +450,22 @@ export default function App() {
 
   const handleUpdateMatrixItem = async (
     itemId: number,
-    payload: { name?: string; plannedValue?: number; isActive?: boolean; typeId?: number }
+    payload: {
+      name?: string;
+      plannedValue?: number;
+      isActive?: boolean;
+      typeId?: number;
+    },
   ) => {
     await apiRequest(`/api/matrix/${itemId}`, {
-      method: 'PATCH',
+      method: "PATCH",
       body: JSON.stringify(payload),
     });
     await loadWorkspace(selectedCycleId);
   };
 
   const handleDeleteMatrixItem = async (itemId: number) => {
-    await apiRequest(`/api/matrix/${itemId}`, { method: 'DELETE' });
+    await apiRequest(`/api/matrix/${itemId}`, { method: "DELETE" });
     await loadWorkspace(selectedCycleId);
   };
 
@@ -403,23 +475,26 @@ export default function App() {
     color: string;
     icon: string;
   }) => {
-    await apiRequest('/api/types', {
-      method: 'POST',
+    await apiRequest("/api/types", {
+      method: "POST",
       body: JSON.stringify(payload),
     });
     await loadWorkspace(selectedCycleId);
   };
 
-  const handleUpdateType = async (id: number, patch: Partial<CustomTypeItem>) => {
+  const handleUpdateType = async (
+    id: number,
+    patch: Partial<CustomTypeItem>,
+  ) => {
     await apiRequest(`/api/types/${id}`, {
-      method: 'PATCH',
+      method: "PATCH",
       body: JSON.stringify(patch),
     });
     await loadWorkspace(selectedCycleId);
   };
 
   const handleDeleteType = async (id: number) => {
-    await apiRequest(`/api/types/${id}`, { method: 'DELETE' });
+    await apiRequest(`/api/types/${id}`, { method: "DELETE" });
     await loadWorkspace(selectedCycleId);
   };
 
@@ -431,28 +506,31 @@ export default function App() {
     color: string;
     note: string;
   }) => {
-    await apiRequest('/api/plans', {
-      method: 'POST',
+    await apiRequest("/api/plans", {
+      method: "POST",
       body: JSON.stringify(payload),
     });
     await loadWorkspace(selectedCycleId);
   };
 
-  const handleUpdatePlan = async (id: number, payload: Partial<FinancialPlanItem>) => {
+  const handleUpdatePlan = async (
+    id: number,
+    payload: Partial<FinancialPlanItem>,
+  ) => {
     await apiRequest(`/api/plans/${id}`, {
-      method: 'PATCH',
+      method: "PATCH",
       body: JSON.stringify(payload),
     });
     await loadWorkspace(selectedCycleId);
   };
 
   const handleDeletePlan = async (id: number) => {
-    await apiRequest(`/api/plans/${id}`, { method: 'DELETE' });
+    await apiRequest(`/api/plans/${id}`, { method: "DELETE" });
     await loadWorkspace(selectedCycleId);
   };
 
   const handleClaimInitialRoles = async () => {
-    await apiRequest('/api/roles/claim-initial', { method: 'POST' });
+    await apiRequest("/api/roles/claim-initial", { method: "POST" });
     await loadWorkspace(selectedCycleId);
   };
 
@@ -478,7 +556,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#090d14] text-slate-900 dark:text-slate-100 flex">
-      {/* Desktop Sidebar */}
       <aside className="hidden md:flex md:w-60 lg:w-64 shrink-0 flex-col justify-between border-r border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#0d121c] p-4 sticky top-0 h-screen no-print">
         <div className="space-y-6">
           <div className="px-2 pt-1">
@@ -498,8 +575,8 @@ export default function App() {
                   onClick={() => setActiveTab(item.id)}
                   className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     active
-                      ? 'bg-slate-900 text-white dark:bg-slate-800 dark:text-white'
-                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-slate-100'
+                      ? "bg-slate-900 text-white dark:bg-slate-800 dark:text-white"
+                      : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-slate-100"
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
@@ -515,20 +592,24 @@ export default function App() {
             {firebaseUser.photoURL ? (
               <img
                 src={firebaseUser.photoURL}
-                alt={firebaseUser.displayName || 'User avatar'}
+                alt={firebaseUser.displayName || "User avatar"}
                 referrerPolicy="no-referrer"
                 className="w-8 h-8 rounded-full object-cover shrink-0"
               />
             ) : (
               <div className="w-8 h-8 rounded-full bg-emerald-500/20 text-emerald-500 flex items-center justify-center text-xs font-bold shrink-0">
-                {(firebaseUser.displayName || firebaseUser.email || 'U')[0].toUpperCase()}
+                {(firebaseUser.displayName ||
+                  firebaseUser.email ||
+                  "U")[0].toUpperCase()}
               </div>
             )}
             <div className="min-w-0">
               <div className="text-xs font-semibold truncate">
-                {firebaseUser.displayName || 'FinPulse User'}
+                {firebaseUser.displayName || "FinPulse User"}
               </div>
-              <div className="text-[11px] text-slate-500 truncate">{firebaseUser.email}</div>
+              <div className="text-[11px] text-slate-500 truncate">
+                {firebaseUser.email}
+              </div>
             </div>
           </div>
 
@@ -539,8 +620,12 @@ export default function App() {
               aria-label="Toggle color theme"
               className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             >
-              {resolvedDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-              <span>{resolvedDark ? 'Light' : 'Dark'}</span>
+              {resolvedDark ? (
+                <Sun className="w-3.5 h-3.5" />
+              ) : (
+                <Moon className="w-3.5 h-3.5" />
+              )}
+              <span>{resolvedDark ? "Light" : "Dark"}</span>
             </button>
             <button
               type="button"
@@ -554,7 +639,6 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col pb-20 md:pb-8">
         <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800/80 bg-white/90 dark:bg-[#090d14]/90 backdrop-blur-md flex items-center justify-between gap-4 no-print">
           <div className="flex items-center gap-3 min-w-0">
@@ -562,7 +646,8 @@ export default function App() {
               FinPulse
             </span>
             <span className="hidden md:inline text-sm font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
-              {visibleNavItems.find((i) => i.id === activeTab)?.label || 'Overview'}
+              {visibleNavItems.find((i) => i.id === activeTab)?.label ||
+                "Overview"}
             </span>
           </div>
 
@@ -573,18 +658,24 @@ export default function App() {
               aria-label="Toggle theme"
               className="md:hidden p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
             >
-              {resolvedDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {resolvedDark ? (
+                <Sun className="w-4 h-4" />
+              ) : (
+                <Moon className="w-4 h-4" />
+              )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => setQuickEntryOpen(true)}
-              disabled={!workspace?.cycles.length}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold hover:opacity-95 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Quick Entry</span>
-            </button>
+            {/* ← CHANGED: redirect to cycle creation if no cycles exist */}
+            {workspace && workspace.cycles.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setQuickEntryOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold hover:opacity-95 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Quick Entry</span>
+              </button>
+            )}
           </div>
         </header>
 
@@ -592,11 +683,13 @@ export default function App() {
           {workspace?.activeTestAccount && (
             <div className="px-4 py-2.5 rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-xs flex flex-wrap items-center justify-between gap-2 no-print">
               <div className="text-amber-900 dark:text-amber-200">
-                Testing as QA Account:{' '}
-                <strong className="font-semibold">{workspace.activeTestAccount.name}</strong>{' '}
+                Testing as QA Account:{" "}
+                <strong className="font-semibold">
+                  {workspace.activeTestAccount.name}
+                </strong>{" "}
                 <span className="font-mono opacity-80">
                   ({workspace.activeTestAccount.email})
-                </span>{' '}
+                </span>{" "}
                 · Personal data untouched
               </div>
               <button
@@ -640,7 +733,7 @@ export default function App() {
                 exit={{ opacity: 0, y: -4 }}
                 transition={{ duration: 0.16 }}
               >
-                {activeTab === 'overview' && (
+                {activeTab === "overview" && (
                   <OverviewView
                     analytics={workspace.analytics}
                     overall={workspace.overall}
@@ -657,10 +750,11 @@ export default function App() {
                     onDeleteWidget={handleDeleteWidget}
                     onResetWidgets={handleResetWidgets}
                     onOpenQuickEntry={() => setQuickEntryOpen(true)}
+                    onCreateFirstCycle={handleCreateFirstCycle} // ← FIXED
                   />
                 )}
 
-                {activeTab === 'ledger' && (
+                {activeTab === "ledger" && (
                   <LedgerView
                     cycles={workspace.cycles}
                     selectedCycleId={selectedCycleId}
@@ -679,10 +773,12 @@ export default function App() {
                     onSaveEntry={handleSaveEntry}
                     onDeleteEntry={handleDeleteEntry}
                     onOpenImporter={() => setImporterOpen(true)}
+                    openCycleModalOnMount={requestCycleModal} // ← NEW
+                    onCycleModalOpened={() => setRequestCycleModal(false)} // ← NEW
                   />
                 )}
 
-                {activeTab === 'matrix' && (
+                {activeTab === "matrix" && (
                   <MatrixView
                     matrix={workspace.matrix}
                     types={workspace.types}
@@ -696,7 +792,7 @@ export default function App() {
                   />
                 )}
 
-                {activeTab === 'analytics' && (
+                {activeTab === "analytics" && (
                   <AnalyticsPlansView
                     analytics={workspace.analytics}
                     plans={workspace.plans}
@@ -708,7 +804,7 @@ export default function App() {
                   />
                 )}
 
-                {activeTab === 'customize' && (
+                {activeTab === "customize" && (
                   <CustomizeView
                     user={workspace.user}
                     preferences={workspace.preferences}
@@ -722,11 +818,11 @@ export default function App() {
                   />
                 )}
 
-                {activeTab === 'admin' && workspace.user.isAdmin && (
+                {activeTab === "admin" && workspace.user.isAdmin && (
                   <AdminView preferences={workspace.preferences} />
                 )}
 
-                {activeTab === 'dev' && workspace.user.isDev && (
+                {activeTab === "dev" && workspace.user.isDev && (
                   <DevView
                     workspace={workspace}
                     onReloadWorkspace={() => loadWorkspace(selectedCycleId)}
@@ -740,14 +836,13 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation (Compact <= 56px height) */}
       <nav
         className={`md:hidden fixed bottom-0 inset-x-0 z-40 h-14 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0d121c]/95 backdrop-blur-md grid no-print ${
           visibleNavItems.length >= 7
-            ? 'grid-cols-7'
+            ? "grid-cols-7"
             : visibleNavItems.length === 6
-              ? 'grid-cols-6'
-              : 'grid-cols-5'
+              ? "grid-cols-6"
+              : "grid-cols-5"
         }`}
       >
         {visibleNavItems.map((item) => {
@@ -760,8 +855,8 @@ export default function App() {
               onClick={() => setActiveTab(item.id)}
               className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer min-w-0 ${
                 active
-                  ? 'text-emerald-600 dark:text-emerald-400'
-                  : 'text-slate-500 dark:text-slate-400'
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : "text-slate-500 dark:text-slate-400"
               }`}
             >
               <Icon className="w-4 h-4 shrink-0" />
@@ -773,7 +868,6 @@ export default function App() {
         })}
       </nav>
 
-      {/* Global Quick Entry Modal */}
       {quickEntryOpen && workspace && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
           <motion.div
@@ -781,13 +875,30 @@ export default function App() {
             animate={{ opacity: 1, scale: 1 }}
             className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
           >
-            <h3 className="font-display text-base font-semibold">Quick Ledger Entry</h3>
+            <h3 className="font-display text-base font-semibold">
+              Quick Ledger Entry
+            </h3>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                // ← NEW: guard when no cycles exist
+                if (!workspace.cycles.length) {
+                  setBannerError(
+                    "Create a pay cycle first before logging an entry.",
+                  );
+                  setQuickEntryOpen(false);
+                  return;
+                }
                 const cycleId = selectedCycleId || workspace.cycles[0]?.id;
                 const val = Number(qeValue);
-                if (!cycleId || !qeName.trim() || !Number.isFinite(val) || val <= 0 || !qeTypeId) return;
+                if (
+                  !cycleId ||
+                  !qeName.trim() ||
+                  !Number.isFinite(val) ||
+                  val <= 0 ||
+                  !qeTypeId
+                )
+                  return;
                 await handleSaveEntry(cycleId, {
                   typeId: qeTypeId,
                   date: qeDate,
@@ -795,16 +906,18 @@ export default function App() {
                   value: val,
                   note: qeNote.trim(),
                 });
-                setQeName('');
-                setQeValue('');
-                setQeNote('');
+                setQeName("");
+                setQeValue("");
+                setQeNote("");
                 setQuickEntryOpen(false);
               }}
               className="space-y-3.5"
             >
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="block text-xs font-medium text-slate-500">Date</label>
+                  <label className="block text-xs font-medium text-slate-500">
+                    Date
+                  </label>
                   <input
                     type="date"
                     required
@@ -831,7 +944,9 @@ export default function App() {
               </div>
 
               <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-500">Description</label>
+                <label className="block text-xs font-medium text-slate-500">
+                  Description
+                </label>
                 <input
                   type="text"
                   required
@@ -843,7 +958,9 @@ export default function App() {
               </div>
 
               <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-500">Type & Nature</label>
+                <label className="block text-xs font-medium text-slate-500">
+                  Type & Nature
+                </label>
                 <select
                   value={qeTypeId}
                   onChange={(e) => setQeTypeId(Number(e.target.value))}
@@ -858,7 +975,9 @@ export default function App() {
               </div>
 
               <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-500">Note (Optional)</label>
+                <label className="block text-xs font-medium text-slate-500">
+                  Note (Optional)
+                </label>
                 <input
                   type="text"
                   value={qeNote}
@@ -887,23 +1006,22 @@ export default function App() {
         </div>
       )}
 
-      {/* Bulk Sheet Importer Modal */}
       {importerOpen && workspace && (
         <SheetImporterModal
           cycles={workspace.cycles}
           defaultCycleId={selectedCycleId}
           onClose={() => setImporterOpen(false)}
           onImportEntries={async (cycleId, rows) => {
-            await apiRequest('/api/import/sheet', {
-              method: 'POST',
-              body: JSON.stringify({ target: 'entries', cycleId, rows }),
+            await apiRequest("/api/import/sheet", {
+              method: "POST",
+              body: JSON.stringify({ target: "entries", cycleId, rows }),
             });
             await loadWorkspace(cycleId);
           }}
           onImportMatrix={async (months, matrixRows) => {
-            await apiRequest('/api/import/sheet', {
-              method: 'POST',
-              body: JSON.stringify({ target: 'matrix', months, matrixRows }),
+            await apiRequest("/api/import/sheet", {
+              method: "POST",
+              body: JSON.stringify({ target: "matrix", months, matrixRows }),
             });
             await loadWorkspace(selectedCycleId);
           }}

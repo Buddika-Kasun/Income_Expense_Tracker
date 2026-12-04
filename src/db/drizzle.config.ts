@@ -22,14 +22,15 @@ if (!password) {
 }
 
 export default defineConfig({
-  schema: './src/db/schema.ts',
-  out: './drizzle',
-  dialect: 'postgresql',
-  schemaFilter: ['public'],
+  schema: "./src/db/schema.ts",
+  out: "./drizzle",
+  dialect: "postgresql",
+  schemaFilter: ["public"],
   dbCredentials: {
     host: sqlHost,
-    user: user,
-    password: password,
+    port: Number(process.env.SQL_PORT ?? 5432), // ← add
+    user,
+    password,
     database: sqlDbName,
     ssl: false,
   },
