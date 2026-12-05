@@ -14,14 +14,14 @@ done
 echo "==> Postgres is reachable."
 
 echo "==> Applying Drizzle migrations ..."
-npx drizzle-kit migrate --config src/db/drizzle.config.ts
+/app/node_modules/.bin/drizzle-kit migrate --config src/db/drizzle.config.ts
 
 echo "==> Checking if seed is needed ..."
 NEEDS_SEED=$(psql "postgresql://${SQL_ADMIN_USER}:${SQL_ADMIN_PASSWORD}@${SQL_HOST}:${SQL_PORT:-5432}/${SQL_DB_NAME}" -tAc "SELECT CASE WHEN to_regclass('public.users') IS NULL THEN 'yes' WHEN (SELECT count(*) FROM users) = 0 THEN 'yes' ELSE 'no' END;")
 
 if [ "${NEEDS_SEED}" = "yes" ]; then
   echo "==> No users found — running initial seed ..."
-  npx tsx -e "
+  tsx -e "
     import('dotenv/config');
     import('./src/db/index.ts').then(async ({ db }) => {
       const { users } = await import('./src/db/schema.ts');

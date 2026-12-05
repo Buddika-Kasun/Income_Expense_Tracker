@@ -26,9 +26,7 @@ ENV PORT=3000
 RUN apk add --no-cache postgresql-client bash
 
 COPY package.json package-lock.json* ./
-RUN npm ci --omit=dev \
-    && npm install --no-save drizzle-kit@0.31.11 \
-    && npm cache clean --force
+RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/src ./src
