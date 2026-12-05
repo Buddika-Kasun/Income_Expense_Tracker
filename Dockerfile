@@ -1,20 +1,3 @@
-# syntax=docker/dockerfile:1
-
-# ---------- Stage 1: install deps + build frontend ----------
-FROM node:24-alpine AS builder
-
-WORKDIR /app
-
-RUN apk add --no-cache python3 make g++ postgresql-client
-
-COPY package.json package-lock.json* bun.lock* ./
-
-RUN npm ci
-
-COPY . .
-
-RUN npm run build
-
 # ---------- Stage 2: runtime ----------
 FROM node:24-alpine AS runner
 
@@ -35,6 +18,7 @@ COPY --from=builder /app/tsconfig.json ./tsconfig.json
 COPY --from=builder /app/vite.config.ts ./vite.config.ts
 COPY --from=builder /app/drizzle ./drizzle
 COPY --from=builder /app/src/db/drizzle.config.ts ./src/db/drizzle.config.ts
+COPY --from=builder /app/firebase-applet-config.json ./firebase-applet-config.json
 
 RUN npm i -g tsx
 
