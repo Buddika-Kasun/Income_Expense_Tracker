@@ -14,18 +14,14 @@ done
 echo "==> Postgres is reachable."
 
 echo "==> Applying Drizzle migrations ..."
-drizzle-kit migrate --config src/db/drizzle.config.ts
+npx drizzle-kit migrate --config src/db/drizzle.config.ts
 
-# Seed only once — tracked by a marker row in a tiny table, or by checking user count.
-# Simplest heuristic: if the `users` table has zero rows, run seed helpers.
 echo "==> Checking if seed is needed ..."
 NEEDS_SEED=$(psql "postgresql://${SQL_ADMIN_USER}:${SQL_ADMIN_PASSWORD}@${SQL_HOST}:${SQL_PORT:-5432}/${SQL_DB_NAME}" -tAc "SELECT CASE WHEN to_regclass('public.users') IS NULL THEN 'yes' WHEN (SELECT count(*) FROM users) = 0 THEN 'yes' ELSE 'no' END;")
 
 if [ "${NEEDS_SEED}" = "yes" ]; then
   echo "==> No users found — running initial seed ..."
-  # ensureUserWorkspaceSeeded requires a userId, so seed only structural defaults.
-  # We call a small inline Node script that creates a bootstrap admin row + defaults.
-  tsx -e "
+  npx tsx -e "
     import('dotenv/config');
     import('./src/db/index.ts').then(async ({ db }) => {
       const { users } = await import('./src/db/schema.ts');
