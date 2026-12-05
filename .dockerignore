@@ -1,7 +1,10 @@
 node_modules
 dist
-.env
 .git
+.gitignore
 *.log
-docker-entrypoint.sh
-Dockerfile
+.env
+.env.*
+!.env.example
+README.md
+bun.lock
