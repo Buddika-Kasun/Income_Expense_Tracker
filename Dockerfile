@@ -35,7 +35,6 @@ COPY --from=builder /app/tsconfig.json ./tsconfig.json
 COPY --from=builder /app/vite.config.ts ./vite.config.ts
 COPY --from=builder /app/drizzle ./drizzle
 COPY --from=builder /app/src/db/drizzle.config.ts ./src/db/drizzle.config.ts
-COPY --from=builder /app/firebase-applet-config.json ./firebase-applet-config.json
 
 RUN npm i -g tsx
 
