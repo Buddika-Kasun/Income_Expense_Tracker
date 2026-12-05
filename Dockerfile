@@ -38,7 +38,7 @@ COPY --from=builder /app/vite.config.ts ./vite.config.ts
 COPY --from=builder /app/drizzle ./drizzle
 COPY --from=builder /app/src/db/drizzle.config.ts ./src/db/drizzle.config.ts
 
-RUN npm i -g tsx drizzle-kit@0.31.11
+RUN npm i -g tsx
 
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
