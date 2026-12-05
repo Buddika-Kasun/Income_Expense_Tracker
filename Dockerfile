@@ -5,6 +5,10 @@ FROM node:24-alpine AS builder
 
 WORKDIR /app
 
+# Accept Railway variables as build args
+ARG VITE_FIREBASE_APPLET_CONFIG
+ENV VITE_FIREBASE_APPLET_CONFIG=$VITE_FIREBASE_APPLET_CONFIG
+
 RUN apk add --no-cache python3 make g++ postgresql-client
 
 COPY package.json package-lock.json* bun.lock* ./
