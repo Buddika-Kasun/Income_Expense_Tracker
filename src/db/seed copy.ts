@@ -90,7 +90,7 @@ export const DEFAULT_WIDGETS = [
   {
     widgetKey: 'overall_matrix',
     kind: 'KPI',
-    title: 'TODO Obligations Status',
+    title: 'To-Do Obligations Status',
     chartType: 'bar',
     colSpan: 1,
     sortOrder: 6,
@@ -458,7 +458,7 @@ export async function seedSampleDataset(userId: number) {
     ]);
   }
 
-  // Seed TODO matrix items matching BK_EXPENSES.ods
+  // Seed To-Do matrix items matching BK_EXPENSES.ods
   const existingMatrix = await db
     .select()
     .from(fixedMatrixItems)

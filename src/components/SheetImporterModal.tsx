@@ -55,7 +55,7 @@ export function SheetImporterModal({
       const firstSheet = wb.Sheets[wb.SheetNames[0]];
       const rawRows = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, { header: 1, defval: '' });
 
-      // Detect TODO Matrix format (like BK_EXPENSES.ods Fixed Expenses sheet)
+      // Detect To-Do Matrix format (like BK_EXPENSES.ods Fixed Expenses sheet)
       const headerRowIdx = rawRows.findIndex(
         (r) =>
           Array.isArray(r) &&
@@ -191,7 +191,7 @@ export function SheetImporterModal({
             {fileName ? `Selected: ${fileName}` : 'Choose a .csv, .xlsx, or .ods spreadsheet'}
           </div>
           <div className="text-[11px] text-slate-500">
-            Auto-detects Fixed Expenses TODO matrices or transaction ledger tables
+            Auto-detects Fixed Expenses To-Do matrices or transaction ledger tables
           </div>
           <input
             type="file"
@@ -241,7 +241,7 @@ export function SheetImporterModal({
         {target === 'matrix' && previewMatrix.rows.length > 0 && (
           <div className="space-y-2">
             <div className="text-xs font-medium">
-              Detected TODO Matrix: {previewMatrix.rows.length} recurring items across{' '}
+              Detected To-Do Matrix: {previewMatrix.rows.length} recurring items across{' '}
               {previewMatrix.months.join(', ')}
             </div>
             <div className="max-h-40 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 text-xs">

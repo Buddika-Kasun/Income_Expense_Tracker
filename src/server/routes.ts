@@ -641,7 +641,7 @@ apiRouter.delete('/entries/:entryId', async (req: AuthRequest, res) => {
   }
 });
 
-// Bulk Sheet Import (entries or TODO matrix)
+// Bulk Sheet Import (entries or To-Do matrix)
 apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
   try {
     const userId = getWorkspaceUserId(req);
@@ -858,6 +858,44 @@ apiRouter.delete('/matrix/:itemId', async (req: AuthRequest, res) => {
   } catch (error) {
     console.error('Delete matrix item error:', error);
     res.status(500).json({ error: 'Failed to delete matrix item' });
+  }
+});
+
+apiRouter.delete("/matrix/months/:monthKey", async (req: AuthRequest, res) => {
+  try {
+    const userId = getWorkspaceUserId(req);
+    const monthKey = decodeURIComponent(req.params.monthKey);
+
+    const [prefs] = await db
+      .select()
+      .from(userPreferences)
+      .where(eq(userPreferences.userId, userId));
+
+    if (!prefs) {
+      return res.status(404).json({ error: "Preferences not found" });
+    }
+
+    const next = (prefs.activeMonths ?? []).filter((m) => m !== monthKey);
+    await db
+      .update(userPreferences)
+      .set({ activeMonths: next, updatedAt: new Date() })
+      .where(eq(userPreferences.userId, userId));
+
+    // Also purge checkoffs for this month so they don't reappear if the
+    // month is added back later.
+    await db
+      .delete(fixedCheckoffs)
+      .where(
+        and(
+          eq(fixedCheckoffs.userId, userId),
+          eq(fixedCheckoffs.monthKey, monthKey),
+        ),
+      );
+
+    res.json({ ok: true, activeMonths: next });
+  } catch (error) {
+    console.error("Remove month error:", error);
+    res.status(500).json({ error: "Failed to remove month column" });
   }
 });
 

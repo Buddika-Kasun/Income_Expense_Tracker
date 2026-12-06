@@ -458,7 +458,7 @@ export function AdminView({ preferences }: AdminViewProps) {
                   { id: 'entries', label: `Ledger Entries (${userDetails.entries.length})` },
                   {
                     id: 'matrix',
-                    label: `TODO Matrix (${userDetails.matrix.items.length}) & Plans (${userDetails.plans.length})`,
+                    label: `To-Do Matrix (${userDetails.matrix.items.length}) & Plans (${userDetails.plans.length})`,
                   },
                   { id: 'types', label: `Custom Types (${userDetails.types.length})` },
                 ] as const
@@ -730,7 +730,7 @@ export function AdminView({ preferences }: AdminViewProps) {
               <div className="space-y-5">
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-x-auto">
                   <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-                    <span className="font-display font-semibold">TODO Recurring Matrix</span>
+                    <span className="font-display font-semibold">To-Do Recurring Matrix</span>
                     <span className="font-mono text-slate-500">
                       Grand Total Paid: {formatCurrency(userDetails.matrix.grandTotalPaid, userPrefs)}
                     </span>
