@@ -69,7 +69,7 @@ export const BUILDER_TABLES: TableSchemaSpec[] = [
   },
   {
     table: 'fixed_matrix',
-    label: 'TODO Fixed Matrix',
+    label: 'To-Do Fixed Matrix',
     description: 'Recurring fixed monthly obligations and paid history',
     fields: [
       { key: 'plannedValue', label: 'Monthly Planned Value', defaultFormat: 'currency' },

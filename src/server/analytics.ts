@@ -404,7 +404,7 @@ export function computeCycleAnalytics(params: {
         severity: unpaidCount >= 3 ? 'alert' : 'warning',
         category: 'matrix',
         title: `Recurring Obligation Pending: ${item.name}`,
-        message: `"${item.name}" (${preferences.currencySymbol} ${item.plannedValue.toLocaleString()}/mo) is marked unpaid across ${unpaidCount} of ${matrix.activeMonths.length} active months in your TODO matrix.`,
+        message: `"${item.name}" (${preferences.currencySymbol} ${item.plannedValue.toLocaleString()}/mo) is marked unpaid across ${unpaidCount} of ${matrix.activeMonths.length} active months in your To-Do matrix.`,
         metricLabel: `${unpaidCount} months unpaid`,
       });
     }

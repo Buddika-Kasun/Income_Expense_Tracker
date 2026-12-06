@@ -158,7 +158,7 @@ export const DEFAULT_WIDGETS = [
   {
     widgetKey: "overall_matrix",
     kind: "KPI",
-    title: "TODO Obligations Status",
+    title: "To-Do Obligations Status",
     chartType: "bar",
     colSpan: 1,
     sortOrder: 6,
@@ -218,7 +218,7 @@ export const DEFAULT_WIDGETS = [
 ];
 
 /**
- * Default recurring obligations shown on the TODO Matrix.
+ * Default recurring obligations shown on the To-Do Matrix.
  * Referenced by (kind, name) so they don't depend on hard-coded type IDs.
  */
 const DEFAULT_MATRIX_ITEMS = [
@@ -271,7 +271,7 @@ const DEFAULT_MATRIX_ITEMS = [
  *  - category types
  *  - dashboard widget layout
  *  - user preferences
- *  - example recurring obligations (TODO matrix items)
+ *  - example recurring obligations (To-Do matrix items)
  *
  * Does NOT insert sample cycles, entries, plans, or checkoffs.
  */
@@ -352,7 +352,7 @@ export async function ensureUserWorkspaceSeeded(userId: number) {
     );
   }
 
-  // 4. Example TODO matrix items (recurring obligations)
+  // 4. Example To-Do matrix items (recurring obligations)
   const existingMatrix = await db
     .select()
     .from(fixedMatrixItems)

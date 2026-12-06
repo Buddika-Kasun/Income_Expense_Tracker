@@ -1,6 +1,6 @@
 {
   "name": "FinPulse",
-  "description": "Customizable personal finance, pay-cycle ledger, recurring TODO matrix, and comparative analytics platform.",
+  "description": "Customizable personal finance, pay-cycle ledger, recurring To-Do matrix, and comparative analytics platform.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

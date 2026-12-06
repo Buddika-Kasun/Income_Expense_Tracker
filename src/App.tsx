@@ -46,6 +46,7 @@ import {
   UserPreferences,
   WorkspaceBootstrap,
 } from "./shared/types";
+import { MatrixItemDetailView } from "./components/MatrixItemDetailView";
 
 type ActiveTab =
   | "overview"
@@ -73,7 +74,7 @@ const BASE_NAV_ITEMS: NavItem[] = [
   { id: "ledger", label: "Ledger", mobileLabel: "Ledger", icon: BookOpen },
   {
     id: "matrix",
-    label: "TODO Matrix",
+    label: "To-Do Matrix",
     mobileLabel: "Matrix",
     icon: CalendarCheck2,
   },
@@ -118,6 +119,9 @@ export default function App() {
 
   // ← NEW: flag that asks LedgerView to auto-open its cycle modal
   const [requestCycleModal, setRequestCycleModal] = useState(false);
+  const [matrixDetailItemId, setMatrixDetailItemId] = useState<number | null>(
+    null,
+  );
 
   const resolvedDark = (() => {
     const mode = workspace?.preferences.theme || localTheme;
@@ -436,6 +440,13 @@ export default function App() {
     await loadWorkspace(selectedCycleId);
   };
 
+  const handleRemoveMonth = async (monthKey: string) => {
+    await apiRequest(`/api/matrix/months/${encodeURIComponent(monthKey)}`, {
+      method: "DELETE",
+    });
+    await loadWorkspace(selectedCycleId);
+  };
+
   const handleCreateMatrixItem = async (payload: {
     name: string;
     plannedValue: number;
@@ -559,9 +570,16 @@ export default function App() {
       <aside className="hidden md:flex md:w-60 lg:w-64 shrink-0 flex-col justify-between border-r border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#0d121c] p-4 sticky top-0 h-screen no-print">
         <div className="space-y-6">
           <div className="px-2 pt-1">
-            <span className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
-              FinPulse
-            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <img
+                src="/android-chrome-512x512.png"
+                alt="FinPulse logo"
+                className="w-8 h-8 rounded object-contain shrink-0"
+              />
+              <span className="font-display text-base font-bold tracking-tight whitespace-nowrap">
+                FinPulse
+              </span>
+            </div>
           </div>
 
           <nav className="space-y-1">
@@ -613,7 +631,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          {/* <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={handleToggleTheme}
@@ -635,36 +653,41 @@ export default function App() {
             >
               <LogOut className="w-3.5 h-3.5" />
             </button>
-          </div>
+          </div> */}
+          <span className="block text-[9px] text-slate-500 dark:text-slate-400 text-center border-t border-slate-200 dark:border-slate-800 pt-2">
+            Developed by &nbsp;
+            <a
+              href="https://www.linkedin.com/in/buddika-kasun/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-emerald-600 hover:text-emerald-600 dark:hover:text-emerald-400 underline-offset-2 hover:underline transition-colors font-bold"
+            >
+              Buddika Kasun
+            </a>
+          </span>
         </div>
       </aside>
 
       <div className="flex-1 min-w-0 flex flex-col pb-20 md:pb-8">
         <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800/80 bg-white/90 dark:bg-[#090d14]/90 backdrop-blur-md flex items-center justify-between gap-4 no-print">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="md:hidden font-display text-base font-bold tracking-tight whitespace-nowrap shrink-0">
-              FinPulse
-            </span>
+            <div className="flex items-center gap-1.5 shrink-0 md:hidden">
+              <img
+                src="/android-chrome-512x512.png"
+                alt="FinPulse logo"
+                className="w-8 h-8 rounded object-contain shrink-0"
+              />
+              <span className="font-display text-base font-bold tracking-tight whitespace-nowrap">
+                FinPulse
+              </span>
+            </div>
             <span className="hidden md:inline text-sm font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
               {visibleNavItems.find((i) => i.id === activeTab)?.label ||
                 "Overview"}
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleToggleTheme}
-              aria-label="Toggle theme"
-              className="md:hidden p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
-            >
-              {resolvedDark ? (
-                <Sun className="w-4 h-4" />
-              ) : (
-                <Moon className="w-4 h-4" />
-              )}
-            </button>
-
+          <div className="flex items-center gap-0 md:gap-2 shrink-0">
             {/* ← CHANGED: redirect to cycle creation if no cycles exist */}
             {workspace && workspace.cycles.length > 0 && (
               <button
@@ -676,6 +699,44 @@ export default function App() {
                 <span>Quick Entry</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={handleToggleTheme}
+              aria-label="Toggle theme"
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors"
+            >
+              {resolvedDark ? (
+                <Sun className="w-4 h-4" />
+              ) : (
+                <Moon className="w-4 h-4" />
+              )}
+            </button>
+            <div className="flex md:hidden items-center px-2">
+              {firebaseUser.photoURL ? (
+                <img
+                  src={firebaseUser.photoURL}
+                  alt={firebaseUser.displayName || "User avatar"}
+                  referrerPolicy="no-referrer"
+                  className="w-8 h-8 rounded-full object-cover shrink-0"
+                />
+              ) : (
+                <div className="w-8 h-8 rounded-full bg-emerald-500/20 text-emerald-500 flex items-center justify-center text-xs font-bold shrink-0">
+                  {(firebaseUser.displayName ||
+                    firebaseUser.email ||
+                    "U")[0].toUpperCase()}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleSignOut}
+              aria-label="Sign out"
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:text-red-500 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
           </div>
         </header>
 
@@ -778,19 +839,56 @@ export default function App() {
                   />
                 )}
 
-                {activeTab === "matrix" && (
-                  <MatrixView
-                    matrix={workspace.matrix}
-                    types={workspace.types}
-                    preferences={workspace.preferences}
-                    onToggleCheckoff={handleToggleCheckoff}
-                    onAddMonth={handleAddMonth}
-                    onCreateItem={handleCreateMatrixItem}
-                    onUpdateItem={handleUpdateMatrixItem}
-                    onDeleteItem={handleDeleteMatrixItem}
-                    onOpenImporter={() => setImporterOpen(true)}
-                  />
-                )}
+                {activeTab === "matrix" &&
+                  (matrixDetailItemId !== null ? (
+                    (() => {
+                      const item = workspace.matrix.items.find(
+                        (i) => i.id === matrixDetailItemId,
+                      );
+                      if (!item) {
+                        // Item was deleted — fall back to the matrix list
+                        return (
+                          <MatrixView
+                            matrix={workspace.matrix}
+                            types={workspace.types}
+                            preferences={workspace.preferences}
+                            onToggleCheckoff={handleToggleCheckoff}
+                            onAddMonth={handleAddMonth}
+                            onRemoveMonth={handleRemoveMonth}
+                            onCreateItem={handleCreateMatrixItem}
+                            onUpdateItem={handleUpdateMatrixItem}
+                            onDeleteItem={handleDeleteMatrixItem}
+                            onOpenImporter={() => setImporterOpen(true)}
+                            onOpenItemDetail={(id) => setMatrixDetailItemId(id)}
+                          />
+                        );
+                      }
+                      return (
+                        <MatrixItemDetailView
+                          item={item}
+                          allMonths={workspace.matrix.activeMonths}
+                          types={workspace.types}
+                          preferences={workspace.preferences}
+                          onBack={() => setMatrixDetailItemId(null)}
+                          onToggleCheckoff={handleToggleCheckoff}
+                        />
+                      );
+                    })()
+                  ) : (
+                    <MatrixView
+                      matrix={workspace.matrix}
+                      types={workspace.types}
+                      preferences={workspace.preferences}
+                      onToggleCheckoff={handleToggleCheckoff}
+                      onAddMonth={handleAddMonth}
+                      onRemoveMonth={handleRemoveMonth}
+                      onCreateItem={handleCreateMatrixItem}
+                      onUpdateItem={handleUpdateMatrixItem}
+                      onDeleteItem={handleDeleteMatrixItem}
+                      onOpenImporter={() => setImporterOpen(true)}
+                      onOpenItemDetail={(id) => setMatrixDetailItemId(id)}
+                    />
+                  ))}
 
                 {activeTab === "analytics" && (
                   <AnalyticsPlansView

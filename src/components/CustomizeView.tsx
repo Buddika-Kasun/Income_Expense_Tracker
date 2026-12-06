@@ -465,7 +465,7 @@ export function CustomizeView({
       </div>
 
       {/* Admin & Developer Account Access */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-3">
+      {/* <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-500" />
@@ -517,7 +517,7 @@ export function CustomizeView({
             </button>
           </div>
         )}
-      </div>
+      </div> */}
     </div>
   );
 }

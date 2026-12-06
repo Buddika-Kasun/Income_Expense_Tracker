@@ -1,9 +1,11 @@
-import { motion } from 'motion/react';
+import { motion } from "motion/react";
 import {
   Activity,
   AreaChart as AreaIcon,
   BarChart2,
   Download,
+  Eye,
+  EyeOff,
   Lock,
   Pencil,
   PieChart as PieIcon,
@@ -13,8 +15,8 @@ import {
   Settings2,
   Trash2,
   Upload,
-} from 'lucide-react';
-import { useMemo, useState } from 'react';
+} from "lucide-react";
+import { useMemo, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -31,9 +33,13 @@ import {
   Tooltip,
   XAxis,
   YAxis,
-} from 'recharts';
-import { formatCurrency, formatDisplayDate, getTypeIcon } from '../lib/formatters';
-import { SortButton, useTableSort } from '../lib/tableSort';
+} from "recharts";
+import {
+  formatCurrency,
+  formatDisplayDate,
+  getTypeIcon,
+} from "../lib/formatters";
+import { SortButton, useTableSort } from "../lib/tableSort";
 import {
   BillingCycleItem,
   CategoryPivotRow,
@@ -45,7 +51,7 @@ import {
   DateExpenseRow,
   TypeNature,
   UserPreferences,
-} from '../shared/types';
+} from "../shared/types";
 
 interface LedgerViewProps {
   cycles: BillingCycleItem[];
@@ -100,6 +106,16 @@ interface LedgerViewProps {
   onCycleModalOpened?: () => void;
 }
 
+/** All analytics cards start hidden until the user clicks a title bar. */
+const ALL_ANALYTICS_KEYS = [
+  // "summary",
+  "typePivot",
+  "typePie",
+  "typeBar",
+  "datePivot",
+  "dateChart",
+] as const;
+
 export function LedgerView({
   cycles,
   selectedCycleId,
@@ -119,40 +135,61 @@ export function LedgerView({
 }: LedgerViewProps) {
   const activeCycle =
     cycles.find((c) => c.id === selectedCycleId) ||
-    cycles.find((c) => c.status === 'RUNNING') ||
+    cycles.find((c) => c.status === "RUNNING") ||
     cycles[0] ||
     null;
 
-  const [search, setSearch] = useState('');
-  const [kindFilter, setKindFilter] = useState<'ALL' | TypeNature>('ALL');
-  const [typeFilter, setTypeFilter] = useState<string>('ALL');
+  const [search, setSearch] = useState("");
+  const [kindFilter, setKindFilter] = useState<"ALL" | TypeNature>("ALL");
+  const [typeFilter, setTypeFilter] = useState<string>("ALL");
 
   // Inline chart type switchers for per-ledger analytics
-  const [typePieVariant, setTypePieVariant] = useState<'donut' | 'bar'>('donut');
-  const [typeBarVariant, setTypeBarVariant] = useState<ChartVariant>('bar');
-  const [dateChartVariant, setDateChartVariant] = useState<ChartVariant>('bar');
+  const [typePieVariant, setTypePieVariant] = useState<"donut" | "bar">(
+    "donut",
+  );
+  const [typeBarVariant, setTypeBarVariant] = useState<ChartVariant>("bar");
+  const [dateChartVariant, setDateChartVariant] = useState<ChartVariant>("bar");
+
+  // Per-analytics-card collapse state.
+  // Hidden = header still visible, body collapsed. ALL start hidden.
+  const [hiddenAnalytics, setHiddenAnalytics] = useState<Set<string>>(
+    new Set<string>(ALL_ANALYTICS_KEYS),
+  );
+  const toggleAnalytics = (key: string) => {
+    setHiddenAnalytics((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+  const isHidden = (key: string) => hiddenAnalytics.has(key);
 
   const [entryModalOpen, setEntryModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<CycleEntryItem | null>(null);
-  const [formDate, setFormDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [formName, setFormName] = useState('');
-  const [formValue, setFormValue] = useState('');
+  const [formDate, setFormDate] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
+  const [formName, setFormName] = useState("");
+  const [formValue, setFormValue] = useState("");
   const [formTypeId, setFormTypeId] = useState<number>(types[0]?.id || 0);
-  const [formNote, setFormNote] = useState('');
+  const [formNote, setFormNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   // Create / Edit Cycle modal
-  const [cycleModalMode, setCycleModalMode] = useState<'create' | 'edit' | null>(null);
-  const [cycleTitle, setCycleTitle] = useState('');
-  const [cycleStart, setCycleStart] = useState('2026-12-01');
-  const [cycleEnd, setCycleEnd] = useState('');
-  const [cycleExpectedEnd, setCycleExpectedEnd] = useState('2027-01-01');
-  const [cycleStatus, setCycleStatus] = useState<CycleStatus>('RUNNING');
+  const [cycleModalMode, setCycleModalMode] = useState<
+    "create" | "edit" | null
+  >(null);
+  const [cycleTitle, setCycleTitle] = useState("");
+  const [cycleStart, setCycleStart] = useState("2026-12-01");
+  const [cycleEnd, setCycleEnd] = useState("");
+  const [cycleExpectedEnd, setCycleExpectedEnd] = useState("2027-01-01");
+  const [cycleStatus, setCycleStatus] = useState<CycleStatus>("RUNNING");
 
   const [closeModalOpen, setCloseModalOpen] = useState(false);
-  const [closeDate, setCloseDate] = useState('2026-12-23');
+  const [closeDate, setCloseDate] = useState("2026-12-23");
   const [createNext, setCreateNext] = useState(true);
-  const [nextTitle, setNextTitle] = useState('2026-Dec-23 to 2027-Jan-');
+  const [nextTitle, setNextTitle] = useState("2026-Dec-23 to 2027-Jan-");
   const [carryRollover, setCarryRollover] = useState(true);
 
   const typeMap = useMemo(() => new Map(types.map((t) => [t.id, t])), [types]);
@@ -165,10 +202,10 @@ export function LedgerView({
   const filteredEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
     return cycleEntries.filter((e) => {
-      if (kindFilter !== 'ALL' && e.entryKind !== kindFilter) return false;
-      if (typeFilter !== 'ALL' && String(e.typeId) !== typeFilter) return false;
+      if (kindFilter !== "ALL" && e.entryKind !== kindFilter) return false;
+      if (typeFilter !== "ALL" && String(e.typeId) !== typeFilter) return false;
       if (q) {
-        const tName = typeMap.get(e.typeId)?.name.toLowerCase() || '';
+        const tName = typeMap.get(e.typeId)?.name.toLowerCase() || "";
         const match =
           e.name.toLowerCase().includes(q) ||
           e.note.toLowerCase().includes(q) ||
@@ -187,55 +224,55 @@ export function LedgerView({
       name: (r: CategoryPivotRow) => r.name,
       amount: (r: CategoryPivotRow) => r.amount,
     }),
-    []
+    [],
   );
   const {
     sortedRows: sortedTypeWise,
     sortKey: typeSortKey,
     sortDir: typeSortDir,
     toggleSort: toggleTypeSort,
-  } = useTableSort(typeWiseRaw, typeWiseAccessors, 'amount', 'desc');
+  } = useTableSort(typeWiseRaw, typeWiseAccessors, "amount", "desc");
 
   const dateWiseAccessors = useMemo(
     () => ({
       date: (r: DateExpenseRow) => r.date,
       amount: (r: DateExpenseRow) => r.amount,
     }),
-    []
+    [],
   );
   const {
     sortedRows: sortedDateWise,
     sortKey: dateSortKey,
     sortDir: dateSortDir,
     toggleSort: toggleDateSort,
-  } = useTableSort(dateWiseRaw, dateWiseAccessors, 'date', 'asc');
+  } = useTableSort(dateWiseRaw, dateWiseAccessors, "date", "asc");
 
   const entryAccessors = useMemo(
     () => ({
       date: (e: CycleEntryItem) => e.date,
       name: (e: CycleEntryItem) => e.name,
-      type: (e: CycleEntryItem) => typeMap.get(e.typeId)?.name || 'Other',
+      type: (e: CycleEntryItem) => typeMap.get(e.typeId)?.name || "Other",
       note: (e: CycleEntryItem) => e.note,
       value: (e: CycleEntryItem) => e.value,
     }),
-    [typeMap]
+    [typeMap],
   );
   const {
     sortedRows: sortedEntries,
     sortKey: entrySortKey,
     sortDir: entrySortDir,
     toggleSort: toggleEntrySort,
-  } = useTableSort(filteredEntries, entryAccessors, 'date', 'desc');
+  } = useTableSort(filteredEntries, entryAccessors, "date", "desc");
 
   const totals = useMemo(() => {
     let income = 0;
     let outflow = 0;
     let savings = 0;
     for (const e of cycleEntries) {
-      if (e.entryKind === 'INCOME') income += e.value;
+      if (e.entryKind === "INCOME") income += e.value;
       else {
         outflow += e.value;
-        if (e.entryKind === 'SAVINGS') savings += e.value;
+        if (e.entryKind === "SAVINGS") savings += e.value;
       }
     }
     return { income, outflow, savings, remaining: income - outflow };
@@ -244,11 +281,11 @@ export function LedgerView({
   const openAddEntry = () => {
     setEditingEntry(null);
     setFormDate(new Date().toISOString().slice(0, 10));
-    setFormName('');
-    setFormValue('');
-    const defaultExpense = types.find((t) => t.kind === 'EXPENSE') || types[0];
+    setFormName("");
+    setFormValue("");
+    const defaultExpense = types.find((t) => t.kind === "EXPENSE") || types[0];
     setFormTypeId(defaultExpense?.id || 0);
-    setFormNote('');
+    setFormNote("");
     setEntryModalOpen(true);
   };
 
@@ -267,20 +304,20 @@ export function LedgerView({
     const dt = new Date(`${today}T00:00:00Z`);
     dt.setUTCMonth(dt.getUTCMonth() + 1);
     const nextMonth = dt.toISOString().slice(0, 10);
-    setCycleModalMode('create');
+    setCycleModalMode("create");
     setCycleTitle(`${today} to ${nextMonth.slice(0, 8)}`);
     setCycleStart(today);
-    setCycleEnd('');
+    setCycleEnd("");
     setCycleExpectedEnd(nextMonth);
-    setCycleStatus('RUNNING');
+    setCycleStatus("RUNNING");
   };
 
   const openEditCycleModal = () => {
     if (!activeCycle) return;
-    setCycleModalMode('edit');
+    setCycleModalMode("edit");
     setCycleTitle(activeCycle.title);
     setCycleStart(activeCycle.startDate);
-    setCycleEnd(activeCycle.endDate || '');
+    setCycleEnd(activeCycle.endDate || "");
     setCycleExpectedEnd(activeCycle.expectedEnd);
     setCycleStatus(activeCycle.status);
   };
@@ -289,7 +326,8 @@ export function LedgerView({
     e.preventDefault();
     if (!activeCycle) return;
     const val = Number(formValue);
-    if (!formName.trim() || !Number.isFinite(val) || val <= 0 || !formTypeId) return;
+    if (!formName.trim() || !Number.isFinite(val) || val <= 0 || !formTypeId)
+      return;
     setSubmitting(true);
     try {
       await onSaveEntry(activeCycle.id, {
@@ -309,34 +347,36 @@ export function LedgerView({
   const exportCsv = () => {
     if (!activeCycle) return;
     const rows = [
-      ['Date', 'Name', 'Type', 'Nature', 'Value', 'Note'],
+      ["Date", "Name", "Type", "Nature", "Value", "Note"],
       ...filteredEntries.map((e) => [
         e.date,
         `"${e.name.replace(/"/g, '""')}"`,
-        `"${(typeMap.get(e.typeId)?.name || '').replace(/"/g, '""')}"`,
+        `"${(typeMap.get(e.typeId)?.name || "").replace(/"/g, '""')}"`,
         e.entryKind,
         String(e.value),
         `"${e.note.replace(/"/g, '""')}"`,
       ]),
     ];
-    const csv = rows.map((r) => r.join(',')).join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const csv = rows.map((r) => r.join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
+    const a = document.createElement("a");
     a.href = url;
-    a.download = `${activeCycle.title.replace(/[^a-zA-Z0-9_-]/g, '_')}_ledger.csv`;
+    a.download = `${activeCycle.title.replace(/[^a-zA-Z0-9_-]/g, "_")}_ledger.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
-  const gridStroke = isDark ? 'rgba(148, 163, 184, 0.12)' : 'rgba(15, 23, 42, 0.08)';
-  const tickColor = isDark ? '#94a3b8' : '#64748b';
+  const gridStroke = isDark
+    ? "rgba(148, 163, 184, 0.12)"
+    : "rgba(15, 23, 42, 0.08)";
+  const tickColor = isDark ? "#94a3b8" : "#64748b";
   const tooltipStyle = {
-    backgroundColor: isDark ? '#0f172a' : '#ffffff',
-    borderColor: isDark ? '#1e293b' : '#e2e8f0',
-    borderRadius: '10px',
-    fontSize: '12px',
-    color: isDark ? '#f8fafc' : '#0f172a',
+    backgroundColor: isDark ? "#0f172a" : "#ffffff",
+    borderColor: isDark ? "#1e293b" : "#e2e8f0",
+    borderRadius: "10px",
+    fontSize: "12px",
+    color: isDark ? "#f8fafc" : "#0f172a",
   };
 
   const summary = analytics?.summary;
@@ -351,7 +391,7 @@ export function LedgerView({
 
   return (
     <div className="space-y-6">
-      {/* Cycle Selector & Actions Header */}
+      {/* Cycle Selector & Actions Header — unchanged */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           {cycles.length > 0 && (
@@ -441,7 +481,7 @@ export function LedgerView({
         </div>
       </div>
 
-      {/* Per-Ledger Analytics Section (Matching Reference Sheet Layout) */}
+      {/* Per-Ledger Analytics Section */}
       {activeCycle && summary && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -493,57 +533,78 @@ export function LedgerView({
             </div>
           </div>
 
-          {/* Top Row: Summary Table (left) + 6 Discipline & Pace KPI Tiles (right) */}
+          {/* Top Row: Cycle Summary + KPI tiles */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <div className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
-              <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between">
+              {/* Entire header is clickable to toggle */}
+              <button
+                type="button"
+                // onClick={() => toggleAnalytics("summary")}
+                // title={
+                //   isHidden("summary")
+                //     ? "Show Cycle Summary"
+                //     : "Hide Cycle Summary"
+                // }
+                className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 text-left transition-colors"
+              >
                 <span className="font-display text-xs font-semibold">
                   Cycle Summary
                 </span>
-                <span className="font-mono text-[11px] text-slate-500">
-                  {activeCycle.status === "CLOSED" && activeCycle.endDate
-                    ? formatDisplayDate(
-                        activeCycle.endDate,
-                        preferences.dateFormat,
-                      )
-                    : formatDisplayDate(
-                        new Date().toISOString().slice(0, 10),
-                        preferences.dateFormat,
-                      )}
-                </span>
-              </div>
-              <div className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
-                <div className="px-4 py-2.5 flex items-center justify-between">
-                  <span className="text-slate-600 dark:text-slate-400">
-                    Total Income
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[11px] text-slate-500">
+                    {activeCycle.status === "CLOSED" && activeCycle.endDate
+                      ? formatDisplayDate(
+                          activeCycle.endDate,
+                          preferences.dateFormat,
+                        )
+                      : formatDisplayDate(
+                          new Date().toISOString().slice(0, 10),
+                          preferences.dateFormat,
+                        )}
                   </span>
-                  <span className="font-mono tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
-                    {formatCurrency(summary.totalIncome, preferences)}
-                  </span>
+                  {/* <span className="p-1 rounded-md text-slate-500">
+                    {isHidden("summary") ? (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" />
+                    )}
+                  </span> */}
                 </div>
-                <div className="px-4 py-2.5 flex items-center justify-between">
-                  <span className="text-slate-600 dark:text-slate-400">
-                    Total Expense
-                  </span>
-                  <span className="font-mono tabular-nums font-semibold">
-                    {formatCurrency(summary.totalOutflow, preferences)}
-                  </span>
+              </button>
+              {!isHidden("summary") && (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
+                  <div className="px-4 py-2.5 flex items-center justify-between">
+                    <span className="text-slate-600 dark:text-slate-400">
+                      Total Income
+                    </span>
+                    <span className="font-mono tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
+                      {formatCurrency(summary.totalIncome, preferences)}
+                    </span>
+                  </div>
+                  <div className="px-4 py-2.5 flex items-center justify-between">
+                    <span className="text-slate-600 dark:text-slate-400">
+                      Total Expense
+                    </span>
+                    <span className="font-mono tabular-nums font-semibold">
+                      {formatCurrency(summary.totalOutflow, preferences)}
+                    </span>
+                  </div>
+                  <div className="px-4 py-3 flex items-center justify-between bg-slate-50/60 dark:bg-slate-900/40">
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      Remaining
+                    </span>
+                    <span
+                      className={`font-mono tabular-nums font-bold text-sm ${
+                        summary.remainingBalance >= 0
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-red-600 dark:text-red-400"
+                      }`}
+                    >
+                      {formatCurrency(summary.remainingBalance, preferences)}
+                    </span>
+                  </div>
                 </div>
-                <div className="px-4 py-3 flex items-center justify-between bg-slate-50/60 dark:bg-slate-900/40">
-                  <span className="font-semibold text-slate-900 dark:text-slate-100">
-                    Remaining
-                  </span>
-                  <span
-                    className={`font-mono tabular-nums font-bold text-sm ${
-                      summary.remainingBalance >= 0
-                        ? "text-emerald-600 dark:text-emerald-400"
-                        : "text-red-600 dark:text-red-400"
-                    }`}
-                  >
-                    {formatCurrency(summary.remainingBalance, preferences)}
-                  </span>
-                </div>
-              </div>
+              )}
             </div>
 
             <div className="lg:col-span-8 grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -634,516 +695,647 @@ export function LedgerView({
             </div>
           </div>
 
-          {/* Middle Row: Type wise Expenses Table + Pie Chart + Bar Chart */}
+          {/* Middle Row: Type-wise Pivot + Pie + Bar */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-            {/* Type wise Pivot Table */}
+            {/* Type-wise Pivot Table */}
             <div className="xl:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden flex flex-col justify-between">
               <div>
-                <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => toggleAnalytics("typePivot")}
+                  title={
+                    isHidden("typePivot")
+                      ? "Show Type Pivot"
+                      : "Hide Type Pivot"
+                  }
+                  className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 cursor-pointer text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
+                >
                   <span className="font-display text-xs font-semibold">
                     Type wise Expenses
                   </span>
-                  <span className="text-[11px] text-slate-500">
-                    Sum of Value
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-slate-500">
+                      Sum of Value
+                    </span>
+                    <span className="p-1 rounded-md text-slate-500">
+                      {isHidden("typePivot") ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" />
+                      )}
+                    </span>
+                  </div>
+                </button>
+                {!isHidden("typePivot") && (
+                  <div className="max-h-[260px] overflow-y-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead className="sticky top-0 bg-white dark:bg-[#111827] border-b border-slate-200 dark:border-slate-800">
+                        <tr>
+                          <th className="py-2 px-3.5 font-medium">
+                            <SortButton
+                              label="Type"
+                              active={typeSortKey === "name"}
+                              direction={typeSortDir}
+                              onClick={() => toggleTypeSort("name")}
+                            />
+                          </th>
+                          <th className="py-2 px-3.5 font-medium text-right">
+                            <SortButton
+                              label="Amount"
+                              align="right"
+                              active={typeSortKey === "amount"}
+                              direction={typeSortDir}
+                              onClick={() => toggleTypeSort("amount")}
+                            />
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                        {sortedTypeWise.map((row) => (
+                          <tr
+                            key={row.typeId}
+                            className="hover:bg-slate-50 dark:hover:bg-slate-800/30"
+                          >
+                            <td className="py-2 px-3.5">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-xs shrink-0"
+                                  style={{ backgroundColor: row.color }}
+                                />
+                                <span className="truncate font-medium">
+                                  {row.name}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-2 px-3.5 text-right font-mono tabular-nums whitespace-nowrap">
+                              {formatCurrency(row.amount, preferences)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+              {!isHidden("typePivot") && (
+                <div className="px-3.5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between text-xs font-bold">
+                  <span>Grand Total</span>
+                  <span className="font-mono tabular-nums">
+                    {formatCurrency(summary.totalOutflow, preferences)}
                   </span>
                 </div>
-                <div className="max-h-[260px] overflow-y-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead className="sticky top-0 bg-white dark:bg-[#111827] border-b border-slate-200 dark:border-slate-800">
-                      <tr>
-                        <th className="py-2 px-3.5 font-medium">
-                          <SortButton
-                            label="Type"
-                            active={typeSortKey === "name"}
-                            direction={typeSortDir}
-                            onClick={() => toggleTypeSort("name")}
-                          />
-                        </th>
-                        <th className="py-2 px-3.5 font-medium text-right">
-                          <SortButton
-                            label="Amount"
-                            align="right"
-                            active={typeSortKey === "amount"}
-                            direction={typeSortDir}
-                            onClick={() => toggleTypeSort("amount")}
-                          />
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                      {sortedTypeWise.map((row) => (
-                        <tr
-                          key={row.typeId}
-                          className="hover:bg-slate-50 dark:hover:bg-slate-800/30"
-                        >
-                          <td className="py-2 px-3.5">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span
-                                className="w-2.5 h-2.5 rounded-xs shrink-0"
-                                style={{ backgroundColor: row.color }}
-                              />
-                              <span className="truncate font-medium">
-                                {row.name}
-                              </span>
-                            </div>
-                          </td>
-                          <td className="py-2 px-3.5 text-right font-mono tabular-nums whitespace-nowrap">
-                            {formatCurrency(row.amount, preferences)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-              <div className="px-3.5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between text-xs font-bold">
-                <span>Grand Total</span>
-                <span className="font-mono tabular-nums">
-                  {formatCurrency(summary.totalOutflow, preferences)}
-                </span>
-              </div>
+              )}
             </div>
 
-            {/* Type wise Pie / Donut Chart */}
-            <div className="xl:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2">
+            {/* Type-wise Pie/Donut */}
+            <div className="xl:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex flex-col">
+              <button
+                type="button"
+                onClick={() => toggleAnalytics("typePie")}
+                title={isHidden("typePie") ? "Show chart" : "Hide chart"}
+                className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 rounded-t-xl cursor-pointer text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
+              >
                 <h3 className="font-display text-sm font-semibold">
                   Type wise Share
                 </h3>
-                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80">
-                  <button
-                    type="button"
-                    onClick={() => setTypePieVariant("donut")}
-                    className={`p-1 rounded-md cursor-pointer ${
-                      typePieVariant === "donut"
-                        ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                        : "text-slate-500"
-                    }`}
-                    title="Donut Chart"
-                  >
-                    <PieIcon className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTypePieVariant("bar")}
-                    className={`p-1 rounded-md cursor-pointer ${
-                      typePieVariant === "bar"
-                        ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                        : "text-slate-500"
-                    }`}
-                    title="Bar Chart"
-                  >
-                    <BarChart2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-              <div className="h-[240px] w-full">
-                {typeNonZero.length === 0 ? (
-                  <div className="h-full flex items-center justify-center text-xs text-slate-500">
-                    No expenses logged yet
-                  </div>
-                ) : typePieVariant === "donut" ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={typeNonZero}
-                        dataKey="amount"
-                        nameKey="name"
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={45}
-                        outerRadius={80}
-                        paddingAngle={2}
-                      >
-                        {typeNonZero.map((entry) => (
-                          <Cell
-                            key={entry.typeId}
-                            fill={entry.color}
-                            stroke="none"
-                          />
-                        ))}
-                      </Pie>
-                      <Tooltip
-                        formatter={(v: unknown) =>
-                          formatCurrency(Number(v), preferences)
-                        }
-                        contentStyle={tooltipStyle}
-                      />
-                      <Legend wrapperStyle={{ fontSize: "11px" }} />
-                    </PieChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={typeNonZero}
-                      layout="vertical"
-                      margin={{ left: 10, right: 12 }}
+                <div className="flex items-center gap-1">
+                  {!isHidden("typePie") && (
+                    <div
+                      className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80"
+                      onClick={(e) => e.stopPropagation()}
                     >
-                      <CartesianGrid stroke={gridStroke} horizontal={false} />
-                      <XAxis
-                        type="number"
-                        tick={{ fill: tickColor, fontSize: 10 }}
-                      />
-                      <YAxis
-                        type="category"
-                        dataKey="name"
-                        tick={{ fill: tickColor, fontSize: 10 }}
-                        width={90}
-                      />
-                      <Tooltip
-                        formatter={(v: unknown) =>
-                          formatCurrency(Number(v), preferences)
-                        }
-                        contentStyle={tooltipStyle}
-                      />
-                      <Bar dataKey="amount" radius={[0, 4, 4, 0]}>
-                        {typeNonZero.map((entry) => (
-                          <Cell key={entry.typeId} fill={entry.color} />
-                        ))}
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setTypePieVariant("donut");
+                        }}
+                        className={`p-1 rounded-md cursor-pointer ${
+                          typePieVariant === "donut"
+                            ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                            : "text-slate-500"
+                        }`}
+                        title="Donut Chart"
+                      >
+                        <PieIcon className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setTypePieVariant("bar");
+                        }}
+                        className={`p-1 rounded-md cursor-pointer ${
+                          typePieVariant === "bar"
+                            ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                            : "text-slate-500"
+                        }`}
+                        title="Bar Chart"
+                      >
+                        <BarChart2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                  <span className="p-1 rounded-md text-slate-500">
+                    {isHidden("typePie") ? (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" />
+                    )}
+                  </span>
+                </div>
+              </button>
+              {!isHidden("typePie") && (
+                <div className="p-4">
+                  <div className="h-[240px] w-full">
+                    {typeNonZero.length === 0 ? (
+                      <div className="h-full flex items-center justify-center text-xs text-slate-500">
+                        No expenses logged yet
+                      </div>
+                    ) : typePieVariant === "donut" ? (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie
+                            data={typeNonZero}
+                            dataKey="amount"
+                            nameKey="name"
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={45}
+                            outerRadius={80}
+                            paddingAngle={2}
+                          >
+                            {typeNonZero.map((entry) => (
+                              <Cell
+                                key={entry.typeId}
+                                fill={entry.color}
+                                stroke="none"
+                              />
+                            ))}
+                          </Pie>
+                          <Tooltip
+                            formatter={(v: unknown) =>
+                              formatCurrency(Number(v), preferences)
+                            }
+                            contentStyle={tooltipStyle}
+                          />
+                          <Legend wrapperStyle={{ fontSize: "11px" }} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    ) : (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={typeNonZero}
+                          layout="vertical"
+                          margin={{ left: 10, right: 12 }}
+                        >
+                          <CartesianGrid
+                            stroke={gridStroke}
+                            horizontal={false}
+                          />
+                          <XAxis
+                            type="number"
+                            tick={{ fill: tickColor, fontSize: 10 }}
+                          />
+                          <YAxis
+                            type="category"
+                            dataKey="name"
+                            tick={{ fill: tickColor, fontSize: 10 }}
+                            width={90}
+                          />
+                          <Tooltip
+                            formatter={(v: unknown) =>
+                              formatCurrency(Number(v), preferences)
+                            }
+                            contentStyle={tooltipStyle}
+                          />
+                          <Bar dataKey="amount" radius={[0, 4, 4, 0]}>
+                            {typeNonZero.map((entry) => (
+                              <Cell key={entry.typeId} fill={entry.color} />
+                            ))}
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Type wise Bar / Line / Area Chart */}
-            <div className="xl:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2">
+            {/* Type-wise Bar/Line/Area */}
+            <div className="xl:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex flex-col">
+              <button
+                type="button"
+                onClick={() => toggleAnalytics("typeBar")}
+                title={isHidden("typeBar") ? "Show chart" : "Hide chart"}
+                className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 rounded-t-xl cursor-pointer text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
+              >
                 <h3 className="font-display text-sm font-semibold">
                   Type wise Expenses
                 </h3>
-                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80">
-                  {(["bar", "line", "area"] as const).map((v) => {
-                    const Icon =
-                      v === "bar"
-                        ? BarChart2
-                        : v === "line"
-                          ? Activity
-                          : AreaIcon;
-                    return (
-                      <button
-                        key={v}
-                        type="button"
-                        onClick={() => setTypeBarVariant(v)}
-                        className={`p-1 rounded-md cursor-pointer ${
-                          typeBarVariant === v
-                            ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                            : "text-slate-500"
-                        }`}
-                        title={`${v} chart`}
-                      >
-                        <Icon className="w-3.5 h-3.5" />
-                      </button>
-                    );
-                  })}
+                <div className="flex items-center gap-1">
+                  {!isHidden("typeBar") && (
+                    <div
+                      className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {(["bar", "line", "area"] as const).map((v) => {
+                        const Icon =
+                          v === "bar"
+                            ? BarChart2
+                            : v === "line"
+                              ? Activity
+                              : AreaIcon;
+                        return (
+                          <button
+                            key={v}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setTypeBarVariant(v);
+                            }}
+                            className={`p-1 rounded-md cursor-pointer ${
+                              typeBarVariant === v
+                                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                                : "text-slate-500"
+                            }`}
+                            title={`${v} chart`}
+                          >
+                            <Icon className="w-3.5 h-3.5" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <span className="p-1 rounded-md text-slate-500">
+                    {isHidden("typeBar") ? (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" />
+                    )}
+                  </span>
                 </div>
-              </div>
-              <div className="h-[240px] w-full">
-                {typeWise.length === 0 ? (
-                  <div className="h-full flex items-center justify-center text-xs text-slate-500">
-                    No types defined
+              </button>
+              {!isHidden("typeBar") && (
+                <div className="p-4">
+                  <div className="h-[240px] w-full">
+                    {typeWise.length === 0 ? (
+                      <div className="h-full flex items-center justify-center text-xs text-slate-500">
+                        No types defined
+                      </div>
+                    ) : typeBarVariant === "line" ? (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <LineChart data={typeWise}>
+                          <CartesianGrid
+                            stroke={gridStroke}
+                            strokeDasharray="3 3"
+                            vertical={false}
+                          />
+                          <XAxis
+                            dataKey="name"
+                            tick={{ fill: tickColor, fontSize: 10 }}
+                          />
+                          <YAxis
+                            tick={{ fill: tickColor, fontSize: 10 }}
+                            width={56}
+                          />
+                          <Tooltip
+                            formatter={(v: unknown) =>
+                              formatCurrency(Number(v), preferences)
+                            }
+                            contentStyle={tooltipStyle}
+                          />
+                          <Line
+                            type="monotone"
+                            dataKey="amount"
+                            name="Amount"
+                            stroke={preferences.accentColor}
+                            strokeWidth={2}
+                          />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    ) : typeBarVariant === "area" ? (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <AreaChart data={typeWise}>
+                          <CartesianGrid
+                            stroke={gridStroke}
+                            strokeDasharray="3 3"
+                            vertical={false}
+                          />
+                          <XAxis
+                            dataKey="name"
+                            tick={{ fill: tickColor, fontSize: 10 }}
+                          />
+                          <YAxis
+                            tick={{ fill: tickColor, fontSize: 10 }}
+                            width={56}
+                          />
+                          <Tooltip
+                            formatter={(v: unknown) =>
+                              formatCurrency(Number(v), preferences)
+                            }
+                            contentStyle={tooltipStyle}
+                          />
+                          <Area
+                            type="monotone"
+                            dataKey="amount"
+                            name="Amount"
+                            stroke={preferences.accentColor}
+                            fill={preferences.accentColor}
+                            fillOpacity={0.2}
+                          />
+                        </AreaChart>
+                      </ResponsiveContainer>
+                    ) : (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={typeWise}>
+                          <CartesianGrid
+                            stroke={gridStroke}
+                            strokeDasharray="3 3"
+                            vertical={false}
+                          />
+                          <XAxis
+                            dataKey="name"
+                            tick={{ fill: tickColor, fontSize: 10 }}
+                          />
+                          <YAxis
+                            tick={{ fill: tickColor, fontSize: 10 }}
+                            width={56}
+                          />
+                          <Tooltip
+                            formatter={(v: unknown) =>
+                              formatCurrency(Number(v), preferences)
+                            }
+                            contentStyle={tooltipStyle}
+                          />
+                          <Bar
+                            dataKey="amount"
+                            name="Expenses"
+                            radius={[4, 4, 0, 0]}
+                          >
+                            {typeWise.map((entry) => (
+                              <Cell key={entry.typeId} fill={entry.color} />
+                            ))}
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
+                    )}
                   </div>
-                ) : typeBarVariant === "line" ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={typeWise}>
-                      <CartesianGrid
-                        stroke={gridStroke}
-                        strokeDasharray="3 3"
-                        vertical={false}
-                      />
-                      <XAxis
-                        dataKey="name"
-                        tick={{ fill: tickColor, fontSize: 10 }}
-                      />
-                      <YAxis
-                        tick={{ fill: tickColor, fontSize: 10 }}
-                        width={56}
-                      />
-                      <Tooltip
-                        formatter={(v: unknown) =>
-                          formatCurrency(Number(v), preferences)
-                        }
-                        contentStyle={tooltipStyle}
-                      />
-                      <Line
-                        type="monotone"
-                        dataKey="amount"
-                        name="Amount"
-                        stroke={preferences.accentColor}
-                        strokeWidth={2}
-                      />
-                    </LineChart>
-                  </ResponsiveContainer>
-                ) : typeBarVariant === "area" ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={typeWise}>
-                      <CartesianGrid
-                        stroke={gridStroke}
-                        strokeDasharray="3 3"
-                        vertical={false}
-                      />
-                      <XAxis
-                        dataKey="name"
-                        tick={{ fill: tickColor, fontSize: 10 }}
-                      />
-                      <YAxis
-                        tick={{ fill: tickColor, fontSize: 10 }}
-                        width={56}
-                      />
-                      <Tooltip
-                        formatter={(v: unknown) =>
-                          formatCurrency(Number(v), preferences)
-                        }
-                        contentStyle={tooltipStyle}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="amount"
-                        name="Amount"
-                        stroke={preferences.accentColor}
-                        fill={preferences.accentColor}
-                        fillOpacity={0.2}
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={typeWise}>
-                      <CartesianGrid
-                        stroke={gridStroke}
-                        strokeDasharray="3 3"
-                        vertical={false}
-                      />
-                      <XAxis
-                        dataKey="name"
-                        tick={{ fill: tickColor, fontSize: 10 }}
-                      />
-                      <YAxis
-                        tick={{ fill: tickColor, fontSize: 10 }}
-                        width={56}
-                      />
-                      <Tooltip
-                        formatter={(v: unknown) =>
-                          formatCurrency(Number(v), preferences)
-                        }
-                        contentStyle={tooltipStyle}
-                      />
-                      <Bar
-                        dataKey="amount"
-                        name="Expenses"
-                        radius={[4, 4, 0, 0]}
-                      >
-                        {typeWise.map((entry) => (
-                          <Cell key={entry.typeId} fill={entry.color} />
-                        ))}
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Bottom Row: Date wise Expenses Table + Date wise Chart */}
+          {/* Bottom Row: Date-wise Pivot + Date-wise Chart */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             <div className="xl:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden flex flex-col justify-between">
               <div>
-                <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => toggleAnalytics("datePivot")}
+                  title={
+                    isHidden("datePivot")
+                      ? "Show Date Pivot"
+                      : "Hide Date Pivot"
+                  }
+                  className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 cursor-pointer text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
+                >
                   <span className="font-display text-xs font-semibold">
                     Date wise Expenses
                   </span>
-                  <span className="text-[11px] text-slate-500">
-                    SUM of Value
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-slate-500">
+                      SUM of Value
+                    </span>
+                    <span className="p-1 rounded-md text-slate-500">
+                      {isHidden("datePivot") ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" />
+                      )}
+                    </span>
+                  </div>
+                </button>
+                {!isHidden("datePivot") && (
+                  <div className="max-h-[240px] overflow-y-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead className="sticky top-0 bg-white dark:bg-[#111827] border-b border-slate-200 dark:border-slate-800">
+                        <tr>
+                          <th className="py-2 px-3.5 font-medium">
+                            <SortButton
+                              label="Date"
+                              active={dateSortKey === "date"}
+                              direction={dateSortDir}
+                              onClick={() => toggleDateSort("date")}
+                            />
+                          </th>
+                          <th className="py-2 px-3.5 font-medium text-right">
+                            <SortButton
+                              label="Amount"
+                              align="right"
+                              active={dateSortKey === "amount"}
+                              direction={dateSortDir}
+                              onClick={() => toggleDateSort("amount")}
+                            />
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                        {sortedDateWise.map((d) => (
+                          <tr
+                            key={d.date}
+                            className="hover:bg-slate-50 dark:hover:bg-slate-800/30"
+                          >
+                            <td className="py-2 px-3.5 font-mono text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                              {formatDisplayDate(
+                                d.date,
+                                preferences.dateFormat,
+                              )}
+                            </td>
+                            <td className="py-2 px-3.5 text-right font-mono tabular-nums font-medium whitespace-nowrap">
+                              {formatCurrency(d.amount, preferences)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+              {!isHidden("datePivot") && (
+                <div className="px-3.5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between text-xs font-bold">
+                  <span>Grand Total</span>
+                  <span className="font-mono tabular-nums">
+                    {formatCurrency(summary.totalOutflow, preferences)}
                   </span>
                 </div>
-                <div className="max-h-[240px] overflow-y-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead className="sticky top-0 bg-white dark:bg-[#111827] border-b border-slate-200 dark:border-slate-800">
-                      <tr>
-                        <th className="py-2 px-3.5 font-medium">
-                          <SortButton
-                            label="Date"
-                            active={dateSortKey === "date"}
-                            direction={dateSortDir}
-                            onClick={() => toggleDateSort("date")}
-                          />
-                        </th>
-                        <th className="py-2 px-3.5 font-medium text-right">
-                          <SortButton
-                            label="Amount"
-                            align="right"
-                            active={dateSortKey === "amount"}
-                            direction={dateSortDir}
-                            onClick={() => toggleDateSort("amount")}
-                          />
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                      {sortedDateWise.map((d) => (
-                        <tr
-                          key={d.date}
-                          className="hover:bg-slate-50 dark:hover:bg-slate-800/30"
-                        >
-                          <td className="py-2 px-3.5 font-mono text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                            {formatDisplayDate(d.date, preferences.dateFormat)}
-                          </td>
-                          <td className="py-2 px-3.5 text-right font-mono tabular-nums font-medium whitespace-nowrap">
-                            {formatCurrency(d.amount, preferences)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-              <div className="px-3.5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between text-xs font-bold">
-                <span>Grand Total</span>
-                <span className="font-mono tabular-nums">
-                  {formatCurrency(summary.totalOutflow, preferences)}
-                </span>
-              </div>
+              )}
             </div>
 
-            <div className="xl:col-span-9 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2">
+            <div className="xl:col-span-9 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex flex-col">
+              <button
+                type="button"
+                onClick={() => toggleAnalytics("dateChart")}
+                title={isHidden("dateChart") ? "Show chart" : "Hide chart"}
+                className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 rounded-t-xl cursor-pointer text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
+              >
                 <h3 className="font-display text-sm font-semibold">
                   Date wise Expenses
                 </h3>
-                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80">
-                  {(["bar", "line", "area"] as const).map((v) => {
-                    const Icon =
-                      v === "bar"
-                        ? BarChart2
-                        : v === "line"
-                          ? Activity
-                          : AreaIcon;
-                    return (
-                      <button
-                        key={v}
-                        type="button"
-                        onClick={() => setDateChartVariant(v)}
-                        className={`p-1 rounded-md cursor-pointer ${
-                          dateChartVariant === v
-                            ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                            : "text-slate-500"
-                        }`}
-                        title={`${v} chart`}
-                      >
-                        <Icon className="w-3.5 h-3.5" />
-                      </button>
-                    );
-                  })}
+                <div className="flex items-center gap-1">
+                  {!isHidden("dateChart") && (
+                    <div
+                      className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {(["bar", "line", "area"] as const).map((v) => {
+                        const Icon =
+                          v === "bar"
+                            ? BarChart2
+                            : v === "line"
+                              ? Activity
+                              : AreaIcon;
+                        return (
+                          <button
+                            key={v}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDateChartVariant(v);
+                            }}
+                            className={`p-1 rounded-md cursor-pointer ${
+                              dateChartVariant === v
+                                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                                : "text-slate-500"
+                            }`}
+                            title={`${v} chart`}
+                          >
+                            <Icon className="w-3.5 h-3.5" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <span className="p-1 rounded-md text-slate-500">
+                    {isHidden("dateChart") ? (
+                      <EyeOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" />
+                    )}
+                  </span>
                 </div>
-              </div>
+              </button>
 
-              <div className="h-[240px] w-full">
-                {dateWise.length === 0 ? (
-                  <div className="h-full flex items-center justify-center text-xs text-slate-500">
-                    No daily outflow entries in this cycle yet.
+              {!isHidden("dateChart") && (
+                <div className="p-4">
+                  <div className="h-[240px] w-full">
+                    {dateWise.length === 0 ? (
+                      <div className="h-full flex items-center justify-center text-xs text-slate-500">
+                        No daily outflow entries in this cycle yet.
+                      </div>
+                    ) : dateChartVariant === "line" ? (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <LineChart data={dateWise}>
+                          <CartesianGrid
+                            stroke={gridStroke}
+                            strokeDasharray="3 3"
+                            vertical={false}
+                          />
+                          <XAxis
+                            dataKey="label"
+                            tick={{ fill: tickColor, fontSize: 11 }}
+                          />
+                          <YAxis
+                            tick={{ fill: tickColor, fontSize: 11 }}
+                            width={58}
+                          />
+                          <Tooltip
+                            formatter={(v: unknown) =>
+                              formatCurrency(Number(v), preferences)
+                            }
+                            contentStyle={tooltipStyle}
+                          />
+                          <Line
+                            type="monotone"
+                            dataKey="amount"
+                            name="Daily Spend"
+                            stroke="#c06c84"
+                            strokeWidth={2.2}
+                          />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    ) : dateChartVariant === "area" ? (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <AreaChart data={dateWise}>
+                          <CartesianGrid
+                            stroke={gridStroke}
+                            strokeDasharray="3 3"
+                            vertical={false}
+                          />
+                          <XAxis
+                            dataKey="label"
+                            tick={{ fill: tickColor, fontSize: 11 }}
+                          />
+                          <YAxis
+                            tick={{ fill: tickColor, fontSize: 11 }}
+                            width={58}
+                          />
+                          <Tooltip
+                            formatter={(v: unknown) =>
+                              formatCurrency(Number(v), preferences)
+                            }
+                            contentStyle={tooltipStyle}
+                          />
+                          <Area
+                            type="monotone"
+                            dataKey="amount"
+                            name="Daily Spend"
+                            stroke="#c06c84"
+                            fill="#c06c84"
+                            fillOpacity={0.22}
+                          />
+                        </AreaChart>
+                      </ResponsiveContainer>
+                    ) : (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={dateWise}>
+                          <CartesianGrid
+                            stroke={gridStroke}
+                            strokeDasharray="3 3"
+                            vertical={false}
+                          />
+                          <XAxis
+                            dataKey="label"
+                            tick={{ fill: tickColor, fontSize: 11 }}
+                          />
+                          <YAxis
+                            tick={{ fill: tickColor, fontSize: 11 }}
+                            width={58}
+                          />
+                          <Tooltip
+                            formatter={(v: unknown) =>
+                              formatCurrency(Number(v), preferences)
+                            }
+                            contentStyle={tooltipStyle}
+                          />
+                          <Bar
+                            dataKey="amount"
+                            name="Daily Outflow"
+                            fill="#c06c84"
+                            radius={[4, 4, 0, 0]}
+                          />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    )}
                   </div>
-                ) : dateChartVariant === "line" ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={dateWise}>
-                      <CartesianGrid
-                        stroke={gridStroke}
-                        strokeDasharray="3 3"
-                        vertical={false}
-                      />
-                      <XAxis
-                        dataKey="label"
-                        tick={{ fill: tickColor, fontSize: 11 }}
-                      />
-                      <YAxis
-                        tick={{ fill: tickColor, fontSize: 11 }}
-                        width={58}
-                      />
-                      <Tooltip
-                        formatter={(v: unknown) =>
-                          formatCurrency(Number(v), preferences)
-                        }
-                        contentStyle={tooltipStyle}
-                      />
-                      <Line
-                        type="monotone"
-                        dataKey="amount"
-                        name="Daily Spend"
-                        stroke="#c06c84"
-                        strokeWidth={2.2}
-                      />
-                    </LineChart>
-                  </ResponsiveContainer>
-                ) : dateChartVariant === "area" ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={dateWise}>
-                      <CartesianGrid
-                        stroke={gridStroke}
-                        strokeDasharray="3 3"
-                        vertical={false}
-                      />
-                      <XAxis
-                        dataKey="label"
-                        tick={{ fill: tickColor, fontSize: 11 }}
-                      />
-                      <YAxis
-                        tick={{ fill: tickColor, fontSize: 11 }}
-                        width={58}
-                      />
-                      <Tooltip
-                        formatter={(v: unknown) =>
-                          formatCurrency(Number(v), preferences)
-                        }
-                        contentStyle={tooltipStyle}
-                      />
-                      <Area
-                        type="monotone"
-                        dataKey="amount"
-                        name="Daily Spend"
-                        stroke="#c06c84"
-                        fill="#c06c84"
-                        fillOpacity={0.22}
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                ) : (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={dateWise}>
-                      <CartesianGrid
-                        stroke={gridStroke}
-                        strokeDasharray="3 3"
-                        vertical={false}
-                      />
-                      <XAxis
-                        dataKey="label"
-                        tick={{ fill: tickColor, fontSize: 11 }}
-                      />
-                      <YAxis
-                        tick={{ fill: tickColor, fontSize: 11 }}
-                        width={58}
-                      />
-                      <Tooltip
-                        formatter={(v: unknown) =>
-                          formatCurrency(Number(v), preferences)
-                        }
-                        contentStyle={tooltipStyle}
-                      />
-                      <Bar
-                        dataKey="amount"
-                        name="Daily Outflow"
-                        fill="#c06c84"
-                        radius={[4, 4, 0, 0]}
-                      />
-                    </BarChart>
-                  </ResponsiveContainer>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
       )}
 
-      {/* Filter Bar */}
+      {/* Filter Bar — unchanged */}
       <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
         <div className="relative flex-1 min-w-[220px] max-w-md">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1190,7 +1382,7 @@ export function LedgerView({
         </div>
       </div>
 
-      {/* Transactions Table */}
+      {/* Transactions Table — unchanged */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
         {filteredEntries.length === 0 ? (
           <div className="p-10 text-center space-y-2">
@@ -1394,7 +1586,7 @@ export function LedgerView({
         )}
       </div>
 
-      {/* Add / Edit Entry Modal */}
+      {/* Add / Edit Entry Modal — unchanged */}
       {entryModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
           <motion.div
@@ -1505,7 +1697,7 @@ export function LedgerView({
         </div>
       )}
 
-      {/* Create / Edit Cycle Modal */}
+      {/* Create / Edit Cycle Modal — unchanged */}
       {cycleModalMode && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
           <motion.div
@@ -1658,7 +1850,7 @@ export function LedgerView({
         </div>
       )}
 
-      {/* Close Cycle & Rollover Modal */}
+      {/* Close Cycle & Rollover Modal — unchanged */}
       {closeModalOpen && activeCycle && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
           <motion.div

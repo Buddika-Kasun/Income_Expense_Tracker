@@ -1,0 +1,266 @@
+import { motion } from "motion/react";
+import { ArrowLeft, Check, PenLine } from "lucide-react";
+import { useMemo, useState } from "react";
+import { formatCurrency, formatMatrixMonthLabel } from "../lib/formatters";
+import {
+  CustomTypeItem,
+  MatrixRowItem,
+  UserPreferences,
+} from "../shared/types";
+
+interface MatrixItemDetailViewProps {
+  item: MatrixRowItem;
+  allMonths: string[];
+  types: CustomTypeItem[];
+  preferences: UserPreferences;
+  onBack: () => void;
+  onToggleCheckoff: (
+    itemId: number,
+    monthKey: string,
+    isPaid: boolean,
+    actualAmount: number | null,
+  ) => Promise<void>;
+}
+
+function parseMatrixMonthKey(key: string): Date {
+  const m = key.match(/^([A-Za-z]{3})\s*-\s*(\d{4})$/);
+  if (!m) return new Date(0);
+  const months = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ];
+  const idx = months.indexOf(m[1]);
+  return new Date(Number(m[2]), idx >= 0 ? idx : 0, 1);
+}
+
+export function MatrixItemDetailView({
+  item,
+  allMonths,
+  types,
+  preferences,
+  onBack,
+  onToggleCheckoff,
+}: MatrixItemDetailViewProps) {
+  const [editor, setEditor] = useState<{
+    monthKey: string;
+    isPaid: boolean;
+    actualStr: string;
+  } | null>(null);
+
+  const t = types.find((x) => x.id === item.typeId);
+
+  const sortedMonths = useMemo(
+    () =>
+      [...allMonths].sort(
+        (a, b) =>
+          parseMatrixMonthKey(a).getTime() - parseMatrixMonthKey(b).getTime(),
+      ),
+    [allMonths],
+  );
+
+  return (
+    <div className="space-y-5">
+      <button
+        type="button"
+        onClick={onBack}
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+      >
+        <ArrowLeft className="w-3.5 h-3.5" />
+        <span>Back to Matrix</span>
+      </button>
+
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div>
+          <div className="flex items-center gap-2">
+            <span
+              className="w-3 h-3 rounded-sm shrink-0"
+              style={{ backgroundColor: t?.color || "#64748b" }}
+            />
+            <h2 className="font-display text-lg font-semibold">{item.name}</h2>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            {t?.name || "Fixed"} · Planned{" "}
+            {formatCurrency(item.plannedValue, preferences)} per month
+            {!item.isActive ? " · Archived" : ""}
+          </p>
+        </div>
+        <div className="text-right">
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            Total Paid
+          </div>
+          <div className="font-mono text-lg font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+            {formatCurrency(item.rowTotalPaid, preferences)}
+          </div>
+        </div>
+      </div>
+
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
+        <table className="w-full text-left border-collapse">
+          <thead>
+            <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+              <th className="py-3 px-4 font-medium">Month</th>
+              <th className="py-3 px-4 font-medium text-right">Planned</th>
+              <th className="py-3 px-4 font-medium text-center">Status</th>
+              <th className="py-3 px-4 font-medium text-right">Actual Paid</th>
+              <th className="py-3 px-4 font-medium text-right">Adjust</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
+            {sortedMonths.map((m) => {
+              const cell = item.checkoffs[m];
+              const isPaid = cell?.isPaid || false;
+              const hasPartial =
+                cell?.actualAmount !== null &&
+                cell?.actualAmount !== undefined &&
+                cell.actualAmount !== item.plannedValue;
+              return (
+                <tr
+                  key={m}
+                  className="hover:bg-slate-50 dark:hover:bg-slate-800/30"
+                >
+                  <td className="py-3 px-4 font-medium whitespace-nowrap">
+                    {formatMatrixMonthLabel(m, preferences.matrixDateFormat)}
+                  </td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                    {formatCurrency(item.plannedValue, preferences)}
+                  </td>
+                  <td className="py-3 px-4 text-center">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onToggleCheckoff(
+                          item.id,
+                          m,
+                          !isPaid,
+                          cell?.actualAmount ?? null,
+                        )
+                      }
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                        isPaid
+                          ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                          : hasPartial
+                            ? "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                            : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400"
+                      }`}
+                    >
+                      {isPaid && <Check className="w-3.5 h-3.5" />}
+                      <span>{isPaid ? "Paid" : "Unpaid"}</span>
+                    </button>
+                  </td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                    {cell?.actualAmount !== null &&
+                    cell?.actualAmount !== undefined
+                      ? formatCurrency(cell.actualAmount, preferences)
+                      : "—"}
+                  </td>
+                  <td className="py-3 px-4 text-right">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditor({
+                          monthKey: m,
+                          isPaid,
+                          actualStr:
+                            cell?.actualAmount !== null &&
+                            cell?.actualAmount !== undefined
+                              ? String(cell.actualAmount)
+                              : String(item.plannedValue),
+                        })
+                      }
+                      className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                    >
+                      <PenLine className="w-3.5 h-3.5" />
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {editor && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+          >
+            <h3 className="font-display text-base font-semibold">
+              {item.name} ·{" "}
+              {formatMatrixMonthLabel(
+                editor.monthKey,
+                preferences.matrixDateFormat,
+              )}
+            </h3>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const parsed = Number(editor.actualStr);
+                await onToggleCheckoff(
+                  item.id,
+                  editor.monthKey,
+                  editor.isPaid,
+                  Number.isFinite(parsed) ? parsed : null,
+                );
+                setEditor(null);
+              }}
+              className="space-y-3"
+            >
+              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editor.isPaid}
+                  onChange={(e) =>
+                    setEditor({ ...editor, isPaid: e.target.checked })
+                  }
+                />
+                <span>Mark as Paid</span>
+              </label>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-500">
+                  Actual Paid Amount ({preferences.currencySymbol})
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={editor.actualStr}
+                  onChange={(e) =>
+                    setEditor({ ...editor, actualStr: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditor(null)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
+                >
+                  Save
+                </button>
+              </div>
+            </form>
+          </motion.div>
+        </div>
+      )}
+    </div>
+  );
+}
