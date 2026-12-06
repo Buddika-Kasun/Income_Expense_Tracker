@@ -40,3 +40,11 @@
     display: none !important;
   }
 }
+
+@media (hover: none) and (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: max(16px, 1em) !important;
+  }
+}

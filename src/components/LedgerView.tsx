@@ -116,6 +116,11 @@ const ALL_ANALYTICS_KEYS = [
   "dateChart",
 ] as const;
 
+function buildCycleTitle(start: string, end: string): string {
+  if (!start) return "";
+  return end ? `${start} to ${end}` : `${start} to Current`;
+}
+
 export function LedgerView({
   cycles,
   selectedCycleId,
@@ -305,21 +310,36 @@ export function LedgerView({
     dt.setUTCMonth(dt.getUTCMonth() + 1);
     const nextMonth = dt.toISOString().slice(0, 10);
     setCycleModalMode("create");
-    setCycleTitle(`${today} to ${nextMonth.slice(0, 8)}`);
     setCycleStart(today);
     setCycleEnd("");
     setCycleExpectedEnd(nextMonth);
     setCycleStatus("RUNNING");
+    setCycleTitle(buildCycleTitle(today, ""));
+  };
+
+  const buildCycleTitle = (start: string, end: string): string => {
+    if (!start) return "";
+    if (end) return `${start} to ${end}`;
+    // Running cycle: fall back to "start to Current"
+    return `${start} to Current`;
   };
 
   const openEditCycleModal = () => {
     if (!activeCycle) return;
     setCycleModalMode("edit");
-    setCycleTitle(activeCycle.title);
     setCycleStart(activeCycle.startDate);
     setCycleEnd(activeCycle.endDate || "");
     setCycleExpectedEnd(activeCycle.expectedEnd);
     setCycleStatus(activeCycle.status);
+    setCycleTitle(
+      activeCycle.title ||
+        buildCycleTitle(
+          activeCycle.startDate,
+          activeCycle.status === "CLOSED"
+            ? activeCycle.endDate || activeCycle.expectedEnd
+            : "",
+        ),
+    );
   };
 
   const handleSaveEntrySubmit = async (e: React.FormEvent) => {
@@ -1598,7 +1618,7 @@ export function LedgerView({
               {editingEntry ? "Edit Ledger Entry" : "Add Ledger Entry"}
             </h3>
             <form onSubmit={handleSaveEntrySubmit} className="space-y-3.5">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid md:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="block text-xs font-medium text-slate-500">
                     Date
@@ -1764,7 +1784,19 @@ export function LedgerView({
                     <button
                       key={st}
                       type="button"
-                      onClick={() => setCycleStatus(st)}
+                      onClick={() => {
+                        setCycleStatus(st);
+                        if (st === "CLOSED") {
+                          // Populate cycleEnd from expectedEnd if empty so the title can pick it up
+                          const endValue = cycleEnd || cycleExpectedEnd;
+                          if (!cycleEnd && cycleExpectedEnd)
+                            setCycleEnd(cycleExpectedEnd);
+                          setCycleTitle(buildCycleTitle(cycleStart, endValue));
+                        } else {
+                          // Switching back to RUNNING — title reverts to "to Current"
+                          setCycleTitle(buildCycleTitle(cycleStart, ""));
+                        }
+                      }}
                       className={`py-2 rounded-lg border text-xs font-medium cursor-pointer ${
                         cycleStatus === st
                           ? "border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
@@ -1788,7 +1820,16 @@ export function LedgerView({
                     type="date"
                     required
                     value={cycleStart}
-                    onChange={(e) => setCycleStart(e.target.value)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setCycleStart(v);
+                      setCycleTitle(
+                        buildCycleTitle(
+                          v,
+                          cycleStatus === "CLOSED" ? cycleEnd : "",
+                        ),
+                      );
+                    }}
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                   />
                 </div>
@@ -1802,7 +1843,11 @@ export function LedgerView({
                       type="date"
                       required
                       value={cycleEnd}
-                      onChange={(e) => setCycleEnd(e.target.value)}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setCycleEnd(v);
+                        setCycleTitle(buildCycleTitle(cycleStart, v));
+                      }}
                       className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                     />
                   </div>
@@ -1815,7 +1860,15 @@ export function LedgerView({
                       type="date"
                       required
                       value={cycleExpectedEnd}
-                      onChange={(e) => setCycleExpectedEnd(e.target.value)}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setCycleExpectedEnd(v);
+                        // Running cycles title only uses the start date + "to Current",
+                        // but if the user switches to CLOSED later, this keeps the state coherent.
+                        if (cycleStatus === "RUNNING") {
+                          setCycleTitle(buildCycleTitle(cycleStart, ""));
+                        }
+                      }}
                       className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                     />
                   </div>
