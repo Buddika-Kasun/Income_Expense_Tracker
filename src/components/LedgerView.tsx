@@ -16,7 +16,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -145,6 +145,20 @@ export function LedgerView({
     null;
 
   const [search, setSearch] = useState("");
+
+  const [showStickyBar, setShowStickyBar] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => {
+      const scrolled = window.scrollY;
+      const threshold = window.innerHeight * 0.2; // 20% of viewport height
+      setShowStickyBar(scrolled > threshold);
+    };
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
   const [kindFilter, setKindFilter] = useState<"ALL" | TypeNature>("ALL");
   const [typeFilter, setTypeFilter] = useState<string>("ALL");
 
@@ -410,7 +424,33 @@ export function LedgerView({
     : 0;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 relative">
+      {/* Sticky top bar — appears after scrolling 20% down */}
+      {showStickyBar && activeCycle && (
+        <div className="fixed top-14 left-0 right-0 md:left-60 lg:left-64 z-40 no-print bg-white/95 dark:bg-[#090d14]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-2 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="font-display text-sm font-semibold truncate">
+              {activeCycle.title}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              {activeCycle.status} ·{" "}
+              {formatDisplayDate(activeCycle.startDate, preferences.dateFormat)}
+              {activeCycle.status === "CLOSED" && activeCycle.endDate
+                ? ` → ${formatDisplayDate(activeCycle.endDate, preferences.dateFormat)}`
+                : " → Current"}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={openAddEntry}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold hover:opacity-95 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Entry</span>
+          </button>
+        </div>
+      )}
+
       {/* Cycle Selector & Actions Header — unchanged */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">

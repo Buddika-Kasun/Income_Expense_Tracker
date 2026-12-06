@@ -48,3 +48,18 @@
     font-size: max(16px, 1em) !important;
   }
 }
+
+html,
+body {
+  overscroll-behavior: none;
+  background-color: #f8fafc;
+}
+
+html.dark,
+html.dark body {
+  background-color: #090d14;
+}
+
+#root {
+  min-height: 100%;
+}
