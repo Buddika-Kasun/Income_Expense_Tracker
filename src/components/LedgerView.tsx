@@ -1659,7 +1659,7 @@ export function LedgerView({
             </h3>
             <form onSubmit={handleSaveEntrySubmit} className="space-y-3.5">
               <div className="grid md:grid-cols-2 gap-3">
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     Date
                   </label>
@@ -1668,10 +1668,10 @@ export function LedgerView({
                     required
                     value={formDate}
                     onChange={(e) => setFormDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    className="w-full min-w-0 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                   />
                 </div>
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     Amount ({preferences.currencySymbol})
                   </label>
@@ -1683,7 +1683,7 @@ export function LedgerView({
                     value={formValue}
                     onChange={(e) => setFormValue(e.target.value)}
                     placeholder="0.00"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
+                    className="w-full min-w-0 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
                   />
                 </div>
               </div>
