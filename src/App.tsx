@@ -47,6 +47,8 @@ import {
   WorkspaceBootstrap,
 } from "./shared/types";
 import { MatrixItemDetailView } from "./components/MatrixItemDetailView";
+import { usePullToRefresh } from "./lib/usePullToRefresh";
+import { PullToRefreshSpinner } from "./components/PullToRefreshSpinner";
 
 type ActiveTab =
   | "overview"
@@ -190,6 +192,14 @@ export default function App() {
       setLoadingWorkspace(false);
     }
   }, []);
+
+  const { pullDistance, refreshing } = usePullToRefresh({
+    onRefresh: async () => {
+      if (firebaseUser) {
+        await loadWorkspace(selectedCycleId);
+      }
+    },
+  });
 
   const visibleNavItems = useMemo<NavItem[]>(() => {
     const items = [...BASE_NAV_ITEMS];
@@ -567,6 +577,12 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#090d14] text-slate-900 dark:text-slate-100 flex">
+
+      <PullToRefreshSpinner
+        pullDistance={pullDistance}
+        refreshing={refreshing}
+      />
+
       <aside className="hidden md:flex md:w-60 lg:w-64 shrink-0 flex-col justify-between border-r border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#0d121c] p-4 sticky top-0 h-screen no-print">
         <div className="space-y-6">
           <div className="px-2 pt-1">
