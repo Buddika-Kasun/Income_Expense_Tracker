@@ -1,6 +1,6 @@
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import bundledFirebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
+// import bundledFirebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
 
 import "dotenv/config";
 
@@ -24,7 +24,11 @@ if (process.env.VITE_FIREBASE_APPLET_CONFIG) {
 
 const firebaseConfig: FirebaseAppletConfig = envFirebaseConfig.projectId
   ? (envFirebaseConfig as FirebaseAppletConfig)
-  : bundledFirebaseConfig;
+  // : bundledFirebaseConfig;
+  : {
+    projectId: process.env.VITE_FIREBASE_PROJECT_ID || '',
+  };
+
 
 if (!firebaseConfig?.projectId) {
   throw new Error(
