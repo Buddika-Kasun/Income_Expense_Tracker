@@ -6,6 +6,7 @@ import {
   getTypeIcon,
 } from '../lib/formatters';
 import {
+  BudgetBucket,
   CustomTypeItem,
   TypeNature,
   UserPreferences,
@@ -22,6 +23,7 @@ interface CustomizeViewProps {
     name: string;
     color: string;
     icon: string;
+    budgetBucket?: BudgetBucket | null;
   }) => Promise<void>;
   onUpdateType: (id: number, patch: Partial<CustomTypeItem>) => Promise<void>;
   onDeleteType: (id: number) => Promise<void>;
@@ -42,6 +44,7 @@ export function CustomizeView({
 }: CustomizeViewProps) {
   const [newName, setNewName] = useState('');
   const [newKind, setNewKind] = useState<TypeNature>('EXPENSE');
+  const [newBucket, setNewBucket] = useState<BudgetBucket | 'AUTO'>('AUTO');
   const [newColor, setNewColor] = useState('#10b981');
   const [newIcon, setNewIcon] = useState('Tag');
   const [typeError, setTypeError] = useState<string | null>(null);
@@ -61,8 +64,11 @@ export function CustomizeView({
         name: newName.trim(),
         color: newColor,
         icon: newIcon,
+        budgetBucket:
+          newKind === 'INCOME' ? null : newBucket === 'AUTO' ? null : newBucket,
       });
       setNewName('');
+      setNewBucket('AUTO');
     } catch (err: unknown) {
       setTypeError(err instanceof Error ? err.message : 'Failed to create type');
     }
@@ -92,7 +98,10 @@ export function CustomizeView({
     <div className="space-y-6">
       {/* Regional Formats, Theme & Pace Preferences */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4">
+        <div
+          data-tour="customize-formats"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4"
+        >
           <h2 className="font-display text-base font-semibold">Currency & Date Formatting</h2>
 
           <div className="grid grid-cols-2 gap-3">
@@ -221,7 +230,10 @@ export function CustomizeView({
         </div>
 
         {/* Appearance & Behavior */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4">
+        <div
+          data-tour="customize-theme"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4"
+        >
           <h2 className="font-display text-base font-semibold">Theme, Accent & Pace Engine</h2>
 
           <div className="space-y-1.5">
@@ -302,7 +314,10 @@ export function CustomizeView({
       </div>
 
       {/* Custom Types, Colors & Natures Manager */}
-      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4">
+      <div
+        data-tour="customize-types"
+        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4"
+      >
         <div>
           <h2 className="font-display text-base font-semibold">Custom Transaction Types & Colors</h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -321,7 +336,7 @@ export function CustomizeView({
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             placeholder="New type name (e.g. Investments, Freelance)"
-            className="sm:col-span-4 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
+            className="sm:col-span-3 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
           />
           <select
             value={newKind}
@@ -331,6 +346,18 @@ export function CustomizeView({
             <option value="EXPENSE">Expense</option>
             <option value="INCOME">Income</option>
             <option value="SAVINGS">Savings</option>
+          </select>
+          <select
+            value={newKind === 'INCOME' ? 'AUTO' : newBucket}
+            disabled={newKind === 'INCOME'}
+            onChange={(e) => setNewBucket(e.target.value as BudgetBucket | 'AUTO')}
+            aria-label="50/30/20 Rule Bucket"
+            className="sm:col-span-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm disabled:opacity-50"
+          >
+            <option value="AUTO">50/30/20: Auto</option>
+            <option value="NEEDS">Needs (50%)</option>
+            <option value="WANTS">Wants (30%)</option>
+            <option value="SAVINGS_DEBT">Savings & Debt (20%)</option>
           </select>
           <select
             value={newIcon}
@@ -343,15 +370,14 @@ export function CustomizeView({
               </option>
             ))}
           </select>
-          <div className="sm:col-span-2 flex items-center gap-2">
+          <div className="sm:col-span-1 flex items-center gap-1.5">
             <input
               type="color"
               value={newColor}
               onChange={(e) => setNewColor(e.target.value)}
               aria-label="New type color"
-              className="w-9 h-9 rounded cursor-pointer bg-transparent"
+              className="w-9 h-9 rounded cursor-pointer bg-transparent shrink-0"
             />
-            <span className="text-xs font-mono text-slate-500">{newColor}</span>
           </div>
           <button
             type="submit"
@@ -408,6 +434,27 @@ export function CustomizeView({
                     <option value="EXPENSE">EXPENSE</option>
                     <option value="SAVINGS">SAVINGS</option>
                   </select>
+
+                  {t.kind !== 'INCOME' && (
+                    <select
+                      value={t.budgetBucket || 'AUTO'}
+                      onChange={(e) =>
+                        onUpdateType(t.id, {
+                          budgetBucket:
+                            e.target.value === 'AUTO'
+                              ? null
+                              : (e.target.value as BudgetBucket),
+                        })
+                      }
+                      aria-label={`50/30/20 bucket for ${t.name}`}
+                      className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
+                    >
+                      <option value="AUTO">50/30/20: Auto</option>
+                      <option value="NEEDS">Needs (50%)</option>
+                      <option value="WANTS">Wants (30%)</option>
+                      <option value="SAVINGS_DEBT">Savings & Debt (20%)</option>
+                    </select>
+                  )}
 
                   <select
                     value={t.icon}

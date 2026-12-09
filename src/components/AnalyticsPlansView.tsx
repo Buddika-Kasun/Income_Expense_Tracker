@@ -1,9 +1,14 @@
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
+import { CARD_HOVER, FINPULSE_EASE } from '../lib/motion';
 import {
   AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
   CheckCircle2,
   Info,
+  Minus,
   Plus,
+  SlidersHorizontal,
   Target,
   Trash2,
 } from 'lucide-react';
@@ -21,17 +26,57 @@ import {
 import { CURATED_COLORS, formatCurrency, formatDisplayDate } from '../lib/formatters';
 import { SortButton, useTableSort } from '../lib/tableSort';
 import {
+  BillingCycleItem,
+  BudgetBucket,
+  BudgetRuleStatus,
+  ChartVariant,
+  CustomTypeItem,
   CycleAnalyticsPayload,
   CycleComparisonPoint,
+  CycleEntryItem,
+  DashboardWidgetItem,
   FinancialPlanItem,
+  MatrixPayload,
+  OverallAnalyticsPayload,
+  SafeCardConfig,
+  UserBehaviorInsights,
   UserPreferences,
+  WidgetPage,
 } from '../shared/types';
+import { ScopedCardsSection } from './ScopedCardsSection';
 
 interface AnalyticsPlansViewProps {
   analytics: CycleAnalyticsPayload | null;
+  overall: OverallAnalyticsPayload;
+  cycles: BillingCycleItem[];
+  entries: CycleEntryItem[];
+  types: CustomTypeItem[];
+  matrix: MatrixPayload;
   plans: FinancialPlanItem[];
+  widgets: DashboardWidgetItem[];
   preferences: UserPreferences;
   isDark: boolean;
+  onAddWidget: (payload: {
+    kind: 'KPI' | 'CHART';
+    title: string;
+    chartType: ChartVariant;
+    colSpan: number;
+    page: WidgetPage;
+    config: SafeCardConfig;
+  }) => Promise<void>;
+  onPatchWidget: (
+    id: number,
+    patch: {
+      title?: string;
+      chartType?: ChartVariant;
+      colSpan?: number;
+      isVisible?: boolean;
+      config?: SafeCardConfig;
+    }
+  ) => Promise<void>;
+  onUpdateWidgets: (next: DashboardWidgetItem[]) => Promise<void>;
+  onDeleteWidget: (id: number) => Promise<void>;
+  onUpdateType: (id: number, patch: Partial<CustomTypeItem>) => Promise<void>;
   onCreatePlan: (payload: {
     title: string;
     targetAmount: number;
@@ -44,15 +89,56 @@ interface AnalyticsPlansViewProps {
   onDeletePlan: (id: number) => Promise<void>;
 }
 
+type DriftRow = UserBehaviorInsights['categoryDrift'][number];
+
+function getRuleBadgeClasses(status: BudgetRuleStatus): string {
+  if (status === 'ACHIEVED' || status === 'GOOD') {
+    return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30';
+  }
+  if (status === 'OVER') {
+    return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30';
+  }
+  if (status === 'BAD') {
+    return 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30';
+  }
+  return 'bg-slate-500/15 text-slate-600 dark:text-slate-300 border-slate-500/30';
+}
+
+function getBucketBarColor(bucket: BudgetBucket): string {
+  if (bucket === 'NEEDS') return '#3b82f6';
+  if (bucket === 'WANTS') return '#ec4899';
+  return '#10b981';
+}
+
+function getBucketLabel(bucket: BudgetBucket): string {
+  if (bucket === 'NEEDS') return 'Needs (50%)';
+  if (bucket === 'WANTS') return 'Wants (30%)';
+  return 'Savings & Debt (20%)';
+}
+
 export function AnalyticsPlansView({
   analytics,
+  overall,
+  cycles,
+  entries,
+  types,
+  matrix,
   plans,
+  widgets,
   preferences,
   isDark,
+  onAddWidget,
+  onPatchWidget,
+  onUpdateWidgets,
+  onDeleteWidget,
+  onUpdateType,
   onCreatePlan,
   onUpdatePlan,
   onDeletePlan,
 }: AnalyticsPlansViewProps) {
+  const [scope, setScope] = useState<'cycle' | 'overall'>(analytics ? 'cycle' : 'overall');
+  const [mappingOpen, setMappingOpen] = useState(false);
+
   const [planModalOpen, setPlanModalOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [targetAmount, setTargetAmount] = useState('');
@@ -65,6 +151,29 @@ export function AnalyticsPlansView({
 
   const gridStroke = isDark ? 'rgba(148, 163, 184, 0.12)' : 'rgba(15, 23, 42, 0.08)';
   const tickColor = isDark ? '#94a3b8' : '#64748b';
+  const tooltipStyle = {
+    backgroundColor: isDark ? '#0f172a' : '#ffffff',
+    borderColor: isDark ? '#1e293b' : '#e2e8f0',
+    borderRadius: '10px',
+    fontSize: '12px',
+    color: isDark ? '#f8fafc' : '#0f172a',
+  };
+
+  const effectiveScope: 'cycle' | 'overall' = scope === 'cycle' && analytics ? 'cycle' : 'overall';
+  const active503020 =
+    effectiveScope === 'cycle' && analytics ? analytics.budget503020 : overall.budget503020;
+  const activeBehavior =
+    effectiveScope === 'cycle' && analytics ? analytics.behavior : overall.behavior;
+
+  const chart503020Data = useMemo(
+    () =>
+      active503020.buckets.map((b) => ({
+        label: `${b.label} (${b.targetPct}%)`,
+        targetPct: b.targetPct,
+        actualPct: b.actualPct,
+      })),
+    [active503020]
+  );
 
   const compRows = analytics?.cycleComparisons || [];
   const compAccessors = useMemo(
@@ -86,6 +195,24 @@ export function AnalyticsPlansView({
     toggleSort: toggleCompSort,
   } = useTableSort(compRows, compAccessors);
 
+  const driftAccessors = useMemo(
+    () => ({
+      name: (r: DriftRow) => r.name,
+      bucket: (r: DriftRow) => r.bucket,
+      currentAmount: (r: DriftRow) => r.currentAmount,
+      prevAmount: (r: DriftRow) => r.prevAmount ?? 0,
+      allTimeAvgPerCycle: (r: DriftRow) => r.allTimeAvgPerCycle,
+      deltaVsAvgPct: (r: DriftRow) => r.deltaVsAvgPct ?? 0,
+    }),
+    []
+  );
+  const {
+    sortedRows: sortedDriftRows,
+    sortKey: driftSortKey,
+    sortDir: driftSortDir,
+    toggleSort: toggleDriftSort,
+  } = useTableSort(activeBehavior.categoryDrift, driftAccessors, 'currentAmount', 'desc');
+
   const calcMonthlyRequired = (plan: FinancialPlanItem) => {
     const remaining = Math.max(0, plan.targetAmount - plan.currentAmount);
     if (remaining === 0) return 0;
@@ -98,8 +225,558 @@ export function AnalyticsPlansView({
     return Math.round((remaining / months) * 100) / 100;
   };
 
+  const totalPlanMonthlyRequired = useMemo(
+    () => plans.reduce((s, p) => s + calcMonthlyRequired(p), 0),
+    [plans]
+  );
+
+  const nonIncomeTypes = useMemo(() => types.filter((t) => t.kind !== 'INCOME'), [types]);
+
+  const savingsBucketActual =
+    active503020.buckets.find((b) => b.bucket === 'SAVINGS_DEBT')?.actualAmount || 0;
+
   return (
     <div className="space-y-6">
+      {/* Analytics Header & Scope Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="font-display text-lg font-semibold">
+            Advanced Analytics, 50/30/20 Rule & Financial Plans
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {effectiveScope === 'cycle' && analytics
+              ? `Inspecting active selection: ${analytics.cycle.title}`
+              : `Inspecting all-time telemetry across ${overall.totalCycles} pay cycles & ${overall.totalEntries} entries`}
+          </p>
+        </div>
+
+        <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800">
+          {analytics && (
+            <button
+              type="button"
+              onClick={() => setScope('cycle')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                effectiveScope === 'cycle'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              Selected Cycle
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setScope('overall')}
+            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              effectiveScope === 'overall'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            All Cycles (Overall)
+          </button>
+        </div>
+      </div>
+
+      {/* Analytics Pre-built Library & Custom Card Manager */}
+      <ScopedCardsSection
+        page="analytics"
+        title="Analytics Card Library & Custom Cards"
+        analytics={analytics}
+        overall={overall}
+        cycles={cycles}
+        entries={entries}
+        types={types}
+        matrix={matrix}
+        plans={plans}
+        preferences={preferences}
+        widgets={widgets}
+        isDark={isDark}
+        onAddWidget={onAddWidget}
+        onPatchWidget={onPatchWidget}
+        onUpdateWidgets={onUpdateWidgets}
+        onDeleteWidget={onDeleteWidget}
+      />
+
+      {/* 50/30/20 Budget Rule & Achievement Breakdown */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-base font-semibold">
+                50 / 30 / 20 Budget Rule & Achievement
+              </h2>
+              <span
+                className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${getRuleBadgeClasses(
+                  active503020.overallStatus
+                )}`}
+              >
+                {active503020.overallLabel}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Benchmarks your real income ({formatCurrency(active503020.totalIncome, preferences)})
+              against 50% Needs, 30% Wants, and 20% Savings & Debt. Unallocated remaining:{' '}
+              <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                {formatCurrency(active503020.unallocatedAmount, preferences)} (
+                {active503020.unallocatedPct}%)
+              </span>
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setMappingOpen((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
+              mappingOpen
+                ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>{mappingOpen ? 'Hide Category Mapping' : 'Customize Category Mapping'}</span>
+          </button>
+        </div>
+
+        {/* Collapsible Category-to-Bucket Mapper */}
+        <AnimatePresence>
+        {mappingOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.18, ease: FINPULSE_EASE }}
+            className="p-4 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-900/40 space-y-3"
+          >
+            <div className="text-xs text-slate-600 dark:text-slate-300">
+              Choose which 50/30/20 bucket each category belongs to. Changes recalculate all charts,
+              status badges, and pre-built cards immediately.
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {nonIncomeTypes.map((t) => (
+                <div
+                  key={t.id}
+                  className="flex items-center justify-between gap-2 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="w-2.5 h-2.5 rounded-xs shrink-0"
+                      style={{ backgroundColor: t.color }}
+                    />
+                    <span className="text-xs font-medium truncate">{t.name}</span>
+                  </div>
+                  <select
+                    value={t.budgetBucket || 'AUTO'}
+                    onChange={(e) =>
+                      onUpdateType(t.id, {
+                        budgetBucket:
+                          e.target.value === 'AUTO'
+                            ? null
+                            : (e.target.value as BudgetBucket),
+                      })
+                    }
+                    aria-label={`Map ${t.name} to 50/30/20 bucket`}
+                    className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[11px] shrink-0"
+                  >
+                    <option value="AUTO">Auto</option>
+                    <option value="NEEDS">Needs (50%)</option>
+                    <option value="WANTS">Wants (30%)</option>
+                    <option value="SAVINGS_DEBT">Savings & Debt (20%)</option>
+                  </select>
+                </div>
+              ))}
+            </div>
+          </motion.div>
+        )}
+        </AnimatePresence>
+
+        {/* 3 Bucket Cards + Standard vs Actual Chart */}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+          <div className="xl:col-span-7 grid grid-cols-1 md:grid-cols-3 gap-3">
+            {active503020.buckets.map((b, idx) => {
+              const barColor = getBucketBarColor(b.bucket);
+              const fillRatio = Math.min(1, Math.max(0, b.actualPct / 100));
+              const targetMarkerPct = b.targetPct;
+              const isOverBad = b.status === 'OVER' || b.status === 'BAD';
+              return (
+                <motion.div
+                  key={b.bucket}
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.24, delay: idx * 0.05, ease: FINPULSE_EASE }}
+                  whileHover={CARD_HOVER}
+                  className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {b.label} · {b.targetPct}%
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap ${getRuleBadgeClasses(
+                          b.status
+                        )}`}
+                      >
+                        {b.statusLabel}
+                      </span>
+                    </div>
+
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
+                        {b.actualPct}%
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                        Target {b.targetPct}%
+                      </span>
+                    </div>
+
+                    <div className="relative h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                      <motion.div
+                        initial={{ scaleX: 0 }}
+                        animate={{ scaleX: fillRatio }}
+                        transition={{ duration: 0.45 }}
+                        style={{
+                          originX: 0,
+                          backgroundColor: isOverBad ? '#ef4444' : barColor,
+                        }}
+                        className="h-full w-full rounded-full"
+                      />
+                      <span
+                        title={`Target ${b.targetPct}%`}
+                        style={{ left: `${targetMarkerPct}%` }}
+                        className="absolute top-0 bottom-0 w-0.5 bg-slate-900/70 dark:bg-white/80"
+                      />
+                    </div>
+
+                    <div className="text-xs font-mono tabular-nums flex items-center justify-between text-slate-700 dark:text-slate-300">
+                      <span>{formatCurrency(b.actualAmount, preferences)}</span>
+                      <span className="text-[11px] text-slate-500">
+                        / {formatCurrency(b.targetAmount, preferences)}
+                      </span>
+                    </div>
+
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {b.bucket === 'SAVINGS_DEBT'
+                        ? b.varianceAmount >= 0
+                          ? `+${formatCurrency(b.varianceAmount, preferences)} ahead of 20% goal`
+                          : `${formatCurrency(Math.abs(b.varianceAmount), preferences)} short of 20% goal`
+                        : b.varianceAmount <= 0
+                          ? `${formatCurrency(Math.abs(b.varianceAmount), preferences)} under limit`
+                          : `+${formatCurrency(b.varianceAmount, preferences)} over ${b.targetPct}% cap`}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {b.covers}
+                    </p>
+                    {b.categories.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {b.categories.slice(0, 4).map((cat) => (
+                          <span
+                            key={cat.typeId}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 text-[10px] text-slate-600 dark:text-slate-300"
+                          >
+                            <span
+                              className="w-1.5 h-1.5 rounded-full"
+                              style={{ backgroundColor: cat.color }}
+                            />
+                            <span className="truncate max-w-[90px]">{cat.name}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </motion.div>
+              );
+            })}
+          </div>
+
+          <div className="xl:col-span-5 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/20 flex flex-col justify-between">
+            <div className="mb-2">
+              <h3 className="font-display text-sm font-semibold">
+                Standard Target % vs Your Actual %
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Needs ≤50% · Wants ≤30% · Savings & Debt ≥20%
+              </p>
+            </div>
+            <div className="h-[220px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={chart503020Data} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                  <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fill: tickColor, fontSize: 11 }} axisLine={false} tickLine={false} />
+                  <YAxis tick={{ fill: tickColor, fontSize: 11 }} axisLine={false} tickLine={false} unit="%" />
+                  <Tooltip
+                    formatter={(val: unknown) => `${Number(val)}%`}
+                    contentStyle={tooltipStyle}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '11px' }} />
+                  <Bar dataKey="targetPct" name="Standard %" fill="#64748b" radius={[4, 4, 0, 0]} />
+                  <Bar
+                    dataKey="actualPct"
+                    name="Actual %"
+                    fill={preferences.accentColor || '#10b981'}
+                    radius={[4, 4, 0, 0]}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* User Data Behavioral Telemetry & Category Drift Benchmarking */}
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-5">
+        <div>
+          <h2 className="font-display text-base font-semibold">
+            Spending Behavior & Category Benchmarking
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Deep patterns derived from your ledger entries, weekend vs. weekday habits, fixed bills,
+            and cycle averages.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, delay: 0, ease: FINPULSE_EASE }}
+            whileHover={CARD_HOVER}
+            className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 space-y-1.5"
+          >
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Avg / Median Transaction
+            </span>
+            <div className="font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
+              {formatCurrency(activeBehavior.avgTransactionAmount, preferences)}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+              Median: {formatCurrency(activeBehavior.medianTransactionAmount, preferences)}
+            </div>
+          </motion.div>
+
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, delay: 0.04, ease: FINPULSE_EASE }}
+            whileHover={CARD_HOVER}
+            className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Weekend Spend Share
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${getRuleBadgeClasses(
+                  activeBehavior.weekendSharePct <= 35
+                    ? 'GOOD'
+                    : activeBehavior.weekendSharePct <= 48
+                      ? 'OVER'
+                      : 'BAD'
+                )}`}
+              >
+                {activeBehavior.weekendSharePct <= 35
+                  ? 'Balanced'
+                  : activeBehavior.weekendSharePct <= 48
+                    ? 'Elevated'
+                    : 'Weekend Heavy'}
+              </span>
+            </div>
+            <div className="font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
+              {activeBehavior.weekendSharePct}%
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              Sat/Sun {formatCurrency(activeBehavior.weekendSpend, preferences)} ({activeBehavior.weekendCount}) · Weekday{' '}
+              {formatCurrency(activeBehavior.weekdaySpend, preferences)} ({activeBehavior.weekdayCount})
+            </div>
+          </motion.div>
+
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, delay: 0.08, ease: FINPULSE_EASE }}
+            whileHover={CARD_HOVER}
+            className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Fixed Matrix Coverage
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${getRuleBadgeClasses(
+                  activeBehavior.fixedCoveragePct <= 50
+                    ? 'GOOD'
+                    : activeBehavior.fixedCoveragePct <= 70
+                      ? 'OVER'
+                      : 'BAD'
+                )}`}
+              >
+                {activeBehavior.fixedCoveragePct <= 50
+                  ? 'Healthy'
+                  : activeBehavior.fixedCoveragePct <= 70
+                    ? 'Moderate'
+                    : 'Tight'}
+              </span>
+            </div>
+            <div className="font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
+              {activeBehavior.fixedCoveragePct}%
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              Discretionary room:{' '}
+              <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                {formatCurrency(activeBehavior.discretionaryRemaining, preferences)}
+              </span>
+            </div>
+          </motion.div>
+
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, delay: 0.12, ease: FINPULSE_EASE }}
+            whileHover={CARD_HOVER}
+            className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 space-y-1.5"
+          >
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Top Category & Largest Item
+            </span>
+            {activeBehavior.topExpenseCategory ? (
+              <>
+                <div className="font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white truncate">
+                  {activeBehavior.topExpenseCategory.name} ({activeBehavior.topExpenseCategory.sharePct}%)
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {activeBehavior.largestExpense
+                    ? `Peak: ${activeBehavior.largestExpense.name} (${formatCurrency(
+                        activeBehavior.largestExpense.amount,
+                        preferences
+                      )})`
+                    : 'No outflow entries yet'}
+                </div>
+              </>
+            ) : (
+              <div className="text-xs text-slate-500 pt-1">No outflow entries yet</div>
+            )}
+          </motion.div>
+        </div>
+
+        {/* Sortable Category Drift & Benchmarking Table */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                <th className="py-2.5 pr-3 font-medium">
+                  <SortButton
+                    label="Category"
+                    active={driftSortKey === 'name'}
+                    direction={driftSortDir}
+                    onClick={() => toggleDriftSort('name')}
+                  />
+                </th>
+                <th className="py-2.5 px-3 font-medium">
+                  <SortButton
+                    label="50/30/20 Pillar"
+                    active={driftSortKey === 'bucket'}
+                    direction={driftSortDir}
+                    onClick={() => toggleDriftSort('bucket')}
+                  />
+                </th>
+                <th className="py-2.5 px-3 font-medium text-right">
+                  <SortButton
+                    label={effectiveScope === 'cycle' ? 'Selected Cycle' : 'All-Time Total'}
+                    align="right"
+                    active={driftSortKey === 'currentAmount'}
+                    direction={driftSortDir}
+                    onClick={() => toggleDriftSort('currentAmount')}
+                  />
+                </th>
+                <th className="py-2.5 px-3 font-medium text-right">
+                  <SortButton
+                    label="Previous Cycle"
+                    align="right"
+                    active={driftSortKey === 'prevAmount'}
+                    direction={driftSortDir}
+                    onClick={() => toggleDriftSort('prevAmount')}
+                  />
+                </th>
+                <th className="py-2.5 px-3 font-medium text-right">
+                  <SortButton
+                    label="All-Time Avg / Cycle"
+                    align="right"
+                    active={driftSortKey === 'allTimeAvgPerCycle'}
+                    direction={driftSortDir}
+                    onClick={() => toggleDriftSort('allTimeAvgPerCycle')}
+                  />
+                </th>
+                <th className="py-2.5 pl-3 font-medium text-right">
+                  <SortButton
+                    label="Drift vs Avg"
+                    align="right"
+                    active={driftSortKey === 'deltaVsAvgPct'}
+                    direction={driftSortDir}
+                    onClick={() => toggleDriftSort('deltaVsAvgPct')}
+                  />
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+              {sortedDriftRows.map((row) => (
+                <tr key={row.typeId} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                  <td className="py-2.5 pr-3 whitespace-nowrap">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="w-2.5 h-2.5 rounded-xs shrink-0"
+                        style={{ backgroundColor: row.color }}
+                      />
+                      <span className="font-medium text-slate-900 dark:text-slate-100">
+                        {row.name}
+                      </span>
+                    </div>
+                  </td>
+                  <td className="py-2.5 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                    {getBucketLabel(row.bucket)}
+                  </td>
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
+                    {formatCurrency(row.currentAmount, preferences)}
+                  </td>
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                    {row.prevAmount !== null ? formatCurrency(row.prevAmount, preferences) : '—'}
+                  </td>
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                    {formatCurrency(row.allTimeAvgPerCycle, preferences)}
+                  </td>
+                  <td className="py-2.5 pl-3 text-right font-mono tabular-nums whitespace-nowrap">
+                    {row.deltaVsAvgPct !== null ? (
+                      <span
+                        className={`inline-flex items-center gap-1 font-semibold ${
+                          row.trend === 'UP'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : row.trend === 'DOWN'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-500'
+                        }`}
+                      >
+                        {row.trend === 'UP' ? (
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        ) : row.trend === 'DOWN' ? (
+                          <ArrowDownRight className="w-3.5 h-3.5" />
+                        ) : (
+                          <Minus className="w-3 h-3" />
+                        )}
+                        {row.deltaVsAvgPct > 0 ? `+${row.deltaVsAvgPct}%` : `${row.deltaVsAvgPct}%`}
+                      </span>
+                    ) : (
+                      '—'
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       {/* Cycle-over-Cycle & Month-over-Month Comparisons */}
       {analytics && (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-5">
@@ -123,12 +800,7 @@ export function AnalyticsPlansView({
                 <YAxis tick={{ fill: tickColor, fontSize: 11 }} axisLine={false} tickLine={false} width={60} />
                 <Tooltip
                   formatter={(val: unknown) => formatCurrency(Number(val), preferences)}
-                  contentStyle={{
-                    backgroundColor: isDark ? '#0f172a' : '#ffffff',
-                    borderColor: isDark ? '#1e293b' : '#e2e8f0',
-                    borderRadius: '10px',
-                    fontSize: '12px',
-                  }}
+                  contentStyle={tooltipStyle}
                 />
                 <Legend wrapperStyle={{ fontSize: '11px' }} />
                 <Bar dataKey="income" name="Income" fill="#10b981" radius={[4, 4, 0, 0]} />
@@ -288,15 +960,22 @@ export function AnalyticsPlansView({
                 key={ins.id}
                 className="p-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 space-y-1"
               >
-                <div className="flex items-center gap-2 text-xs font-semibold">
-                  {ins.severity === 'positive' ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                  ) : ins.severity === 'warning' || ins.severity === 'alert' ? (
-                    <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
-                  ) : (
-                    <Info className="w-4 h-4 text-sky-500 shrink-0" />
+                <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                  <div className="flex items-center gap-2">
+                    {ins.severity === 'positive' ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                    ) : ins.severity === 'warning' || ins.severity === 'alert' ? (
+                      <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                    ) : (
+                      <Info className="w-4 h-4 text-sky-500 shrink-0" />
+                    )}
+                    <span>{ins.title}</span>
+                  </div>
+                  {ins.metricLabel && (
+                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                      {ins.metricLabel}
+                    </span>
                   )}
-                  <span>{ins.title}</span>
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-400 pl-6">{ins.message}</p>
               </div>
@@ -308,9 +987,27 @@ export function AnalyticsPlansView({
       {/* Financial Plans & Goals */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Target className="w-4 h-4 text-emerald-500" />
-            <h3 className="font-display text-base font-semibold">Financial Plans & Targets</h3>
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2">
+              <Target className="w-4 h-4 text-emerald-500" />
+              <h3 className="font-display text-base font-semibold">Financial Plans & Targets</h3>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Overall Goal Progress:{' '}
+              <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                {overall.plansCompletionPct}%
+              </span>{' '}
+              ({formatCurrency(overall.plansTotalSaved, preferences)} /{' '}
+              {formatCurrency(overall.plansTotalTarget, preferences)}) · Required total pace:{' '}
+              <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                {formatCurrency(totalPlanMonthlyRequired, preferences)}/mo
+              </span>{' '}
+              (20% Savings bucket:{' '}
+              <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                {formatCurrency(savingsBucketActual, preferences)}
+              </span>
+              )
+            </p>
           </div>
           <button
             type="button"
@@ -323,12 +1020,20 @@ export function AnalyticsPlansView({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {plans.map((plan) => {
+          {plans.map((plan, idx) => {
             const pct = Math.min(100, Math.round((plan.currentAmount / plan.targetAmount) * 100));
             const monthlyReq = calcMonthlyRequired(plan);
             return (
-              <div
+              <motion.div
                 key={plan.id}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{
+                  duration: 0.22,
+                  delay: Math.min(idx * 0.04, 0.2),
+                  ease: FINPULSE_EASE,
+                }}
+                whileHover={CARD_HOVER}
                 className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 space-y-3"
               >
                 <div className="flex items-start justify-between gap-2">
@@ -401,18 +1106,27 @@ export function AnalyticsPlansView({
                     </button>
                   </div>
                 </div>
-              </div>
+              </motion.div>
             );
           })}
         </div>
       </div>
 
       {/* Create Plan Modal */}
+      <AnimatePresence>
       {planModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
+        >
           <motion.div
-            initial={{ opacity: 0, scale: 0.96 }}
-            animate={{ opacity: 1, scale: 1 }}
+            initial={{ opacity: 0, scale: 0.95, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: 8 }}
+            transition={{ duration: 0.18, ease: FINPULSE_EASE }}
             className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">Create Financial Plan</h3>
@@ -529,8 +1243,9 @@ export function AnalyticsPlansView({
               </div>
             </form>
           </motion.div>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
     </div>
   );
 }

@@ -4,11 +4,18 @@ import {
   signOut,
   User,
 } from "firebase/auth";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, MotionConfig } from "motion/react";
+import {
+  FINPULSE_EASE,
+  LOGO_PULSE_ANIMATE,
+  LOGO_PULSE_TRANSITION,
+  SPRING_PILL,
+} from "./lib/motion";
 import {
   BarChart3,
   BookOpen,
   CalendarCheck2,
+  HelpCircle,
   LayoutDashboard,
   LogOut,
   Moon,
@@ -18,13 +25,15 @@ import {
   Sun,
   Terminal,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AdminView } from "./components/AdminView";
 import { AnalyticsPlansView } from "./components/AnalyticsPlansView";
 import { AuthGate } from "./components/AuthGate";
 import { CustomizeView } from "./components/CustomizeView";
 import { DevView } from "./components/DevView";
+import { GuidedTourModal, TourTargetTab } from "./components/GuidedTourModal";
 import { LedgerView } from "./components/LedgerView";
+import { ManualView } from "./components/ManualView";
 import { MatrixView } from "./components/MatrixView";
 import { OverviewView } from "./components/OverviewView";
 import { SheetImporterModal } from "./components/SheetImporterModal";
@@ -35,6 +44,7 @@ import {
 } from "./lib/api";
 import { auth, googleAuthProvider } from "./lib/firebase";
 import {
+  BudgetBucket,
   ChartVariant,
   CustomTypeItem,
   CycleStatus,
@@ -44,6 +54,7 @@ import {
   ThemeMode,
   TypeNature,
   UserPreferences,
+  WidgetPage,
   WorkspaceBootstrap,
 } from "./shared/types";
 import { MatrixItemDetailView } from "./components/MatrixItemDetailView";
@@ -56,6 +67,7 @@ type ActiveTab =
   | "matrix"
   | "analytics"
   | "customize"
+  | "manual"
   | "admin"
   | "dev";
 
@@ -92,6 +104,12 @@ const BASE_NAV_ITEMS: NavItem[] = [
     mobileLabel: "Setup",
     icon: SlidersHorizontal,
   },
+  {
+    id: "manual",
+    label: "Help & Manual",
+    mobileLabel: "Manual",
+    icon: HelpCircle,
+  },
 ];
 
 export default function App() {
@@ -124,6 +142,37 @@ export default function App() {
   const [matrixDetailItemId, setMatrixDetailItemId] = useState<number | null>(
     null,
   );
+
+  // Guided Tour state (auto-launches once for first-time users, replayable anytime from Help & Manual)
+  const [tourOpen, setTourOpen] = useState(false);
+  const [tourAutoTriggered, setTourAutoTriggered] = useState(false);
+  const [tourIsFirstTime, setTourIsFirstTime] = useState(false);
+
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      if (
+        profileMenuRef.current &&
+        !profileMenuRef.current.contains(e.target as Node)
+      ) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setProfileMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("touchstart", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("touchstart", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [profileMenuOpen]);
 
   const resolvedDark = (() => {
     const mode = workspace?.preferences.theme || localTheme;
@@ -237,6 +286,18 @@ export default function App() {
     }
   }, [firebaseUser, selectedCycleId, loadWorkspace]);
 
+  // Trigger optional onboarding tour automatically on first login
+  useEffect(() => {
+    if (!workspace || workspace.activeTestAccount || tourAutoTriggered) return;
+    if (workspace.preferences.hasCompletedTour === false) {
+      setTourAutoTriggered(true);
+      setTourIsFirstTime(true);
+      setTourOpen(true);
+    } else {
+      setTourAutoTriggered(true);
+    }
+  }, [workspace, tourAutoTriggered]);
+
   const handleGoogleSignIn = async () => {
     setAuthLoading(true);
     setAuthError(null);
@@ -254,7 +315,10 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    setProfileMenuOpen(false);
     setDevTestAccountId(null);
+    setTourOpen(false);
+    setTourAutoTriggered(false);
     await signOut(auth);
     setSelectedCycleId(null);
   };
@@ -318,11 +382,29 @@ export default function App() {
     title: string;
     chartType: ChartVariant;
     colSpan: number;
+    page?: WidgetPage;
     config: SafeCardConfig;
   }) => {
     await apiRequest("/api/widgets", {
       method: "POST",
       body: JSON.stringify(payload),
+    });
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const handlePatchWidget = async (
+    id: number,
+    patch: {
+      title?: string;
+      chartType?: ChartVariant;
+      colSpan?: number;
+      isVisible?: boolean;
+      config?: SafeCardConfig;
+    },
+  ) => {
+    await apiRequest(`/api/widgets/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
     });
     await loadWorkspace(selectedCycleId);
   };
@@ -333,7 +415,10 @@ export default function App() {
   };
 
   const handleResetWidgets = async () => {
-    await apiRequest("/api/widgets/reset", { method: "POST" });
+    await apiRequest("/api/widgets/reset", {
+      method: "POST",
+      body: JSON.stringify({ page: "overview" }),
+    });
     await loadWorkspace(selectedCycleId);
   };
 
@@ -495,6 +580,7 @@ export default function App() {
     name: string;
     color: string;
     icon: string;
+    budgetBucket?: BudgetBucket | null;
   }) => {
     await apiRequest("/api/types", {
       method: "POST",
@@ -555,27 +641,71 @@ export default function App() {
     await loadWorkspace(selectedCycleId);
   };
 
+  const handleTourNavigate = useCallback((tab: TourTargetTab) => {
+    setActiveTab(tab);
+  }, []);
+
+  const handleCloseTour = useCallback(
+    async (markCompleted: boolean) => {
+      setTourOpen(false);
+      if (
+        markCompleted &&
+        workspace &&
+        !workspace.activeTestAccount &&
+        !workspace.preferences.hasCompletedTour
+      ) {
+        try {
+          setWorkspace((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  preferences: { ...prev.preferences, hasCompletedTour: true },
+                }
+              : prev,
+          );
+          await apiRequest("/api/preferences", {
+            method: "PATCH",
+            body: JSON.stringify({ hasCompletedTour: true }),
+          });
+        } catch {
+          // Non-blocking: tour still dismisses cleanly
+        }
+      }
+    },
+    [workspace],
+  );
+
+  const handleStartManualTour = useCallback(() => {
+    setTourIsFirstTime(false);
+    setTourOpen(true);
+  }, []);
+
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-[#090d14] flex items-center justify-center">
-        <div className="w-6 h-6 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-      </div>
+      <MotionConfig reducedMotion="user">
+        <div className="min-h-screen bg-slate-50 dark:bg-[#090d14] flex items-center justify-center">
+          <div className="w-6 h-6 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
+        </div>
+      </MotionConfig>
     );
   }
 
   if (!firebaseUser) {
     return (
-      <AuthGate
-        onSignIn={handleGoogleSignIn}
-        loading={authLoading}
-        error={authError}
-        isDark={resolvedDark}
-        onToggleTheme={handleToggleTheme}
-      />
+      <MotionConfig reducedMotion="user">
+        <AuthGate
+          onSignIn={handleGoogleSignIn}
+          loading={authLoading}
+          error={authError}
+          isDark={resolvedDark}
+          onToggleTheme={handleToggleTheme}
+        />
+      </MotionConfig>
     );
   }
 
   return (
+    <MotionConfig reducedMotion="user">
     <div className="min-h-screen bg-slate-50 dark:bg-[#090d14] text-slate-900 dark:text-slate-100 flex">
 
       <PullToRefreshSpinner
@@ -585,43 +715,73 @@ export default function App() {
 
       <aside className="hidden md:flex md:w-60 lg:w-64 shrink-0 flex-col justify-between border-r border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#0d121c] p-4 sticky top-0 h-screen no-print">
         <div className="space-y-6">
-          <div className="px-2 pt-1">
+          <motion.div
+            initial={{ opacity: 0, x: -16 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: 0.3, ease: FINPULSE_EASE }}
+            className="px-2 pt-1"
+          >
             <div className="flex items-center gap-1.5 shrink-0">
-              <img
+              <motion.img
                 src="/android-chrome-512x512.png"
                 alt="FinPulse logo"
-                className="w-8 h-8 rounded object-contain shrink-0"
+                animate={LOGO_PULSE_ANIMATE}
+                transition={LOGO_PULSE_TRANSITION}
+                whileHover={{ scale: 1.12, rotate: -4 }}
+                className="w-8 h-8 rounded object-contain shrink-0 will-change-transform"
               />
               <span className="font-display text-base font-bold tracking-tight whitespace-nowrap">
                 FinPulse
               </span>
             </div>
-          </div>
+          </motion.div>
 
-          <nav className="space-y-1">
-            {visibleNavItems.map((item) => {
+          <nav data-tour="side-nav" className="space-y-1">
+            {visibleNavItems.map((item, idx) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
               return (
-                <button
+                <motion.button
                   key={item.id}
                   type="button"
+                  initial={{ opacity: 0, x: -22 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  transition={{
+                    duration: 0.28,
+                    delay: 0.04 * idx,
+                    ease: FINPULSE_EASE,
+                  }}
+                  whileHover={{ x: 3 }}
+                  whileTap={{ scale: 0.98 }}
                   onClick={() => setActiveTab(item.id)}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`relative w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     active
-                      ? "bg-slate-900 text-white dark:bg-slate-800 dark:text-white"
+                      ? "text-white"
                       : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-slate-100"
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.label}</span>
-                </button>
+                  {active && (
+                    <motion.span
+                      layoutId="desktop-nav-active"
+                      transition={SPRING_PILL}
+                      className="absolute inset-0 rounded-lg bg-slate-900 dark:bg-slate-800"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <Icon className="w-4 h-4 shrink-0 relative z-10" />
+                  <span className="relative z-10">{item.label}</span>
+                </motion.button>
               );
             })}
           </nav>
         </div>
 
-        <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+        <motion.div
+          initial={{ opacity: 0, x: -12 }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={{ duration: 0.3, delay: 0.22, ease: FINPULSE_EASE }}
+          className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800"
+        >
           <div className="flex items-center gap-2.5 px-2">
             {firebaseUser.photoURL ? (
               <img
@@ -647,29 +807,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleToggleTheme}
-              aria-label="Toggle color theme"
-              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              {resolvedDark ? (
-                <Sun className="w-3.5 h-3.5" />
-              ) : (
-                <Moon className="w-3.5 h-3.5" />
-              )}
-              <span>{resolvedDark ? "Light" : "Dark"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              aria-label="Sign out"
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-red-500 cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-            </button>
-          </div> */}
           <span className="block text-[9px] text-slate-500 dark:text-slate-400 text-center border-t border-slate-200 dark:border-slate-800 pt-2">
             Developed by &nbsp;
             <a
@@ -681,43 +818,56 @@ export default function App() {
               Buddika Kasun
             </a>
           </span>
-        </div>
+        </motion.div>
       </aside>
 
       <div className="flex-1 min-w-0 flex flex-col pb-20 md:pb-8">
-        <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800/80 bg-white/90 dark:bg-[#090d14]/90 backdrop-blur-md flex items-center justify-between gap-4 no-print">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex items-center gap-1.5 shrink-0 md:hidden">
-              <img
+        <header className="sticky top-0 z-30 h-14 px-3 sm:px-6 border-b border-slate-200 dark:border-slate-800/80 bg-white/90 dark:bg-[#090d14]/90 backdrop-blur-md grid grid-cols-[1fr_auto_1fr] md:flex md:items-center md:gap-2 no-print">
+          <div className="flex items-center min-w-0 justify-self-start">
+            <motion.div
+              initial={{ opacity: 0, x: -12 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ duration: 0.28, ease: FINPULSE_EASE }}
+              className="flex items-center gap-0 shrink-0 md:hidden"
+            >
+              <motion.img
                 src="/android-chrome-512x512.png"
                 alt="FinPulse logo"
-                className="w-8 h-8 rounded object-contain shrink-0"
+                animate={LOGO_PULSE_ANIMATE}
+                transition={LOGO_PULSE_TRANSITION}
+                className="w-7 h-7 rounded object-contain shrink-0 will-change-transform"
               />
-              <span className="font-display text-base font-bold tracking-tight whitespace-nowrap">
+              <span className="-ml-1 font-display text-[15px] font-bold tracking-tight whitespace-nowrap">
                 FinPulse
               </span>
-            </div>
+            </motion.div>
             <span className="hidden md:inline text-sm font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
               {visibleNavItems.find((i) => i.id === activeTab)?.label ||
                 "Overview"}
             </span>
           </div>
 
-          <div className="flex items-center gap-0 md:gap-2 shrink-0">
-            {/* ← CHANGED: redirect to cycle creation if no cycles exist */}
+          <div className="justify-self-center md:justify-self-auto md:ml-auto flex items-center">
             {workspace && workspace.cycles.length > 0 && (
-              <button
+              <motion.button
                 type="button"
+                data-tour="quick-entry"
+                whileHover={{ scale: 1.03 }}
+                whileTap={{ scale: 0.96 }}
                 onClick={() => setQuickEntryOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold hover:opacity-95 cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-emerald-500 text-slate-950 text-[11px] sm:text-xs font-semibold hover:opacity-95 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Quick Entry</span>
-              </button>
+              </motion.button>
             )}
+          </div>
 
-            <button
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 justify-self-end">
+            <motion.button
               type="button"
+              whileHover={{ scale: 1.05 }}
+              whileTap={{ scale: 0.92 }}
               onClick={handleToggleTheme}
               aria-label="Toggle theme"
               className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors"
@@ -727,32 +877,95 @@ export default function App() {
               ) : (
                 <Moon className="w-4 h-4" />
               )}
-            </button>
-            <div className="flex md:hidden items-center px-2">
-              {firebaseUser.photoURL ? (
-                <img
-                  src={firebaseUser.photoURL}
-                  alt={firebaseUser.displayName || "User avatar"}
-                  referrerPolicy="no-referrer"
-                  className="w-8 h-8 rounded-full object-cover shrink-0"
-                />
-              ) : (
-                <div className="w-8 h-8 rounded-full bg-emerald-500/20 text-emerald-500 flex items-center justify-center text-xs font-bold shrink-0">
-                  {(firebaseUser.displayName ||
-                    firebaseUser.email ||
-                    "U")[0].toUpperCase()}
-                </div>
-              )}
-            </div>
+            </motion.button>
 
-            <button
-              type="button"
-              onClick={handleSignOut}
-              aria-label="Sign out"
-              className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:text-red-500 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
+            <div ref={profileMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setProfileMenuOpen((v) => !v)}
+                aria-label="Open account menu"
+                aria-expanded={profileMenuOpen}
+                className={`flex items-center justify-center rounded-full p-0.5 border transition-colors cursor-pointer ${
+                  profileMenuOpen
+                    ? "border-emerald-500"
+                    : "border-slate-200 dark:border-slate-800 hover:border-emerald-500"
+                }`}
+              >
+                {firebaseUser.photoURL ? (
+                  <img
+                    src={firebaseUser.photoURL}
+                    alt={firebaseUser.displayName || "User avatar"}
+                    referrerPolicy="no-referrer"
+                    className="w-8 h-8 rounded-full object-cover shrink-0"
+                  />
+                ) : (
+                  <div className="w-8 h-8 rounded-full bg-emerald-500/20 text-emerald-500 flex items-center justify-center text-xs font-bold shrink-0">
+                    {(firebaseUser.displayName ||
+                      firebaseUser.email ||
+                      "U")[0].toUpperCase()}
+                  </div>
+                )}
+              </button>
+
+              <AnimatePresence>
+                {profileMenuOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -4, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -4, scale: 0.97 }}
+                    transition={{ duration: 0.15 }}
+                    className="absolute right-0 mt-2 w-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] shadow-xl p-3.5 space-y-3 z-50"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      {firebaseUser.photoURL ? (
+                        <img
+                          src={firebaseUser.photoURL}
+                          alt={firebaseUser.displayName || "User avatar"}
+                          referrerPolicy="no-referrer"
+                          className="w-10 h-10 rounded-full object-cover shrink-0"
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-full bg-emerald-500/20 text-emerald-500 flex items-center justify-center text-sm font-bold shrink-0">
+                          {(firebaseUser.displayName ||
+                            firebaseUser.email ||
+                            "U")[0].toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {firebaseUser.displayName || "FinPulse User"}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {firebaseUser.email}
+                        </div>
+                        {workspace &&
+                          (workspace.user.isAdmin || workspace.user.isDev) && (
+                            <div className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 mt-0.5">
+                              {[
+                                workspace.user.isAdmin ? "Admin" : null,
+                                workspace.user.isDev ? "Developer" : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </div>
+                          )}
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={handleSignOut}
+                        className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Sign Out</span>
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
           </div>
         </header>
 
@@ -805,10 +1018,10 @@ export default function App() {
             <AnimatePresence mode="wait">
               <motion.div
                 key={activeTab}
-                initial={{ opacity: 0, y: 6 }}
+                initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4 }}
-                transition={{ duration: 0.16 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.2, ease: FINPULSE_EASE }}
               >
                 {activeTab === "overview" && (
                   <OverviewView
@@ -824,10 +1037,11 @@ export default function App() {
                     isDark={resolvedDark}
                     onUpdateWidgets={handleUpdateWidgets}
                     onAddWidget={handleAddWidget}
+                    onPatchWidget={handlePatchWidget}
                     onDeleteWidget={handleDeleteWidget}
                     onResetWidgets={handleResetWidgets}
                     onOpenQuickEntry={() => setQuickEntryOpen(true)}
-                    onCreateFirstCycle={handleCreateFirstCycle} // ← FIXED
+                    onCreateFirstCycle={handleCreateFirstCycle}
                   />
                 )}
 
@@ -850,8 +1064,16 @@ export default function App() {
                     onSaveEntry={handleSaveEntry}
                     onDeleteEntry={handleDeleteEntry}
                     onOpenImporter={() => setImporterOpen(true)}
-                    openCycleModalOnMount={requestCycleModal} // ← NEW
-                    onCycleModalOpened={() => setRequestCycleModal(false)} // ← NEW
+                    openCycleModalOnMount={requestCycleModal}
+                    onCycleModalOpened={() => setRequestCycleModal(false)}
+                    overall={workspace.overall}
+                    matrix={workspace.matrix}
+                    plans={workspace.plans}
+                    widgets={workspace.widgets}
+                    onAddWidget={handleAddWidget}
+                    onPatchWidget={handlePatchWidget}
+                    onUpdateWidgets={handleUpdateWidgets}
+                    onDeleteWidget={handleDeleteWidget}
                   />
                 )}
 
@@ -909,9 +1131,20 @@ export default function App() {
                 {activeTab === "analytics" && (
                   <AnalyticsPlansView
                     analytics={workspace.analytics}
+                    overall={workspace.overall}
+                    cycles={workspace.cycles}
+                    entries={workspace.entries}
+                    types={workspace.types}
+                    matrix={workspace.matrix}
                     plans={workspace.plans}
+                    widgets={workspace.widgets}
                     preferences={workspace.preferences}
                     isDark={resolvedDark}
+                    onAddWidget={handleAddWidget}
+                    onPatchWidget={handlePatchWidget}
+                    onUpdateWidgets={handleUpdateWidgets}
+                    onDeleteWidget={handleDeleteWidget}
+                    onUpdateType={handleUpdateType}
                     onCreatePlan={handleCreatePlan}
                     onUpdatePlan={handleUpdatePlan}
                     onDeletePlan={handleDeletePlan}
@@ -929,6 +1162,15 @@ export default function App() {
                     onDeleteType={handleDeleteType}
                     onResetWidgets={handleResetWidgets}
                     onClaimInitialRoles={handleClaimInitialRoles}
+                  />
+                )}
+
+                {activeTab === "manual" && (
+                  <ManualView
+                    user={workspace.user}
+                    preferences={workspace.preferences}
+                    onStartTour={handleStartManualTour}
+                    onNavigateTab={(tab) => setActiveTab(tab)}
                   />
                 )}
 
@@ -951,42 +1193,70 @@ export default function App() {
       </div>
 
       <nav
+        data-tour="side-nav"
         className={`md:hidden fixed bottom-0 inset-x-0 z-40 h-14 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#0d121c]/95 backdrop-blur-md grid no-print ${
-          visibleNavItems.length >= 7
-            ? "grid-cols-7"
-            : visibleNavItems.length === 6
-              ? "grid-cols-6"
-              : "grid-cols-5"
+          visibleNavItems.length >= 8
+            ? "grid-cols-8"
+            : visibleNavItems.length === 7
+              ? "grid-cols-7"
+              : visibleNavItems.length === 6
+                ? "grid-cols-6"
+                : "grid-cols-5"
         }`}
       >
-        {visibleNavItems.map((item) => {
+        {visibleNavItems.map((item, idx) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (
-            <button
+            <motion.button
               key={item.id}
               type="button"
+              initial={{ opacity: 0, x: -12 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{
+                duration: 0.24,
+                delay: 0.03 * idx,
+                ease: FINPULSE_EASE,
+              }}
+              whileTap={{ scale: 0.9 }}
               onClick={() => setActiveTab(item.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer min-w-0 ${
+              className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer min-w-0 ${
                 active
                   ? "text-emerald-600 dark:text-emerald-400"
                   : "text-slate-500 dark:text-slate-400"
               }`}
             >
+              {active && (
+                <motion.span
+                  layoutId="mobile-nav-active"
+                  transition={SPRING_PILL}
+                  className="absolute top-0 inset-x-3 h-0.5 rounded-full bg-emerald-500"
+                  aria-hidden="true"
+                />
+              )}
               <Icon className="w-4 h-4 shrink-0" />
               <span className="truncate max-w-full px-0.5 whitespace-nowrap">
                 {item.mobileLabel}
               </span>
-            </button>
+            </motion.button>
           );
         })}
       </nav>
 
+      <AnimatePresence>
       {quickEntryOpen && workspace && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
+        >
           <motion.div
-            initial={{ opacity: 0, scale: 0.96 }}
-            animate={{ opacity: 1, scale: 1 }}
+            initial={{ opacity: 0, scale: 0.95, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: 8 }}
+            transition={{ duration: 0.18, ease: FINPULSE_EASE }}
             className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
@@ -1117,8 +1387,9 @@ export default function App() {
               </div>
             </form>
           </motion.div>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {importerOpen && workspace && (
         <SheetImporterModal
@@ -1141,6 +1412,16 @@ export default function App() {
           }}
         />
       )}
+
+      {workspace && (
+        <GuidedTourModal
+          open={tourOpen}
+          isFirstTime={tourIsFirstTime}
+          onNavigateTab={handleTourNavigate}
+          onClose={handleCloseTour}
+        />
+      )}
     </div>
+    </MotionConfig>
   );
 }
