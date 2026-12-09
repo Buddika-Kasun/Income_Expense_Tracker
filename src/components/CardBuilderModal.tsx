@@ -13,14 +13,18 @@ import {
   BuilderGroupBy,
   BuilderTableName,
   ChartVariant,
+  DashboardWidgetItem,
   SafeCardConfig,
   TypeNature,
 } from '../shared/types';
 
 interface CardBuilderModalProps {
   ctx: CardEvalContext;
+  defaultScope?: 'ALL_CYCLES' | 'ACTIVE_CYCLE';
+  initialWidget?: DashboardWidgetItem | null;
   onClose: () => void;
-  onCreate: (payload: {
+  onSave: (payload: {
+    id?: number;
     kind: 'KPI' | 'CHART';
     title: string;
     chartType: ChartVariant;
@@ -29,18 +33,46 @@ interface CardBuilderModalProps {
   }) => Promise<void>;
 }
 
-export function CardBuilderModal({ ctx, onClose, onCreate }: CardBuilderModalProps) {
-  const [kind, setKind] = useState<'KPI' | 'CHART'>('KPI');
-  const [title, setTitle] = useState('');
-  const [table, setTable] = useState<BuilderTableName>('cycle_entries');
-  const [field, setField] = useState<string>('value');
-  const [aggregation, setAggregation] = useState<BuilderAggregation>('SUM');
-  const [filterKind, setFilterKind] = useState<'ALL' | TypeNature>('EXPENSE');
-  const [filterTypeId, setFilterTypeId] = useState<number | 'ALL'>('ALL');
-  const [scope, setScope] = useState<'ALL_CYCLES' | 'ACTIVE_CYCLE'>('ALL_CYCLES');
-  const [groupBy, setGroupBy] = useState<BuilderGroupBy>('type');
-  const [chartType, setChartType] = useState<ChartVariant>('bar');
-  const [colSpan, setColSpan] = useState<number>(1);
+export function CardBuilderModal({
+  ctx,
+  defaultScope = 'ALL_CYCLES',
+  initialWidget = null,
+  onClose,
+  onSave,
+}: CardBuilderModalProps) {
+  const isEditing = Boolean(initialWidget);
+  const isEditingPredefined = Boolean(initialWidget?.isPredefined);
+
+  const [kind, setKind] = useState<'KPI' | 'CHART'>(
+    initialWidget?.kind === 'CHART' ? 'CHART' : 'KPI'
+  );
+  const [title, setTitle] = useState(initialWidget?.title || '');
+  const [note, setNote] = useState(
+    typeof initialWidget?.config?.note === 'string' ? initialWidget.config.note : ''
+  );
+  const [table, setTable] = useState<BuilderTableName>(
+    initialWidget?.config?.table || 'cycle_entries'
+  );
+  const [field, setField] = useState<string>(initialWidget?.config?.field || 'value');
+  const [aggregation, setAggregation] = useState<BuilderAggregation>(
+    initialWidget?.config?.aggregation || 'SUM'
+  );
+  const [filterKind, setFilterKind] = useState<'ALL' | TypeNature>(
+    initialWidget?.config?.filterKind || 'EXPENSE'
+  );
+  const [filterTypeId, setFilterTypeId] = useState<number | 'ALL'>(
+    initialWidget?.config?.filterTypeId ?? 'ALL'
+  );
+  const [scope, setScope] = useState<'ALL_CYCLES' | 'ACTIVE_CYCLE'>(
+    initialWidget?.config?.scope || defaultScope
+  );
+  const [groupBy, setGroupBy] = useState<BuilderGroupBy>(
+    initialWidget?.config?.groupBy || 'type'
+  );
+  const [chartType, setChartType] = useState<ChartVariant>(
+    initialWidget?.chartType || 'bar'
+  );
+  const [colSpan, setColSpan] = useState<number>(initialWidget?.colSpan || 1);
   const [saving, setSaving] = useState(false);
 
   const schemaSpec = useMemo(
@@ -51,8 +83,14 @@ export function CardBuilderModal({ ctx, onClose, onCreate }: CardBuilderModalPro
   const currentFieldSpec =
     schemaSpec.fields.find((f) => f.key === field) || schemaSpec.fields[0];
 
-  const previewConfig: SafeCardConfig = useMemo(
-    () => ({
+  const previewConfig: SafeCardConfig = useMemo(() => {
+    if (isEditingPredefined && initialWidget) {
+      return {
+        ...initialWidget.config,
+        note: note.trim() || undefined,
+      };
+    }
+    return {
       source: 'builder',
       table,
       field: currentFieldSpec.key,
@@ -67,18 +105,32 @@ export function CardBuilderModal({ ctx, onClose, onCreate }: CardBuilderModalPro
           : aggregation === 'PCT_OF_INCOME'
             ? 'percent'
             : currentFieldSpec.defaultFormat,
-    }),
-    [table, currentFieldSpec, aggregation, filterKind, filterTypeId, scope, kind, groupBy]
-  );
+      note: note.trim() || undefined,
+    };
+  }, [
+    isEditingPredefined,
+    initialWidget,
+    note,
+    table,
+    currentFieldSpec,
+    aggregation,
+    filterKind,
+    filterTypeId,
+    scope,
+    kind,
+    groupBy,
+  ]);
 
   const kpiPreview = useMemo(
-    () => (kind === 'KPI' ? evaluateBuilderKpi(previewConfig, ctx) : null),
-    [kind, previewConfig, ctx]
+    () =>
+      !isEditingPredefined && kind === 'KPI' ? evaluateBuilderKpi(previewConfig, ctx) : null,
+    [isEditingPredefined, kind, previewConfig, ctx]
   );
 
   const chartPreview = useMemo(
-    () => (kind === 'CHART' ? evaluateBuilderChart(previewConfig, ctx) : []),
-    [kind, previewConfig, ctx]
+    () =>
+      !isEditingPredefined && kind === 'CHART' ? evaluateBuilderChart(previewConfig, ctx) : [],
+    [isEditingPredefined, kind, previewConfig, ctx]
   );
 
   const autoTitle = useMemo(() => {
@@ -103,7 +155,8 @@ export function CardBuilderModal({ ctx, onClose, onCreate }: CardBuilderModalPro
     e.preventDefault();
     setSaving(true);
     try {
-      await onCreate({
+      await onSave({
+        id: initialWidget?.id,
         kind,
         title: autoTitle,
         chartType,
@@ -128,14 +181,19 @@ export function CardBuilderModal({ ctx, onClose, onCreate }: CardBuilderModalPro
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-emerald-500" />
               <h3 className="font-display text-base font-semibold">
-                Create Custom Analytics Card
+                {isEditingPredefined
+                  ? 'Edit Pre-built Card Display'
+                  : isEditing
+                    ? 'Edit Custom Analytics Card'
+                    : 'Create Custom Analytics Card'}
               </h3>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
               <span>
-                Safe field-based query builder — pick verified tables, fields, and aggregations
-                without writing SQL.
+                {isEditingPredefined
+                  ? 'Customize title, width, chart style, or subtitle note. Pre-built metric logic stays protected.'
+                  : 'Safe field-based query builder — pick verified tables, fields, and aggregations without writing SQL.'}
               </span>
             </p>
           </div>
@@ -152,37 +210,42 @@ export function CardBuilderModal({ ctx, onClose, onCreate }: CardBuilderModalPro
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Card Mode & Title */}
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-            <div className="sm:col-span-5 grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setKind('KPI');
-                  setColSpan(1);
-                }}
-                className={`py-2 rounded-lg border text-xs font-medium cursor-pointer ${
-                  kind === 'KPI'
-                    ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                    : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                KPI Metric Card
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setKind('CHART');
-                  setColSpan(2);
-                }}
-                className={`py-2 rounded-lg border text-xs font-medium cursor-pointer ${
-                  kind === 'CHART'
-                    ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                    : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                Chart Widget
-              </button>
-            </div>
-            <div className="sm:col-span-7">
+            {!isEditingPredefined && (
+              <div className="sm:col-span-5 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setKind('KPI');
+                    setColSpan(1);
+                  }}
+                  className={`py-2 rounded-lg border text-xs font-medium cursor-pointer ${
+                    kind === 'KPI'
+                      ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                      : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  KPI Metric Card
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setKind('CHART');
+                    setColSpan(2);
+                  }}
+                  className={`py-2 rounded-lg border text-xs font-medium cursor-pointer ${
+                    kind === 'CHART'
+                      ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                      : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Chart Widget
+                </button>
+              </div>
+            )}
+            <div className={isEditingPredefined ? 'sm:col-span-12' : 'sm:col-span-7'}>
+              <label className="block text-xs font-medium text-slate-500 mb-1 sm:hidden">
+                Card Title
+              </label>
               <input
                 type="text"
                 value={title}
@@ -193,123 +256,141 @@ export function CardBuilderModal({ ctx, onClose, onCreate }: CardBuilderModalPro
             </div>
           </div>
 
-          {/* Source Table & Field */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="space-y-1">
-              <label className="block text-xs font-medium text-slate-500">1. Data Source Table</label>
-              <select
-                value={table}
-                onChange={(e) => handleTableChange(e.target.value as BuilderTableName)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-              >
-                {BUILDER_TABLES.map((t) => (
-                  <option key={t.table} value={t.table}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+          {!isEditingPredefined && (
+            <>
+              {/* Source Table & Field */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-500">
+                    1. Data Source Table
+                  </label>
+                  <select
+                    value={table}
+                    onChange={(e) => handleTableChange(e.target.value as BuilderTableName)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  >
+                    {BUILDER_TABLES.map((t) => (
+                      <option key={t.table} value={t.table}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            <div className="space-y-1">
-              <label className="block text-xs font-medium text-slate-500">2. Field / Metric</label>
-              <select
-                value={currentFieldSpec.key}
-                onChange={(e) => setField(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-              >
-                {schemaSpec.fields.map((f) => (
-                  <option key={f.key} value={f.key}>
-                    {f.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-500">
+                    2. Field / Metric
+                  </label>
+                  <select
+                    value={currentFieldSpec.key}
+                    onChange={(e) => setField(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  >
+                    {schemaSpec.fields.map((f) => (
+                      <option key={f.key} value={f.key}>
+                        {f.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            <div className="space-y-1">
-              <label className="block text-xs font-medium text-slate-500">3. Aggregation</label>
-              <select
-                value={aggregation}
-                onChange={(e) => setAggregation(e.target.value as BuilderAggregation)}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-              >
-                {AGGREGATION_OPTIONS.map((a) => (
-                  <option key={a.value} value={a.value}>
-                    {a.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* Filters & Scope */}
-          {schemaSpec.supportsKindFilter && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-500">Filter by Nature</label>
-                <select
-                  value={filterKind}
-                  onChange={(e) => setFilterKind(e.target.value as 'ALL' | TypeNature)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-                >
-                  <option value="ALL">All Natures</option>
-                  <option value="INCOME">Income Only</option>
-                  <option value="EXPENSE">Expense Only</option>
-                  <option value="SAVINGS">Savings Only</option>
-                </select>
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-500">
+                    3. Aggregation
+                  </label>
+                  <select
+                    value={aggregation}
+                    onChange={(e) => setAggregation(e.target.value as BuilderAggregation)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  >
+                    {AGGREGATION_OPTIONS.map((a) => (
+                      <option key={a.value} value={a.value}>
+                        {a.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-500">Filter by Type</label>
-                <select
-                  value={String(filterTypeId)}
-                  onChange={(e) =>
-                    setFilterTypeId(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-                >
-                  <option value="ALL">All Categories</option>
-                  {ctx.types.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name} ({t.kind})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {/* Filters & Scope */}
+              {schemaSpec.supportsKindFilter && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-500">
+                      Filter by Nature
+                    </label>
+                    <select
+                      value={filterKind}
+                      onChange={(e) => setFilterKind(e.target.value as 'ALL' | TypeNature)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    >
+                      <option value="ALL">All Natures</option>
+                      <option value="INCOME">Income Only</option>
+                      <option value="EXPENSE">Expense Only</option>
+                      <option value="SAVINGS">Savings Only</option>
+                    </select>
+                  </div>
 
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-500">Cycle Scope</label>
-                <select
-                  value={scope}
-                  onChange={(e) => setScope(e.target.value as 'ALL_CYCLES' | 'ACTIVE_CYCLE')}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-                >
-                  <option value="ALL_CYCLES">All Cycles (Overall)</option>
-                  <option value="ACTIVE_CYCLE">Selected Cycle Only</option>
-                </select>
-              </div>
-            </div>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-500">
+                      Filter by Type
+                    </label>
+                    <select
+                      value={String(filterTypeId)}
+                      onChange={(e) =>
+                        setFilterTypeId(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))
+                      }
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    >
+                      <option value="ALL">All Categories</option>
+                      {ctx.types.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} ({t.kind})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-500">
+                      Cycle Scope
+                    </label>
+                    <select
+                      value={scope}
+                      onChange={(e) => setScope(e.target.value as 'ALL_CYCLES' | 'ACTIVE_CYCLE')}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    >
+                      <option value="ALL_CYCLES">All Cycles (Overall)</option>
+                      <option value="ACTIVE_CYCLE">Selected Cycle Only</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+            </>
           )}
 
-          {/* Chart Options */}
+          {/* Chart & Display Options */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {kind === 'CHART' && (
               <>
-                <div className="space-y-1">
-                  <label className="block text-xs font-medium text-slate-500">Group By</label>
-                  <select
-                    value={groupBy}
-                    onChange={(e) => setGroupBy(e.target.value as BuilderGroupBy)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-                  >
-                    {schemaSpec.groupOptions
-                      .filter((g) => g.key !== 'none')
-                      .map((g) => (
-                        <option key={g.key} value={g.key}>
-                          {g.label}
-                        </option>
-                      ))}
-                  </select>
-                </div>
+                {!isEditingPredefined && (
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium text-slate-500">Group By</label>
+                    <select
+                      value={groupBy}
+                      onChange={(e) => setGroupBy(e.target.value as BuilderGroupBy)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    >
+                      {schemaSpec.groupOptions
+                        .filter((g) => g.key !== 'none')
+                        .map((g) => (
+                          <option key={g.key} value={g.key}>
+                            {g.label}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
 
                 <div className="space-y-1">
                   <label className="block text-xs font-medium text-slate-500">Chart Style</label>
@@ -340,35 +421,53 @@ export function CardBuilderModal({ ctx, onClose, onCreate }: CardBuilderModalPro
                 <option value={4}>Full Width (4 Columns)</option>
               </select>
             </div>
+
+            <div className={kind === 'KPI' ? 'sm:col-span-2 space-y-1' : 'space-y-1'}>
+              <label className="block text-xs font-medium text-slate-500">
+                Custom Note / Label (Optional)
+              </label>
+              <input
+                type="text"
+                maxLength={120}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Optional note shown under this card"
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+              />
+            </div>
           </div>
 
           {/* Live Preview Box */}
-          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-2">
-            <div className="text-[11px] font-medium text-slate-500">Live Card Preview</div>
-            {kind === 'KPI' && kpiPreview ? (
-              <div>
-                <div className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                  {autoTitle}
+          {!isEditingPredefined && (
+            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-2">
+              <div className="text-[11px] font-medium text-slate-500">Live Card Preview</div>
+              {kind === 'KPI' && kpiPreview ? (
+                <div>
+                  <div className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    {autoTitle}
+                  </div>
+                  <div className="font-mono text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
+                    {kpiPreview.formattedValue}
+                  </div>
+                  <div className="text-xs text-slate-500 mt-0.5">
+                    {note.trim() || kpiPreview.subtitle}
+                  </div>
                 </div>
-                <div className="font-mono text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
-                  {kpiPreview.formattedValue}
+              ) : (
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold">{autoTitle}</div>
+                  <div className="text-xs text-slate-500">
+                    {chartPreview.length} grouped data points ready (
+                    {chartPreview
+                      .slice(0, 3)
+                      .map((p) => `${p.label}: ${p.value}`)
+                      .join(' · ')}
+                    {chartPreview.length > 3 ? ' ...' : ''})
+                  </div>
                 </div>
-                <div className="text-xs text-slate-500 mt-0.5">{kpiPreview.subtitle}</div>
-              </div>
-            ) : (
-              <div className="space-y-1">
-                <div className="text-xs font-semibold">{autoTitle}</div>
-                <div className="text-xs text-slate-500">
-                  {chartPreview.length} grouped data points ready (
-                  {chartPreview
-                    .slice(0, 3)
-                    .map((p) => `${p.label}: ${p.value}`)
-                    .join(' · ')}
-                  {chartPreview.length > 3 ? ' ...' : ''})
-                </div>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-1">
             <button
@@ -383,7 +482,11 @@ export function CardBuilderModal({ ctx, onClose, onCreate }: CardBuilderModalPro
               disabled={saving}
               className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
             >
-              {saving ? 'Creating...' : 'Create Analytics Card'}
+              {saving
+                ? 'Saving...'
+                : isEditing
+                  ? 'Save Changes'
+                  : 'Create Analytics Card'}
             </button>
           </div>
         </form>

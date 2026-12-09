@@ -39,6 +39,7 @@ export const userPreferences = pgTable('user_preferences', {
   dateFormat: text('date_format').notNull().default('yyyy-MMM-dd'),
   matrixDateFormat: text('matrix_date_format').notNull().default('MMM -yyyy'),
   includeSavingsInPace: boolean('include_savings_in_pace').notNull().default(true),
+  hasCompletedTour: boolean('has_completed_tour').notNull().default(false),
   activeMonths: jsonb('active_months')
     .$type<string[]>()
     .notNull()
@@ -59,6 +60,7 @@ export const customTypes = pgTable(
     icon: text('icon').notNull().default('CircleDot'),
     sortOrder: integer('sort_order').notNull().default(0),
     isActive: boolean('is_active').notNull().default(true),
+    budgetBucket: text('budget_bucket'), // 'NEEDS' | 'WANTS' | 'SAVINGS_DEBT' | null
   },
   (table) => [index('custom_types_user_idx').on(table.userId)]
 );
@@ -152,6 +154,8 @@ export const dashboardWidgets = pgTable(
     colSpan: integer('col_span').notNull().default(2),
     sortOrder: integer('sort_order').notNull().default(0),
     isVisible: boolean('is_visible').notNull().default(true),
+    page: text('page').notNull().default('overview'), // 'overview' | 'ledger' | 'analytics'
+    isPredefined: boolean('is_predefined').notNull().default(false),
     config: jsonb('config').$type<Record<string, unknown>>().notNull().default({}),
   },
   (table) => [index('dashboard_widgets_user_order_idx').on(table.userId, table.sortOrder)]
@@ -175,6 +179,28 @@ export const financialPlans = pgTable(
   (table) => [index('financial_plans_user_idx').on(table.userId)]
 );
 
+export const userFeedbacks = pgTable(
+  'user_feedbacks',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    category: text('category').notNull().default('GENERAL'), // 'BUG' | 'FEATURE' | 'IMPROVEMENT' | 'GENERAL'
+    rating: integer('rating').notNull().default(5),
+    subject: text('subject').notNull(),
+    message: text('message').notNull(),
+    status: text('status').notNull().default('NEW'), // 'NEW' | 'REVIEWED' | 'PLANNED' | 'RESOLVED'
+    adminNote: text('admin_note').notNull().default(''),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('user_feedbacks_user_idx').on(table.userId),
+    index('user_feedbacks_status_idx').on(table.status),
+  ]
+);
+
 // Relations
 export const usersRelations = relations(users, ({ one, many }) => ({
   preferences: one(userPreferences, {
@@ -187,6 +213,14 @@ export const usersRelations = relations(users, ({ one, many }) => ({
   fixedMatrixItems: many(fixedMatrixItems),
   dashboardWidgets: many(dashboardWidgets),
   financialPlans: many(financialPlans),
+  feedbacks: many(userFeedbacks),
+}));
+
+export const userFeedbacksRelations = relations(userFeedbacks, ({ one }) => ({
+  user: one(users, {
+    fields: [userFeedbacks.userId],
+    references: [users.id],
+  }),
 }));
 
 export const customTypesRelations = relations(customTypes, ({ one, many }) => ({

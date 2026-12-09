@@ -7,6 +7,7 @@ import {
   ChevronRight,
   EyeOff,
   Layers,
+  Pencil,
   PieChart as PieIcon,
   Trash2,
 } from 'lucide-react';
@@ -58,6 +59,7 @@ interface DynamicChartCardProps {
   onChangeSpan: (id: number, colSpan: number) => void;
   onMove: (id: number, direction: -1 | 1) => void;
   onToggleVisibility: (id: number) => void;
+  onEdit?: (widget: DashboardWidgetItem) => void;
   onDelete: (id: number) => void;
 }
 
@@ -85,6 +87,7 @@ export function DynamicChartCard({
   onChangeSpan,
   onMove,
   onToggleVisibility,
+  onEdit,
   onDelete,
 }: DynamicChartCardProps) {
   const datasetKey = String(widget.config?.dataset || 'daily_velocity');
@@ -194,6 +197,19 @@ export function DynamicChartCard({
       { key: 'savings', name: 'Savings', color: '#3b82f6' },
       { key: 'income', name: 'Total Income', color: accent },
     ];
+  } else if (datasetKey === 'budget_503020') {
+    labelKey = 'label';
+    const bData = (analytics?.budget503020 || overall.budget503020).buckets;
+    data = bData.map((b) => ({
+      label: b.label,
+      targetPct: b.targetPct,
+      actualPct: b.actualPct,
+      color: b.bucket === 'NEEDS' ? '#3b82f6' : b.bucket === 'WANTS' ? '#ec4899' : '#10b981',
+    }));
+    series = [
+      { key: 'targetPct', name: 'Standard %', color: '#64748b' },
+      { key: 'actualPct', name: 'Your Actual %', color: accent },
+    ];
   }
 
   const donutData =
@@ -224,7 +240,11 @@ export function DynamicChartCard({
   const tooltipFormatter = (value: unknown) => {
     const num = Number(value);
     if (!Number.isFinite(num)) return String(value ?? '');
-    if (widget.config?.valueFormat === 'percent' || widget.config?.aggregation === 'PCT_OF_INCOME') {
+    if (
+      datasetKey === 'budget_503020' ||
+      widget.config?.valueFormat === 'percent' ||
+      widget.config?.aggregation === 'PCT_OF_INCOME'
+    ) {
       return `${num}%`;
     }
     if (widget.config?.valueFormat === 'number' || widget.config?.aggregation === 'COUNT') {
@@ -312,21 +332,32 @@ export function DynamicChartCard({
                 <option value={3}>3 col</option>
                 <option value={4}>4 col</option>
               </select>
+              {onEdit && (
+                <button
+                  type="button"
+                  onClick={() => onEdit(widget)}
+                  title="Edit card"
+                  aria-label="Edit card"
+                  className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-emerald-600 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onToggleVisibility(widget.id)}
-                title="Hide widget"
-                aria-label="Hide widget"
+                title="Remove from page"
+                aria-label="Remove from page"
                 className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-amber-500 cursor-pointer"
               >
                 <EyeOff className="w-3.5 h-3.5" />
               </button>
-              {widget.widgetKey.startsWith('custom_') && (
+              {!widget.isPredefined && (
                 <button
                   type="button"
                   onClick={() => onDelete(widget.id)}
-                  title="Delete custom widget"
-                  aria-label="Delete custom widget"
+                  title="Delete custom card"
+                  aria-label="Delete custom card"
                   className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-500 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />

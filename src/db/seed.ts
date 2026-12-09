@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "./index.ts";
 import {
   customTypes,
@@ -14,6 +14,7 @@ const DEFAULT_TYPES = [
     color: "#10b981",
     icon: "Briefcase",
     sortOrder: 1,
+    budgetBucket: null,
   },
   {
     kind: "INCOME",
@@ -21,6 +22,7 @@ const DEFAULT_TYPES = [
     color: "#06b6d4",
     icon: "GraduationCap",
     sortOrder: 2,
+    budgetBucket: null,
   },
   {
     kind: "INCOME",
@@ -28,6 +30,7 @@ const DEFAULT_TYPES = [
     color: "#8b5cf6",
     icon: "PlusCircle",
     sortOrder: 3,
+    budgetBucket: null,
   },
   {
     kind: "SAVINGS",
@@ -35,6 +38,7 @@ const DEFAULT_TYPES = [
     color: "#3b82f6",
     icon: "PiggyBank",
     sortOrder: 4,
+    budgetBucket: "SAVINGS_DEBT",
   },
   {
     kind: "EXPENSE",
@@ -42,6 +46,7 @@ const DEFAULT_TYPES = [
     color: "#f59e0b",
     icon: "ShoppingBasket",
     sortOrder: 5,
+    budgetBucket: "NEEDS",
   },
   {
     kind: "EXPENSE",
@@ -49,6 +54,7 @@ const DEFAULT_TYPES = [
     color: "#ec4899",
     icon: "Home",
     sortOrder: 6,
+    budgetBucket: "NEEDS",
   },
   {
     kind: "EXPENSE",
@@ -56,6 +62,7 @@ const DEFAULT_TYPES = [
     color: "#6366f1",
     icon: "Car",
     sortOrder: 7,
+    budgetBucket: "NEEDS",
   },
   {
     kind: "EXPENSE",
@@ -63,6 +70,7 @@ const DEFAULT_TYPES = [
     color: "#ef4444",
     icon: "HeartPulse",
     sortOrder: 8,
+    budgetBucket: "NEEDS",
   },
   {
     kind: "EXPENSE",
@@ -70,6 +78,7 @@ const DEFAULT_TYPES = [
     color: "#a855f7",
     icon: "Sparkles",
     sortOrder: 9,
+    budgetBucket: "WANTS",
   },
   {
     kind: "EXPENSE",
@@ -77,6 +86,7 @@ const DEFAULT_TYPES = [
     color: "#14b8a6",
     icon: "Coffee",
     sortOrder: 10,
+    budgetBucket: "WANTS",
   },
   {
     kind: "EXPENSE",
@@ -84,6 +94,7 @@ const DEFAULT_TYPES = [
     color: "#84cc16",
     icon: "HandHeart",
     sortOrder: 11,
+    budgetBucket: "WANTS",
   },
   {
     kind: "EXPENSE",
@@ -91,6 +102,7 @@ const DEFAULT_TYPES = [
     color: "#64748b",
     icon: "Tag",
     sortOrder: 12,
+    budgetBucket: "WANTS",
   },
 ];
 
@@ -213,7 +225,223 @@ export const DEFAULT_WIDGETS = [
     colSpan: 2,
     sortOrder: 11,
     isVisible: true,
+    page: "overview",
+    isPredefined: true,
     config: { source: "preset", dataset: "income_vs_outflow" },
+  },
+];
+
+export const PREBUILT_LEDGER_WIDGETS = [
+  {
+    widgetKey: "ledger_daily_allowance",
+    kind: "KPI",
+    title: "Daily Spend Allowance",
+    chartType: "bar",
+    colSpan: 1,
+    sortOrder: 0,
+    isVisible: false,
+    page: "ledger",
+    isPredefined: true,
+    config: {
+      source: "preset",
+      metric: "ledger_daily_allowance",
+      note: "Safe remaining budget divided by remaining days in this cycle.",
+    },
+  },
+  {
+    widgetKey: "ledger_daily_spent",
+    kind: "KPI",
+    title: "Already Spent Per Day",
+    chartType: "bar",
+    colSpan: 1,
+    sortOrder: 1,
+    isVisible: false,
+    page: "ledger",
+    isPredefined: true,
+    config: {
+      source: "preset",
+      metric: "ledger_daily_spent",
+      note: "Your actual daily burn rate across elapsed cycle days.",
+    },
+  },
+  {
+    widgetKey: "ledger_daily_remain",
+    kind: "KPI",
+    title: "Daily Budget Margin (Remain)",
+    chartType: "bar",
+    colSpan: 1,
+    sortOrder: 2,
+    isVisible: false,
+    page: "ledger",
+    isPredefined: true,
+    config: {
+      source: "preset",
+      metric: "ledger_daily_remain",
+      note: "Difference between safe daily allowance and actual spent per day.",
+    },
+  },
+  {
+    widgetKey: "ledger_projected_closing",
+    kind: "KPI",
+    title: "Projected Cycle Closing",
+    chartType: "bar",
+    colSpan: 1,
+    sortOrder: 3,
+    isVisible: false,
+    page: "ledger",
+    isPredefined: true,
+    config: {
+      source: "preset",
+      metric: "ledger_projected_closing",
+      note: "Estimated closing balance factoring current burn rate & unpaid matrix bills.",
+    },
+  },
+  {
+    widgetKey: "ledger_503020_health",
+    kind: "KPI",
+    title: "Cycle 50/30/20 Rule Status",
+    chartType: "bar",
+    colSpan: 2,
+    sortOrder: 4,
+    isVisible: false,
+    page: "ledger",
+    isPredefined: true,
+    config: {
+      source: "preset",
+      metric: "ledger_503020_health",
+      note: "How Needs (50%), Wants (30%), and Savings & Debt (20%) perform in this cycle.",
+    },
+  },
+  {
+    widgetKey: "ledger_daily_burn_chart",
+    kind: "CHART",
+    title: "Daily Spend vs Ideal Pace (Cycle)",
+    chartType: "area",
+    colSpan: 2,
+    sortOrder: 5,
+    isVisible: false,
+    page: "ledger",
+    isPredefined: true,
+    config: {
+      source: "preset",
+      dataset: "daily_velocity",
+      note: "Cumulative cycle spend compared against ideal linear pace.",
+    },
+  },
+];
+
+export const PREBUILT_ANALYTICS_WIDGETS = [
+  {
+    widgetKey: "analytics_503020_needs",
+    kind: "KPI",
+    title: "50% Needs Status",
+    chartType: "bar",
+    colSpan: 1,
+    sortOrder: 0,
+    isVisible: false,
+    page: "analytics",
+    isPredefined: true,
+    config: {
+      source: "preset",
+      metric: "analytics_503020_needs",
+      note: "Housing/rent, utilities, groceries, healthcare, basic transport & min debt.",
+    },
+  },
+  {
+    widgetKey: "analytics_503020_wants",
+    kind: "KPI",
+    title: "30% Wants Status",
+    chartType: "bar",
+    colSpan: 1,
+    sortOrder: 1,
+    isVisible: false,
+    page: "analytics",
+    isPredefined: true,
+    config: {
+      source: "preset",
+      metric: "analytics_503020_wants",
+      note: "Dining out, entertainment, subscriptions, hobbies, shopping & vacations.",
+    },
+  },
+  {
+    widgetKey: "analytics_503020_savings",
+    kind: "KPI",
+    title: "20% Savings & Debt Status",
+    chartType: "bar",
+    colSpan: 1,
+    sortOrder: 2,
+    isVisible: false,
+    page: "analytics",
+    isPredefined: true,
+    config: {
+      source: "preset",
+      metric: "analytics_503020_savings",
+      note: "Emergency funds, investments, retirement savings & extra loan repayments.",
+    },
+  },
+  {
+    widgetKey: "analytics_503020_score",
+    kind: "KPI",
+    title: "50/30/20 Rule Achievement",
+    chartType: "bar",
+    colSpan: 1,
+    sortOrder: 3,
+    isVisible: false,
+    page: "analytics",
+    isPredefined: true,
+    config: {
+      source: "preset",
+      metric: "analytics_503020_score",
+      note: "Overall rule adherence across Needs, Wants, and Savings & Debt.",
+    },
+  },
+  {
+    widgetKey: "analytics_weekend_ratio",
+    kind: "KPI",
+    title: "Weekend vs Weekday Spend",
+    chartType: "bar",
+    colSpan: 1,
+    sortOrder: 4,
+    isVisible: false,
+    page: "analytics",
+    isPredefined: true,
+    config: {
+      source: "preset",
+      metric: "analytics_weekend_ratio",
+      note: "Share of expenses occurring on Saturdays & Sundays.",
+    },
+  },
+  {
+    widgetKey: "analytics_fixed_coverage",
+    kind: "KPI",
+    title: "Fixed Obligations Load",
+    chartType: "bar",
+    colSpan: 1,
+    sortOrder: 5,
+    isVisible: false,
+    page: "analytics",
+    isPredefined: true,
+    config: {
+      source: "preset",
+      metric: "analytics_fixed_coverage",
+      note: "Percentage of cycle income committed to monthly To-Do obligations.",
+    },
+  },
+  {
+    widgetKey: "analytics_503020_chart",
+    kind: "CHART",
+    title: "50/30/20 Standard vs Actual Mix",
+    chartType: "bar",
+    colSpan: 2,
+    sortOrder: 6,
+    isVisible: false,
+    page: "analytics",
+    isPredefined: true,
+    config: {
+      source: "preset",
+      dataset: "budget_503020",
+      note: "Visual comparison of Needs, Wants, and Savings & Debt against 50/30/20.",
+    },
   },
 ];
 
@@ -294,6 +522,7 @@ export async function ensureUserWorkspaceSeeded(userId: number) {
       dateFormat: "yyyy-MMM-dd",
       matrixDateFormat: "MMM -yyyy",
       includeSavingsInPace: true,
+      hasCompletedTour: false,
       activeMonths: [],
     });
   }
@@ -316,6 +545,7 @@ export async function ensureUserWorkspaceSeeded(userId: number) {
           icon: t.icon,
           sortOrder: t.sortOrder,
           isActive: true,
+          budgetBucket: t.budgetBucket,
         })),
       )
       .returning();
@@ -330,13 +560,13 @@ export async function ensureUserWorkspaceSeeded(userId: number) {
     return typeIdByKey.get(`${kind}:${name}`);
   };
 
-  // 3. Dashboard widgets
-  const existingWidgets = await db
+  // 3. Dashboard widgets (overview + unadded prebuilt ledger/analytics catalogs)
+  const existingOverviewWidgets = await db
     .select()
     .from(dashboardWidgets)
-    .where(eq(dashboardWidgets.userId, userId));
+    .where(and(eq(dashboardWidgets.userId, userId), eq(dashboardWidgets.page, "overview")));
 
-  if (existingWidgets.length === 0) {
+  if (existingOverviewWidgets.length === 0) {
     await db.insert(dashboardWidgets).values(
       DEFAULT_WIDGETS.map((w) => ({
         userId,
@@ -347,10 +577,14 @@ export async function ensureUserWorkspaceSeeded(userId: number) {
         colSpan: w.colSpan,
         sortOrder: w.sortOrder,
         isVisible: w.isVisible,
+        page: "overview",
+        isPredefined: true,
         config: w.config,
       })),
     );
   }
+
+  await ensureScopedPredefinedWidgets(userId);
 
   // 4. Example To-Do matrix items (recurring obligations)
   const existingMatrix = await db
@@ -380,6 +614,42 @@ export async function ensureUserWorkspaceSeeded(userId: number) {
   // Intentionally NOT seeding:
   //   billingCycles, cycleEntries, fixedCheckoffs, financialPlans
   // A fresh user starts with an empty ledger and no checkoff history.
+}
+
+/**
+ * Seeds predefined Ledger and Analytics card catalogs for existing or new users.
+ * Initial pre-built cards start with `isVisible: false` so users explicitly choose
+ * which cards to add to their Ledger or Analytics views.
+ */
+export async function ensureScopedPredefinedWidgets(userId: number) {
+  const existing = await db
+    .select({
+      widgetKey: dashboardWidgets.widgetKey,
+      page: dashboardWidgets.page,
+    })
+    .from(dashboardWidgets)
+    .where(eq(dashboardWidgets.userId, userId));
+
+  const existingKeys = new Set(existing.map((w) => `${w.page}:${w.widgetKey}`));
+  const toInsert = [...PREBUILT_LEDGER_WIDGETS, ...PREBUILT_ANALYTICS_WIDGETS]
+    .filter((w) => !existingKeys.has(`${w.page}:${w.widgetKey}`))
+    .map((w) => ({
+      userId,
+      widgetKey: w.widgetKey,
+      kind: w.kind,
+      title: w.title,
+      chartType: w.chartType,
+      colSpan: w.colSpan,
+      sortOrder: w.sortOrder,
+      isVisible: w.isVisible,
+      page: w.page,
+      isPredefined: true,
+      config: w.config,
+    }));
+
+  if (toInsert.length > 0) {
+    await db.insert(dashboardWidgets).values(toInsert);
+  }
 }
 
 /** Optional: kept for explicit `npm run db:seed` demo runs. Not called on login. */

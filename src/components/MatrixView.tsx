@@ -1,4 +1,5 @@
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
+import { CARD_HOVER, FINPULSE_EASE } from "../lib/motion";
 import {
   Archive,
   CalendarPlus,
@@ -198,7 +199,10 @@ export function MatrixView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div
+          data-tour="matrix-toolbar"
+          className="flex flex-wrap items-center gap-2"
+        >
           <button
             type="button"
             onClick={() => setShowArchived((v) => !v)}
@@ -245,16 +249,31 @@ export function MatrixView({
       </div>
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+      <div
+        data-tour="matrix-summary"
+        className="grid grid-cols-1 sm:grid-cols-3 gap-3"
+      >
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, delay: 0, ease: FINPULSE_EASE }}
+          whileHover={CARD_HOVER}
+          className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
+        >
           <div className="text-xs text-slate-500 dark:text-slate-400">
             Planned Monthly Total
           </div>
           <div className="font-mono text-xl font-bold tabular-nums mt-1">
             {formatCurrency(matrix.plannedMonthlyTotal, preferences)}
           </div>
-        </div>
-        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+        </motion.div>
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, delay: 0.05, ease: FINPULSE_EASE }}
+          whileHover={CARD_HOVER}
+          className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
+        >
           <div className="text-xs text-slate-500 dark:text-slate-400">
             Paid (
             {latestMonth
@@ -268,8 +287,14 @@ export function MatrixView({
           <div className="font-mono text-xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
             {formatCurrency(latestPaid, preferences)}
           </div>
-        </div>
-        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+        </motion.div>
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, delay: 0.1, ease: FINPULSE_EASE }}
+          whileHover={CARD_HOVER}
+          className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
+        >
           <div className="text-xs text-slate-500 dark:text-slate-400">
             Unpaid Pending (
             {latestMonth
@@ -283,33 +308,35 @@ export function MatrixView({
           <div className="font-mono text-xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-1">
             {formatCurrency(remainingCurrentMonth, preferences)}
           </div>
-        </div>
+        </motion.div>
       </div>
 
-      {/* Month visibility toggle */}
-      {sortedMonths.length > 3 && (
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <button
-            type="button"
-            onClick={() => setShowAllMonths((v) => !v)}
-            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] font-medium text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap"
-          >
-            {showAllMonths
-              ? "Show Latest 3"
-              : `Show All (${sortedMonths.length})`}
-          </button>
-          <span className="text-slate-500 dark:text-slate-400">
-            {showAllMonths
-              ? `Viewing all ${sortedMonths.length} months`
-              : hiddenMonthCount > 0
-                ? `Showing latest 3 of ${sortedMonths.length} · ${hiddenMonthCount} hidden`
-                : null}
-          </span>
-        </div>
-      )}
+      {/* Interactive Matrix Section (Month Toggle + Desktop/Mobile Grids) */}
+      <div data-tour="matrix-grid" className="space-y-4">
+        {/* Month visibility toggle */}
+        {sortedMonths.length > 3 && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setShowAllMonths((v) => !v)}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] font-medium text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap"
+            >
+              {showAllMonths
+                ? "Show Latest 3"
+                : `Show All (${sortedMonths.length})`}
+            </button>
+            <span className="text-slate-500 dark:text-slate-400">
+              {showAllMonths
+                ? `Viewing all ${sortedMonths.length} months`
+                : hiddenMonthCount > 0
+                  ? `Showing latest 3 of ${sortedMonths.length} · ${hiddenMonthCount} hidden`
+                  : null}
+            </span>
+          </div>
+        )}
 
-      {/* Desktop Matrix Table */}
-      <div className="hidden md:block rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-x-auto">
+        {/* Desktop Matrix Table */}
+        <div className="hidden md:block rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
@@ -716,13 +743,23 @@ export function MatrixView({
           );
         })}
       </div>
+      </div>
 
       {/* Add Matrix Item Modal */}
+      <AnimatePresence>
       {addOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
+        >
           <motion.div
-            initial={{ opacity: 0, scale: 0.96 }}
-            animate={{ opacity: 1, scale: 1 }}
+            initial={{ opacity: 0, scale: 0.95, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: 8 }}
+            transition={{ duration: 0.18, ease: FINPULSE_EASE }}
             className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
@@ -807,15 +844,25 @@ export function MatrixView({
               </div>
             </form>
           </motion.div>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Partial / Adjusted Actual Payment Modal */}
+      <AnimatePresence>
       {cellEditor && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
+        >
           <motion.div
-            initial={{ opacity: 0, scale: 0.96 }}
-            animate={{ opacity: 1, scale: 1 }}
+            initial={{ opacity: 0, scale: 0.95, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: 8 }}
+            transition={{ duration: 0.18, ease: FINPULSE_EASE }}
             className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
@@ -905,8 +952,9 @@ export function MatrixView({
               </div>
             </form>
           </motion.div>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
     </div>
   );
 }

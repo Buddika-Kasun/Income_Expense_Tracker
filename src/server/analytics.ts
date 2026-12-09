@@ -1,5 +1,9 @@
 import {
   BillingCycleItem,
+  Budget503020Payload,
+  BudgetBucket,
+  BudgetBucketSummary,
+  BudgetRuleStatus,
   CategoryPivotRow,
   CustomTypeItem,
   CycleAnalyticsPayload,
@@ -11,8 +15,344 @@ import {
   MatrixPayload,
   OverallAnalyticsPayload,
   SmartInsight,
+  UserBehaviorInsights,
   UserPreferences,
 } from '../shared/types.ts';
+
+export function resolveTypeBudgetBucket(t?: CustomTypeItem | null): BudgetBucket {
+  if (t?.budgetBucket === 'NEEDS' || t?.budgetBucket === 'WANTS' || t?.budgetBucket === 'SAVINGS_DEBT') {
+    return t.budgetBucket;
+  }
+  if (t?.kind === 'SAVINGS') return 'SAVINGS_DEBT';
+  const name = (t?.name || '').toLowerCase();
+  if (
+    /saving|invest|emerg|retire|extra loan|fd|deposit|plan/.test(name)
+  ) {
+    return 'SAVINGS_DEBT';
+  }
+  if (
+    /housing|rent|home|utilit|food|grocer|health|medic|transport|fuel|bill|debt|loan|edu|school|insur|tax|basic|essential/.test(
+      name
+    )
+  ) {
+    return 'NEEDS';
+  }
+  return 'WANTS';
+}
+
+function evaluateBucketStatus(
+  bucket: BudgetBucket,
+  actualPct: number,
+  targetPct: number,
+  totalIncome: number
+): { status: BudgetRuleStatus; statusLabel: string } {
+  if (totalIncome <= 0) {
+    return { status: 'NO_DATA', statusLabel: 'No Income' };
+  }
+  if (bucket === 'NEEDS') {
+    if (actualPct <= targetPct - 5) return { status: 'GOOD', statusLabel: 'Good' };
+    if (actualPct <= targetPct + 2) return { status: 'ACHIEVED', statusLabel: 'Achieved' };
+    if (actualPct <= targetPct + 10) return { status: 'OVER', statusLabel: 'Over' };
+    return { status: 'BAD', statusLabel: 'Bad' };
+  }
+  if (bucket === 'WANTS') {
+    if (actualPct <= targetPct - 5) return { status: 'GOOD', statusLabel: 'Good' };
+    if (actualPct <= targetPct + 2) return { status: 'ACHIEVED', statusLabel: 'Achieved' };
+    if (actualPct <= targetPct + 8) return { status: 'OVER', statusLabel: 'Over' };
+    return { status: 'BAD', statusLabel: 'Bad' };
+  }
+  // SAVINGS_DEBT: >= 20% is target
+  if (actualPct >= targetPct + 5) return { status: 'GOOD', statusLabel: 'Good' };
+  if (actualPct >= targetPct - 1) return { status: 'ACHIEVED', statusLabel: 'Achieved' };
+  if (actualPct >= targetPct - 8) return { status: 'OVER', statusLabel: 'Below Target' };
+  return { status: 'BAD', statusLabel: 'Bad' };
+}
+
+export function computeBudget503020(params: {
+  entries: CycleEntryItem[];
+  typeById: Map<number, CustomTypeItem>;
+  totalIncome: number;
+}): Budget503020Payload {
+  const { entries, typeById, totalIncome } = params;
+
+  const bucketDefs: Array<{ bucket: BudgetBucket; label: string; targetPct: number; covers: string }> = [
+    {
+      bucket: 'NEEDS',
+      label: 'Needs',
+      targetPct: 50,
+      covers: 'Housing/rent, utilities, groceries, healthcare, basic transport & minimum debt payments.',
+    },
+    {
+      bucket: 'WANTS',
+      label: 'Wants',
+      targetPct: 30,
+      covers: 'Dining out, entertainment, subscriptions, hobbies, shopping & vacations.',
+    },
+    {
+      bucket: 'SAVINGS_DEBT',
+      label: 'Savings & Debt',
+      targetPct: 20,
+      covers: 'Emergency funds, investments, retirement savings & extra loan repayments above minimum.',
+    },
+  ];
+
+  const accum = new Map<
+    BudgetBucket,
+    {
+      amount: number;
+      count: number;
+      catMap: Map<number, { typeId: number; name: string; color: string; amount: number }>;
+    }
+  >();
+
+  for (const def of bucketDefs) {
+    accum.set(def.bucket, { amount: 0, count: 0, catMap: new Map() });
+  }
+
+  for (const e of entries) {
+    if (e.entryKind === 'INCOME') continue;
+    const t = typeById.get(e.typeId);
+    const bucket = resolveTypeBudgetBucket(t);
+    const rec = accum.get(bucket)!;
+    rec.amount += e.value;
+    rec.count += 1;
+    const existingCat = rec.catMap.get(e.typeId) || {
+      typeId: e.typeId,
+      name: t?.name || 'Other',
+      color: t?.color || '#64748b',
+      amount: 0,
+    };
+    existingCat.amount += e.value;
+    rec.catMap.set(e.typeId, existingCat);
+  }
+
+  let totalAllocated = 0;
+  const buckets: BudgetBucketSummary[] = bucketDefs.map((def) => {
+    const rec = accum.get(def.bucket)!;
+    const actualAmount = Math.round(rec.amount * 100) / 100;
+    totalAllocated += actualAmount;
+    const targetAmount = Math.round(((def.targetPct / 100) * totalIncome) * 100) / 100;
+    const actualPct = totalIncome > 0 ? Math.round((actualAmount / totalIncome) * 1000) / 10 : 0;
+    const variancePct = Math.round((actualPct - def.targetPct) * 10) / 10;
+    const varianceAmount = Math.round((actualAmount - targetAmount) * 100) / 100;
+
+    // Achievement % (100% = spot on or beating target)
+    let achievementPct = 0;
+    if (totalIncome > 0) {
+      if (def.bucket === 'SAVINGS_DEBT') {
+        achievementPct = Math.min(150, Math.round((actualPct / def.targetPct) * 100));
+      } else {
+        achievementPct =
+          actualPct <= def.targetPct
+            ? 100
+            : Math.max(0, Math.round((1 - (actualPct - def.targetPct) / def.targetPct) * 100));
+      }
+    }
+
+    const { status, statusLabel } = evaluateBucketStatus(def.bucket, actualPct, def.targetPct, totalIncome);
+
+    return {
+      bucket: def.bucket,
+      label: def.label,
+      covers: def.covers,
+      targetPct: def.targetPct,
+      targetAmount,
+      actualAmount,
+      actualPct,
+      variancePct,
+      varianceAmount,
+      achievementPct,
+      status,
+      statusLabel,
+      entryCount: rec.count,
+      categories: Array.from(rec.catMap.values()).sort((a, b) => b.amount - a.amount),
+    };
+  });
+
+  const unallocatedAmount = Math.round((totalIncome - totalAllocated) * 100) / 100;
+  const unallocatedPct =
+    totalIncome > 0 ? Math.round((unallocatedAmount / totalIncome) * 1000) / 10 : 0;
+
+  const achievedCount = buckets.filter((b) => b.status === 'ACHIEVED' || b.status === 'GOOD').length;
+  let overallStatus: BudgetRuleStatus = 'NO_DATA';
+  let overallLabel = 'No Income Yet';
+  if (totalIncome > 0) {
+    if (achievedCount === 3) {
+      overallStatus = 'ACHIEVED';
+      overallLabel = 'All 3 Pillars Achieved';
+    } else if (achievedCount === 2) {
+      overallStatus = 'GOOD';
+      overallLabel = 'Good (2/3 Pillars)';
+    } else if (achievedCount === 1) {
+      overallStatus = 'OVER';
+      overallLabel = 'Needs Rebalance (1/3)';
+    } else {
+      overallStatus = 'BAD';
+      overallLabel = 'Off Target (0/3)';
+    }
+  }
+
+  return {
+    totalIncome: Math.round(totalIncome * 100) / 100,
+    totalAllocated: Math.round(totalAllocated * 100) / 100,
+    unallocatedAmount,
+    unallocatedPct,
+    achievedCount,
+    overallStatus,
+    overallLabel,
+    buckets,
+  };
+}
+
+function computeUserBehaviorInsights(params: {
+  scopeEntries: CycleEntryItem[];
+  allEntries: CycleEntryItem[];
+  allCyclesCount: number;
+  prevEntries: CycleEntryItem[] | null;
+  typeById: Map<number, CustomTypeItem>;
+  totalIncome: number;
+  totalOutflow: number;
+  plannedMatrixMonthly: number;
+}): UserBehaviorInsights {
+  const {
+    scopeEntries,
+    allEntries,
+    allCyclesCount,
+    prevEntries,
+    typeById,
+    totalIncome,
+    totalOutflow,
+    plannedMatrixMonthly,
+  } = params;
+
+  const outflows = scopeEntries.filter((e) => e.entryKind !== 'INCOME');
+  const values = outflows.map((e) => e.value).sort((a, b) => a - b);
+  const avgTransactionAmount =
+    values.length > 0 ? Math.round((values.reduce((s, v) => s + v, 0) / values.length) * 100) / 100 : 0;
+  const medianTransactionAmount =
+    values.length === 0
+      ? 0
+      : values.length % 2 === 1
+        ? values[Math.floor(values.length / 2)]
+        : Math.round(((values[values.length / 2 - 1] + values[values.length / 2]) / 2) * 100) / 100;
+
+  let largest: CycleEntryItem | null = null;
+  let weekdaySpend = 0;
+  let weekendSpend = 0;
+  let weekdayCount = 0;
+  let weekendCount = 0;
+
+  const curByType = new Map<number, number>();
+  for (const e of outflows) {
+    if (!largest || e.value > largest.value) largest = e;
+    const dt = new Date(`${e.date}T00:00:00Z`);
+    const day = dt.getUTCDay(); // 0 = Sun, 6 = Sat
+    if (day === 0 || day === 6) {
+      weekendSpend += e.value;
+      weekendCount++;
+    } else {
+      weekdaySpend += e.value;
+      weekdayCount++;
+    }
+    curByType.set(e.typeId, (curByType.get(e.typeId) || 0) + e.value);
+  }
+
+  const prevByType = new Map<number, number>();
+  if (prevEntries) {
+    for (const e of prevEntries) {
+      if (e.entryKind !== 'INCOME') {
+        prevByType.set(e.typeId, (prevByType.get(e.typeId) || 0) + e.value);
+      }
+    }
+  }
+
+  const allByType = new Map<number, number>();
+  for (const e of allEntries) {
+    if (e.entryKind !== 'INCOME') {
+      allByType.set(e.typeId, (allByType.get(e.typeId) || 0) + e.value);
+    }
+  }
+
+  const cycleDivisor = Math.max(1, allCyclesCount);
+  const categoryIds = new Set<number>([...curByType.keys(), ...(prevEntries ? prevByType.keys() : [])]);
+
+  const categoryDrift = Array.from(categoryIds)
+    .map((typeId) => {
+      const t = typeById.get(typeId);
+      const currentAmount = Math.round((curByType.get(typeId) || 0) * 100) / 100;
+      const prevAmount = prevEntries ? Math.round((prevByType.get(typeId) || 0) * 100) / 100 : null;
+      const allTimeAvgPerCycle = Math.round(((allByType.get(typeId) || 0) / cycleDivisor) * 100) / 100;
+      const deltaVsPrevPct =
+        prevAmount !== null && prevAmount > 0
+          ? Math.round(((currentAmount - prevAmount) / prevAmount) * 1000) / 10
+          : null;
+      const deltaVsAvgPct =
+        allTimeAvgPerCycle > 0
+          ? Math.round(((currentAmount - allTimeAvgPerCycle) / allTimeAvgPerCycle) * 1000) / 10
+          : null;
+      const refDelta = deltaVsPrevPct ?? deltaVsAvgPct ?? 0;
+      const trend: 'UP' | 'DOWN' | 'FLAT' = refDelta >= 5 ? 'UP' : refDelta <= -5 ? 'DOWN' : 'FLAT';
+
+      return {
+        typeId,
+        name: t?.name || 'Other',
+        color: t?.color || '#64748b',
+        bucket: resolveTypeBudgetBucket(t),
+        currentAmount,
+        prevAmount,
+        allTimeAvgPerCycle,
+        deltaVsPrevPct,
+        deltaVsAvgPct,
+        trend,
+      };
+    })
+    .sort((a, b) => b.currentAmount - a.currentAmount);
+
+  const topExpEntry = Array.from(curByType.entries())
+    .filter(([typeId]) => typeById.get(typeId)?.kind !== 'SAVINGS')
+    .sort((a, b) => b[1] - a[1])[0];
+
+  const topExpenseCategory = topExpEntry
+    ? {
+        name: typeById.get(topExpEntry[0])?.name || 'Other',
+        amount: Math.round(topExpEntry[1] * 100) / 100,
+        sharePct: totalOutflow > 0 ? Math.round((topExpEntry[1] / totalOutflow) * 1000) / 10 : 0,
+        color: typeById.get(topExpEntry[0])?.color || '#64748b',
+      }
+    : null;
+
+  const weekendSharePct =
+    weekdaySpend + weekendSpend > 0
+      ? Math.round((weekendSpend / (weekdaySpend + weekendSpend)) * 1000) / 10
+      : 0;
+
+  const fixedCoveragePct =
+    totalIncome > 0 ? Math.round((plannedMatrixMonthly / totalIncome) * 1000) / 10 : 0;
+
+  const discretionaryRemaining = Math.round((totalIncome - plannedMatrixMonthly) * 100) / 100;
+
+  return {
+    avgTransactionAmount,
+    medianTransactionAmount,
+    largestExpense: largest
+      ? {
+          name: largest.name,
+          amount: largest.value,
+          date: largest.date,
+          typeName: typeById.get(largest.typeId)?.name || 'Other',
+        }
+      : null,
+    weekdaySpend: Math.round(weekdaySpend * 100) / 100,
+    weekendSpend: Math.round(weekendSpend * 100) / 100,
+    weekdayCount,
+    weekendCount,
+    weekendSharePct,
+    fixedCoveragePct,
+    discretionaryRemaining,
+    topExpenseCategory,
+    categoryDrift,
+  };
+}
 
 function parseIsoDateUtc(dateStr: string): number {
   const [y, m, d] = dateStr.split('-').map(Number);
@@ -137,7 +477,18 @@ export function computeCycleAnalytics(params: {
   }
 
   const avgDailyConsumption = totalDays > 0 ? Math.round((consumptionSpend / totalDays) * 100) / 100 : 0;
+  const avgDailyOutflow = totalDays > 0 ? Math.round((activeSpend / totalDays) * 100) / 100 : 0;
   const remainingDaysInCycle = Math.max(0, expectedCycleDays - totalDays);
+  const idealDailySpend =
+    expectedCycleDays > 0 ? Math.round((totalIncome / expectedCycleDays) * 100) / 100 : 0;
+  const safeDailyAllowance =
+    cycle.status === 'CLOSED'
+      ? avgDailyOutflow
+      : remainingDaysInCycle > 0
+        ? Math.round((Math.max(0, remainingBalance) / remainingDaysInCycle) * 100) / 100
+        : Math.max(0, Math.round(remainingBalance * 100) / 100);
+  const dailyAllowanceRemaining =
+    Math.round((safeDailyAllowance - avgDailyOutflow) * 100) / 100;
 
   const latestMonthKey = matrix.activeMonths[matrix.activeMonths.length - 1];
   let unpaidMatrixTotal = 0;
@@ -441,6 +792,71 @@ export function computeCycleAnalytics(params: {
     });
   }
 
+  const budget503020 = computeBudget503020({
+    entries,
+    typeById,
+    totalIncome,
+  });
+
+  const behavior = computeUserBehaviorInsights({
+    scopeEntries: entries,
+    allEntries,
+    allCyclesCount: allCycles.length,
+    prevEntries: prevCycle ? prevCycleEntries : null,
+    typeById,
+    totalIncome,
+    totalOutflow,
+    plannedMatrixMonthly: matrix.plannedMonthlyTotal,
+  });
+
+  // Add 50/30/20 & behavioral insights
+  if (totalIncome > 0) {
+    const needsB = budget503020.buckets.find((b) => b.bucket === 'NEEDS');
+    const wantsB = budget503020.buckets.find((b) => b.bucket === 'WANTS');
+    const savB = budget503020.buckets.find((b) => b.bucket === 'SAVINGS_DEBT');
+    if (wantsB && (wantsB.status === 'OVER' || wantsB.status === 'BAD')) {
+      insights.push({
+        id: 'wants-503020-alert',
+        severity: wantsB.status === 'BAD' ? 'alert' : 'warning',
+        category: 'category',
+        title: `Wants Above 30% Rule (${wantsB.actualPct}%)`,
+        message: `Discretionary Wants sit at ${wantsB.actualPct}% of income vs the 30% benchmark (${preferences.currencySymbol} ${Math.round(Math.abs(wantsB.varianceAmount)).toLocaleString()} over).`,
+        metricLabel: `${wantsB.statusLabel}`,
+      });
+    }
+    if (needsB && (needsB.status === 'OVER' || needsB.status === 'BAD')) {
+      insights.push({
+        id: 'needs-503020-alert',
+        severity: 'warning',
+        category: 'category',
+        title: `Needs Load Above 50% (${needsB.actualPct}%)`,
+        message: `Essential Needs consume ${needsB.actualPct}% of income (target ≤ 50%). Reviewing fixed utilities or recurring subscriptions can restore balance.`,
+        metricLabel: `${needsB.statusLabel}`,
+      });
+    }
+    if (savB && (savB.status === 'GOOD' || savB.status === 'ACHIEVED')) {
+      insights.push({
+        id: 'savings-503020-good',
+        severity: 'positive',
+        category: 'pace',
+        title: `20% Savings Rule ${savB.statusLabel} (${savB.actualPct}%)`,
+        message: `You allocated ${savB.actualPct}% of cycle income toward Savings & Debt goals, meeting the 50/30/20 savings pillar.`,
+        metricLabel: `${savB.actualPct}% saved`,
+      });
+    }
+  }
+
+  if (behavior.weekendSharePct >= 42 && behavior.weekendCount >= 2) {
+    insights.push({
+      id: 'weekend-spend-pattern',
+      severity: 'info',
+      category: 'discipline',
+      title: `Weekend Spending Concentration (${behavior.weekendSharePct}%)`,
+      message: `${behavior.weekendSharePct}% of this cycle's outflows happened on weekends (${behavior.weekendCount} entries). Planning weekend caps can boost your Good Days.`,
+      metricLabel: `${behavior.weekendSharePct}% Sat/Sun`,
+    });
+  }
+
   return {
     cycle,
     summary: {
@@ -452,6 +868,7 @@ export function computeCycleAnalytics(params: {
       savingsRatePct,
       totalDays,
       expectedCycleDays,
+      remainingDaysInCycle,
       expenseDays,
       goodDays,
       goodDaysPct,
@@ -462,9 +879,15 @@ export function computeCycleAnalytics(params: {
       variancePct,
       varianceAmount,
       avgDailyConsumption,
+      avgDailyOutflow,
+      idealDailySpend,
+      safeDailyAllowance,
+      dailyAllowanceRemaining,
       unpaidMatrixTotal,
       projectedClosingBalance,
     },
+    budget503020,
+    behavior,
     categoryPivot,
     typeWiseBreakdown,
     dateWiseExpenses,
@@ -592,6 +1015,23 @@ export function computeOverallAnalytics(params: {
       ...vals,
     }));
 
+  const budget503020 = computeBudget503020({
+    entries: allEntries,
+    typeById,
+    totalIncome,
+  });
+
+  const behavior = computeUserBehaviorInsights({
+    scopeEntries: allEntries,
+    allEntries,
+    allCyclesCount: allCycles.length,
+    prevEntries: null,
+    typeById,
+    totalIncome,
+    totalOutflow,
+    plannedMatrixMonthly: matrix.plannedMonthlyTotal,
+  });
+
   return {
     totalIncome,
     totalOutflow,
@@ -616,6 +1056,8 @@ export function computeOverallAnalytics(params: {
     plansTotalTarget,
     plansTotalSaved,
     plansCompletionPct,
+    budget503020,
+    behavior,
     overallCategoryPivot,
     monthlyTrend,
   };
