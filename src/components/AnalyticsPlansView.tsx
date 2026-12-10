@@ -43,6 +43,7 @@ import {
   UserPreferences,
   WidgetPage,
 } from '../shared/types';
+import { useConfirm } from './ConfirmDialog';
 import { ScopedCardsSection } from './ScopedCardsSection';
 
 interface AnalyticsPlansViewProps {
@@ -138,6 +139,7 @@ export function AnalyticsPlansView({
 }: AnalyticsPlansViewProps) {
   const [scope, setScope] = useState<'cycle' | 'overall'>(analytics ? 'cycle' : 'overall');
   const [mappingOpen, setMappingOpen] = useState(false);
+  const confirm = useConfirm();
 
   const [planModalOpen, setPlanModalOpen] = useState(false);
   const [title, setTitle] = useState('');
@@ -666,6 +668,7 @@ export function AnalyticsPlansView({
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                <th className="py-2.5 pr-2 font-medium w-8 text-slate-400">#</th>
                 <th className="py-2.5 pr-3 font-medium">
                   <SortButton
                     label="Category"
@@ -721,8 +724,11 @@ export function AnalyticsPlansView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-              {sortedDriftRows.map((row) => (
+              {sortedDriftRows.map((row, idx) => (
                 <tr key={row.typeId} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                  <td className="py-2.5 pr-2 font-mono tabular-nums text-slate-400">
+                    {idx + 1}
+                  </td>
                   <td className="py-2.5 pr-3 whitespace-nowrap">
                     <div className="flex items-center gap-2">
                       <span
@@ -814,6 +820,7 @@ export function AnalyticsPlansView({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                  <th className="py-2.5 pr-2 font-medium w-8 text-slate-400">#</th>
                   <th className="py-2.5 pr-3 font-medium">
                     <SortButton
                       label="Pay Cycle"
@@ -879,8 +886,11 @@ export function AnalyticsPlansView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                {sortedComparisons.map((c) => (
+                {sortedComparisons.map((c, idx) => (
                   <tr key={c.cycleId} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                    <td className="py-2.5 pr-2 font-mono tabular-nums text-slate-400">
+                      {idx + 1}
+                    </td>
                     <td className="py-2.5 pr-3 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
                       {c.title}{' '}
                       <span className="text-slate-400 font-normal">· {c.status.toLowerCase()}</span>
@@ -1046,7 +1056,14 @@ export function AnalyticsPlansView({
                   </div>
                   <button
                     type="button"
-                    onClick={() => onDeletePlan(plan.id)}
+                    onClick={async () => {
+                      const ok = await confirm({
+                        title: 'Delete Financial Plan?',
+                        description: `Are you sure you want to permanently delete "${plan.title}"? This action cannot be undone.`,
+                        confirmText: 'Delete Plan',
+                      });
+                      if (ok) await onDeletePlan(plan.id);
+                    }}
                     aria-label={`Delete ${plan.title}`}
                     className="p-1 text-slate-400 hover:text-red-500 cursor-pointer"
                   >

@@ -27,6 +27,7 @@ import {
   MatrixRowItem,
   UserPreferences,
 } from '../shared/types';
+import { useConfirm } from './ConfirmDialog';
 
 interface AdminViewProps {
   preferences: UserPreferences;
@@ -79,6 +80,9 @@ export function AdminView({ preferences }: AdminViewProps) {
   const [editStatus, setEditStatus] = useState<FeedbackStatus>('REVIEWED');
   const [editAdminNote, setEditAdminNote] = useState('');
   const [savingFeedback, setSavingFeedback] = useState(false);
+  const [selectedFeedbackIds, setSelectedFeedbackIds] = useState<number[]>([]);
+  const [bulkDeletingFeedbacks, setBulkDeletingFeedbacks] = useState(false);
+  const confirm = useConfirm();
 
   // User-wise full detail state
   const [selectedUserId, setSelectedUserId] = useState<number | null>(null);
@@ -351,13 +355,84 @@ export function AdminView({ preferences }: AdminViewProps) {
     }
   };
 
-  const handleDeleteFeedback = async (id: number) => {
+  const visibleFeedbackIds = useMemo(
+    () => filteredFeedbacks.map((f) => f.id),
+    [filteredFeedbacks]
+  );
+  const selectedFeedbackSet = useMemo(
+    () => new Set(selectedFeedbackIds),
+    [selectedFeedbackIds]
+  );
+  const allVisibleFeedbacksSelected =
+    visibleFeedbackIds.length > 0 &&
+    visibleFeedbackIds.every((id) => selectedFeedbackSet.has(id));
+
+  useEffect(() => {
+    const visibleSet = new Set(visibleFeedbackIds);
+    setSelectedFeedbackIds((prev) => {
+      const next = prev.filter((id) => visibleSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [visibleFeedbackIds]);
+
+  const toggleSelectFeedback = (id: number) => {
+    setSelectedFeedbackIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllFeedbacks = () => {
+    if (allVisibleFeedbacksSelected) {
+      setSelectedFeedbackIds([]);
+    } else {
+      setSelectedFeedbackIds(visibleFeedbackIds);
+    }
+  };
+
+  const handleDeleteFeedback = async (id: number, subject?: string) => {
+    const ok = await confirm({
+      title: 'Delete User Feedback?',
+      description: subject
+        ? `Are you sure you want to permanently delete "${subject}"? This action cannot be undone.`
+        : 'Are you sure you want to permanently delete this feedback submission? This action cannot be undone.',
+      confirmText: 'Delete Feedback',
+    });
+    if (!ok) return;
     try {
       await apiRequest(`/api/admin/feedbacks/${id}`, { method: 'DELETE' });
       if (selectedFeedback?.id === id) setSelectedFeedback(null);
       await loadFeedbacks();
     } catch (err: unknown) {
       setFeedbacksError(err instanceof Error ? err.message : 'Unable to delete feedback');
+    }
+  };
+
+  const handleBulkDeleteFeedbacks = async () => {
+    if (selectedFeedbackIds.length === 0 || bulkDeletingFeedbacks) return;
+    const count = selectedFeedbackIds.length;
+    const ok = await confirm({
+      title: `Delete ${count} Selected Feedback${count === 1 ? '' : 's'}?`,
+      description: `This will permanently delete ${count} selected feedback submission${count === 1 ? '' : 's'}. This action cannot be undone.`,
+      confirmText: `Delete ${count}`,
+    });
+    if (!ok) return;
+    setBulkDeletingFeedbacks(true);
+    try {
+      await apiRequest('/api/admin/feedbacks/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ ids: selectedFeedbackIds }),
+      });
+      if (selectedFeedback && selectedFeedbackSet.has(selectedFeedback.id)) {
+        setSelectedFeedback(null);
+      }
+      setSelectedFeedbackIds([]);
+      await loadFeedbacks();
+    } catch (err: unknown) {
+      setFeedbacksError(
+        err instanceof Error ? err.message : 'Unable to delete selected feedbacks'
+      );
+    } finally {
+      setBulkDeletingFeedbacks(false);
     }
   };
 
@@ -635,6 +710,7 @@ export function AdminView({ preferences }: AdminViewProps) {
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50">
+                      <th className="py-3 pl-4 pr-2 w-10 text-slate-400 font-medium">#</th>
                       <th className="py-3 px-4">
                         <SortButton
                           label="Cycle"
@@ -709,13 +785,16 @@ export function AdminView({ preferences }: AdminViewProps) {
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
                     {sortedDetailCycles.length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="py-8 text-center text-slate-500">
+                        <td colSpan={9} className="py-8 text-center text-slate-500">
                           No pay cycles recorded for this user.
                         </td>
                       </tr>
                     ) : (
-                      sortedDetailCycles.map((c) => (
+                      sortedDetailCycles.map((c, idx) => (
                         <tr key={c.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                          <td className="py-2.5 pl-4 pr-2 font-mono tabular-nums text-slate-400">
+                            {idx + 1}
+                          </td>
                           <td className="py-2.5 px-4 font-medium whitespace-nowrap">{c.title}</td>
                           <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">
                             {c.status}
@@ -764,6 +843,7 @@ export function AdminView({ preferences }: AdminViewProps) {
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50">
+                        <th className="py-3 pl-4 pr-2 w-10 text-slate-400 font-medium">#</th>
                         <th className="py-3 px-4">
                           <SortButton
                             label="Date"
@@ -826,13 +906,16 @@ export function AdminView({ preferences }: AdminViewProps) {
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
                       {sortedDetailEntries.length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="py-8 text-center text-slate-500">
+                          <td colSpan={8} className="py-8 text-center text-slate-500">
                             No ledger entries found.
                           </td>
                         </tr>
                       ) : (
-                        sortedDetailEntries.map((e) => (
+                        sortedDetailEntries.map((e, idx) => (
                           <tr key={e.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                            <td className="py-2.5 pl-4 pr-2 font-mono tabular-nums text-slate-400">
+                              {idx + 1}
+                            </td>
                             <td className="py-2.5 px-4 font-mono whitespace-nowrap">
                               {formatDisplayDate(e.date, userPrefs.dateFormat)}
                             </td>
@@ -889,6 +972,7 @@ export function AdminView({ preferences }: AdminViewProps) {
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50">
+                        <th className="py-2.5 pl-4 pr-2 w-10 text-slate-400 font-medium">#</th>
                         <th className="py-2.5 px-4">
                           <SortButton
                             label="Obligation"
@@ -932,15 +1016,18 @@ export function AdminView({ preferences }: AdminViewProps) {
                       {sortedDetailMatrix.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={3 + detailActiveMonths.length}
+                            colSpan={4 + detailActiveMonths.length}
                             className="py-6 text-center text-slate-500"
                           >
                             No recurring matrix items.
                           </td>
                         </tr>
                       ) : (
-                        sortedDetailMatrix.map((item) => (
+                        sortedDetailMatrix.map((item, idx) => (
                           <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                            <td className="py-2.5 pl-4 pr-2 font-mono tabular-nums text-slate-400">
+                              {idx + 1}
+                            </td>
                             <td className="py-2.5 px-4 font-medium">
                               {item.name} {!item.isActive ? '· Archived' : ''}
                             </td>
@@ -977,6 +1064,7 @@ export function AdminView({ preferences }: AdminViewProps) {
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50">
+                        <th className="py-2.5 pl-4 pr-2 w-10 text-slate-400 font-medium">#</th>
                         <th className="py-2.5 px-4">
                           <SortButton
                             label="Goal Title"
@@ -1017,13 +1105,16 @@ export function AdminView({ preferences }: AdminViewProps) {
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
                       {sortedDetailPlans.length === 0 ? (
                         <tr>
-                          <td colSpan={5} className="py-6 text-center text-slate-500">
+                          <td colSpan={6} className="py-6 text-center text-slate-500">
                             No financial plans created.
                           </td>
                         </tr>
                       ) : (
-                        sortedDetailPlans.map((p) => (
+                        sortedDetailPlans.map((p, idx) => (
                           <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                            <td className="py-2.5 pl-4 pr-2 font-mono tabular-nums text-slate-400">
+                              {idx + 1}
+                            </td>
                             <td className="py-2.5 px-4 font-medium">{p.title}</td>
                             <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
                               {formatCurrency(p.currentAmount, userPrefs)}
@@ -1050,6 +1141,7 @@ export function AdminView({ preferences }: AdminViewProps) {
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50">
+                      <th className="py-3 pl-4 pr-2 w-10 text-slate-400 font-medium">#</th>
                       <th className="py-3 px-4">
                         <SortButton
                           label="Type Name"
@@ -1079,8 +1171,11 @@ export function AdminView({ preferences }: AdminViewProps) {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                    {sortedDetailTypes.map((t) => (
+                    {sortedDetailTypes.map((t, idx) => (
                       <tr key={t.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                        <td className="py-2.5 pl-4 pr-2 font-mono tabular-nums text-slate-400">
+                          {idx + 1}
+                        </td>
                         <td className="py-2.5 px-4 font-medium">{t.name}</td>
                         <td className="py-2.5 px-3 text-slate-500">{t.kind}</td>
                         <td className="py-2.5 px-3 font-mono">
@@ -1271,6 +1366,7 @@ export function AdminView({ preferences }: AdminViewProps) {
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50">
+                    <th className="py-3 pl-4 pr-2 w-10 text-slate-400 font-medium">#</th>
                     <th className="py-3 px-4">
                       <SortButton
                         label="User"
@@ -1353,12 +1449,15 @@ export function AdminView({ preferences }: AdminViewProps) {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                  {sortedRows.map((u) => (
+                  {sortedRows.map((u, idx) => (
                     <tr
                       key={u.id}
                       onClick={() => loadUserDetails(u.id)}
                       className="hover:bg-slate-50 dark:hover:bg-slate-800/30 cursor-pointer"
                     >
+                      <td className="py-2.5 pl-4 pr-2 font-mono tabular-nums text-slate-400">
+                        {idx + 1}
+                      </td>
                       <td className="py-2.5 px-4 whitespace-nowrap">
                         <div className="flex items-center gap-2.5">
                           {u.avatarUrl ? (
@@ -1550,10 +1649,53 @@ export function AdminView({ preferences }: AdminViewProps) {
 
           {/* Feedbacks Table */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
+            {selectedFeedbackIds.length > 0 && (
+              <div className="px-4 py-2.5 border-b border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 flex flex-wrap items-center justify-between gap-2 no-print">
+                <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                  <strong className="font-mono tabular-nums">
+                    {selectedFeedbackIds.length}
+                  </strong>{' '}
+                  {selectedFeedbackIds.length === 1 ? 'feedback' : 'feedbacks'} selected
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFeedbackIds([])}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkDeletingFeedbacks}
+                    onClick={handleBulkDeleteFeedbacks}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {bulkDeletingFeedbacks
+                        ? 'Deleting...'
+                        : `Delete Selected (${selectedFeedbackIds.length})`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50">
+                    <th className="py-3 pl-4 pr-2 w-9 no-print">
+                      <input
+                        type="checkbox"
+                        checked={allVisibleFeedbacksSelected}
+                        onChange={toggleSelectAllFeedbacks}
+                        aria-label="Select all feedbacks"
+                        className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer"
+                      />
+                    </th>
+                    <th className="py-3 px-2 w-10 text-slate-400 font-medium">#</th>
                     <th className="py-3 px-4">
                       <SortButton
                         label="Date"
@@ -1609,21 +1751,41 @@ export function AdminView({ preferences }: AdminViewProps) {
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
                   {sortedFeedbacks.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-10 text-center text-slate-500">
+                      <td colSpan={9} className="py-10 text-center text-slate-500">
                         {feedbacksLoading
                           ? 'Loading user feedbacks...'
                           : 'No user feedback submissions match your filters.'}
                       </td>
                     </tr>
                   ) : (
-                    sortedFeedbacks.map((fb) => {
+                    sortedFeedbacks.map((fb, idx) => {
                       const st = FEEDBACK_STATUS_LABELS[fb.status] || FEEDBACK_STATUS_LABELS.NEW;
+                      const isSelected = selectedFeedbackSet.has(fb.id);
                       return (
                         <tr
                           key={fb.id}
                           onClick={() => openFeedbackModal(fb)}
-                          className="hover:bg-slate-50 dark:hover:bg-slate-800/30 cursor-pointer align-top"
+                          className={`cursor-pointer align-top ${
+                            isSelected
+                              ? 'bg-emerald-50/60 dark:bg-emerald-950/20'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/30'
+                          }`}
                         >
+                          <td
+                            className="py-3 pl-4 pr-2 no-print"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleSelectFeedback(fb.id)}
+                              aria-label={`Select feedback ${fb.subject}`}
+                              className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer"
+                            />
+                          </td>
+                          <td className="py-3 px-2 font-mono tabular-nums text-slate-400">
+                            {idx + 1}
+                          </td>
                           <td className="py-3 px-4 font-mono whitespace-nowrap text-slate-500">
                             {formatDisplayDate(fb.createdAt.slice(0, 10), preferences.dateFormat)}
                           </td>
@@ -1676,7 +1838,7 @@ export function AdminView({ preferences }: AdminViewProps) {
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  handleDeleteFeedback(fb.id);
+                                  handleDeleteFeedback(fb.id, fb.subject);
                                 }}
                                 aria-label={`Delete feedback ${fb.subject}`}
                                 className="p-1 rounded text-slate-400 hover:text-red-500 cursor-pointer"
@@ -1695,6 +1857,20 @@ export function AdminView({ preferences }: AdminViewProps) {
 
             {/* Mobile Feedback Cards */}
             <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/80">
+              {sortedFeedbacks.length > 0 && (
+                <div className="px-4 py-2.5 bg-slate-50/70 dark:bg-slate-900/40 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 no-print">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleFeedbacksSelected}
+                      onChange={toggleSelectAllFeedbacks}
+                      className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer"
+                    />
+                    <span>Select all ({sortedFeedbacks.length})</span>
+                  </label>
+                  <span className="font-mono text-[11px]">#1–{sortedFeedbacks.length}</span>
+                </div>
+              )}
               {sortedFeedbacks.length === 0 ? (
                 <div className="py-8 px-4 text-center text-xs text-slate-500">
                   {feedbacksLoading
@@ -1702,31 +1878,50 @@ export function AdminView({ preferences }: AdminViewProps) {
                     : 'No user feedback submissions match your filters.'}
                 </div>
               ) : (
-                sortedFeedbacks.map((fb) => {
+                sortedFeedbacks.map((fb, idx) => {
                   const st = FEEDBACK_STATUS_LABELS[fb.status] || FEEDBACK_STATUS_LABELS.NEW;
+                  const isSelected = selectedFeedbackSet.has(fb.id);
                   return (
-                    <button
+                    <div
                       key={fb.id}
-                      type="button"
-                      onClick={() => openFeedbackModal(fb)}
-                      className="w-full text-left p-4 space-y-1.5 hover:bg-slate-50 dark:hover:bg-slate-800/30 cursor-pointer"
+                      className={`p-4 flex items-start gap-2.5 ${
+                        isSelected ? 'bg-emerald-50/50 dark:bg-emerald-950/20' : ''
+                      }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">
-                          {fb.subject}
-                        </div>
-                        <span className={`text-xs font-semibold shrink-0 ${st.className}`}>
-                          {st.label}
-                        </span>
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectFeedback(fb.id)}
+                        aria-label={`Select feedback ${fb.subject}`}
+                        className="mt-1 rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer shrink-0 no-print"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openFeedbackModal(fb)}
+                          className="w-full text-left space-y-1.5 cursor-pointer"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">
+                              <span className="font-mono text-xs text-slate-400 mr-1.5 tabular-nums">
+                                #{idx + 1}
+                              </span>
+                              {fb.subject}
+                            </div>
+                            <span className={`text-xs font-semibold shrink-0 ${st.className}`}>
+                              {st.label}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-500">
+                            {fb.userName} · {FEEDBACK_CATEGORY_LABELS[fb.category]} · {fb.rating}/5 ·{' '}
+                            {formatDisplayDate(fb.createdAt.slice(0, 10), preferences.dateFormat)}
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
+                            {fb.message}
+                          </p>
+                        </button>
                       </div>
-                      <div className="text-xs text-slate-500">
-                        {fb.userName} · {FEEDBACK_CATEGORY_LABELS[fb.category]} · {fb.rating}/5 ·{' '}
-                        {formatDisplayDate(fb.createdAt.slice(0, 10), preferences.dateFormat)}
-                      </div>
-                      <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
-                        {fb.message}
-                      </p>
-                    </button>
+                    </div>
                   );
                 })
               )}
@@ -1802,7 +1997,7 @@ export function AdminView({ preferences }: AdminViewProps) {
               <div className="flex items-center justify-between gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => handleDeleteFeedback(selectedFeedback.id)}
+                  onClick={() => handleDeleteFeedback(selectedFeedback.id, selectedFeedback.subject)}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-200 dark:border-red-900/50 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />

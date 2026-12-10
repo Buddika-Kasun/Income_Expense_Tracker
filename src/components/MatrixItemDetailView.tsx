@@ -1,6 +1,7 @@
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { ArrowLeft, Check, PenLine } from "lucide-react";
 import { useMemo, useState } from "react";
+import { FINPULSE_EASE } from "../lib/motion";
 import { formatCurrency, formatMatrixMonthLabel } from "../lib/formatters";
 import {
   CustomTypeItem,
@@ -80,13 +81,15 @@ export function MatrixItemDetailView({
       </button>
 
       <div className="flex items-start justify-between gap-3 flex-wrap">
-        <div>
+        <div className="min-w-0">
           <div className="flex items-center gap-2">
             <span
               className="w-3 h-3 rounded-sm shrink-0"
               style={{ backgroundColor: t?.color || "#64748b" }}
             />
-            <h2 className="font-display text-lg font-semibold">{item.name}</h2>
+            <h2 className="font-display text-lg font-semibold truncate">
+              {item.name}
+            </h2>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {t?.name || "Fixed"} · Planned{" "}
@@ -94,7 +97,7 @@ export function MatrixItemDetailView({
             {!item.isActive ? " · Archived" : ""}
           </p>
         </div>
-        <div className="text-right">
+        <div className="text-left sm:text-right">
           <div className="text-xs text-slate-500 dark:text-slate-400">
             Total Paid
           </div>
@@ -105,36 +108,133 @@ export function MatrixItemDetailView({
       </div>
 
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
-        <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-              <th className="py-3 px-4 font-medium">Month</th>
-              <th className="py-3 px-4 font-medium text-right">Planned</th>
-              <th className="py-3 px-4 font-medium text-center">Status</th>
-              <th className="py-3 px-4 font-medium text-right">Actual Paid</th>
-              <th className="py-3 px-4 font-medium text-right">Adjust</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
-            {sortedMonths.map((m) => {
-              const cell = item.checkoffs[m];
-              const isPaid = cell?.isPaid || false;
-              const hasPartial =
-                cell?.actualAmount !== null &&
-                cell?.actualAmount !== undefined &&
-                cell.actualAmount !== item.plannedValue;
-              return (
-                <tr
-                  key={m}
-                  className="hover:bg-slate-50 dark:hover:bg-slate-800/30"
-                >
-                  <td className="py-3 px-4 font-medium whitespace-nowrap">
-                    {formatMatrixMonthLabel(m, preferences.matrixDateFormat)}
+        {/* Desktop & Tablet Table */}
+        <div className="hidden md:block overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                <th className="py-3 pl-4 pr-2 font-medium w-10">#</th>
+                <th className="py-3 px-4 font-medium">Month</th>
+                <th className="py-3 px-4 font-medium text-right">Planned</th>
+                <th className="py-3 px-4 font-medium text-center">Status</th>
+                <th className="py-3 px-4 font-medium text-right">Actual Paid</th>
+                <th className="py-3 px-4 font-medium text-right">Adjust</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
+              {sortedMonths.map((m, idx) => {
+                const cell = item.checkoffs[m];
+                const isPaid = cell?.isPaid || false;
+                const hasPartial =
+                  cell?.actualAmount !== null &&
+                  cell?.actualAmount !== undefined &&
+                  cell.actualAmount !== item.plannedValue;
+                return (
+                  <tr
+                    key={m}
+                    className="hover:bg-slate-50 dark:hover:bg-slate-800/30"
+                  >
+                    <td className="py-3 pl-4 pr-2 text-xs font-mono tabular-nums text-slate-400">
+                      {idx + 1}
+                    </td>
+                    <td className="py-3 px-4 font-medium whitespace-nowrap">
+                      {formatMatrixMonthLabel(m, preferences.matrixDateFormat)}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                      {formatCurrency(item.plannedValue, preferences)}
+                    </td>
+                    <td className="py-3 px-4 text-center">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onToggleCheckoff(
+                            item.id,
+                            m,
+                            !isPaid,
+                            cell?.actualAmount ?? null,
+                          )
+                        }
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                          isPaid
+                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                            : hasPartial
+                              ? "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                              : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400"
+                        }`}
+                      >
+                        {isPaid && <Check className="w-3.5 h-3.5" />}
+                        <span>{isPaid ? "Paid" : "Unpaid"}</span>
+                      </button>
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                      {cell?.actualAmount !== null &&
+                      cell?.actualAmount !== undefined
+                        ? formatCurrency(cell.actualAmount, preferences)
+                        : "—"}
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditor({
+                            monthKey: m,
+                            isPaid,
+                            actualStr:
+                              cell?.actualAmount !== null &&
+                              cell?.actualAmount !== undefined
+                                ? String(cell.actualAmount)
+                                : String(item.plannedValue),
+                          })
+                        }
+                        aria-label={`Adjust ${formatMatrixMonthLabel(m, preferences.matrixDateFormat)}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <PenLine className="w-3.5 h-3.5" />
+                        <span>Adjust</span>
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+              {sortedMonths.length === 0 && (
+                <tr>
+                  <td
+                    colSpan={6}
+                    className="py-8 text-center text-xs text-slate-500"
+                  >
+                    No active months configured yet.
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                    {formatCurrency(item.plannedValue, preferences)}
-                  </td>
-                  <td className="py-3 px-4 text-center">
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Mobile Card Stack (prevents horizontal clipping and keeps Adjust reachable) */}
+        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/80">
+          {sortedMonths.map((m, idx) => {
+            const cell = item.checkoffs[m];
+            const isPaid = cell?.isPaid || false;
+            const hasPartial =
+              cell?.actualAmount !== null &&
+              cell?.actualAmount !== undefined &&
+              cell.actualAmount !== item.plannedValue;
+            const monthLabel = formatMatrixMonthLabel(
+              m,
+              preferences.matrixDateFormat,
+            );
+            return (
+              <div key={m} className="p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                      #{idx + 1}
+                    </span>
+                    <span className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
+                      {monthLabel}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() =>
@@ -145,25 +245,17 @@ export function MatrixItemDetailView({
                           cell?.actualAmount ?? null,
                         )
                       }
-                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                      className={`inline-flex items-center justify-center gap-1 min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
                         isPaid
                           ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                           : hasPartial
                             ? "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                            : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400"
+                            : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300"
                       }`}
                     >
                       {isPaid && <Check className="w-3.5 h-3.5" />}
                       <span>{isPaid ? "Paid" : "Unpaid"}</span>
                     </button>
-                  </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                    {cell?.actualAmount !== null &&
-                    cell?.actualAmount !== undefined
-                      ? formatCurrency(cell.actualAmount, preferences)
-                      : "—"}
-                  </td>
-                  <td className="py-3 px-4 text-right">
                     <button
                       type="button"
                       onClick={() =>
@@ -177,90 +269,130 @@ export function MatrixItemDetailView({
                               : String(item.plannedValue),
                         })
                       }
-                      className="p-1.5 rounded-md text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                     >
                       <PenLine className="w-3.5 h-3.5" />
+                      <span>Adjust</span>
                     </button>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-xs pt-1">
+                  <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900/60 flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Planned
+                    </span>
+                    <span className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
+                      {formatCurrency(item.plannedValue, preferences)}
+                    </span>
+                  </div>
+                  <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900/60 flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Actual
+                    </span>
+                    <span className="font-mono font-medium tabular-nums text-slate-900 dark:text-slate-100">
+                      {cell?.actualAmount !== null &&
+                      cell?.actualAmount !== undefined
+                        ? formatCurrency(cell.actualAmount, preferences)
+                        : "—"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+          {sortedMonths.length === 0 && (
+            <div className="py-8 text-center text-xs text-slate-500">
+              No active months configured yet.
+            </div>
+          )}
+        </div>
       </div>
 
-      {editor && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+      <AnimatePresence>
+        {editor && (
           <motion.div
-            initial={{ opacity: 0, scale: 0.96 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
+            onClick={() => setEditor(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
           >
-            <h3 className="font-display text-base font-semibold">
-              {item.name} ·{" "}
-              {formatMatrixMonthLabel(
-                editor.monthKey,
-                preferences.matrixDateFormat,
-              )}
-            </h3>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const parsed = Number(editor.actualStr);
-                await onToggleCheckoff(
-                  item.id,
-                  editor.monthKey,
-                  editor.isPaid,
-                  Number.isFinite(parsed) ? parsed : null,
-                );
-                setEditor(null);
-              }}
-              className="space-y-3"
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              transition={{ duration: 0.18, ease: FINPULSE_EASE }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
             >
-              <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={editor.isPaid}
-                  onChange={(e) =>
-                    setEditor({ ...editor, isPaid: e.target.checked })
-                  }
-                />
-                <span>Mark as Paid</span>
-              </label>
-              <div className="space-y-1">
-                <label className="block text-xs font-medium text-slate-500">
-                  Actual Paid Amount ({preferences.currencySymbol})
+              <h3 className="font-display text-base font-semibold">
+                {item.name} ·{" "}
+                {formatMatrixMonthLabel(
+                  editor.monthKey,
+                  preferences.matrixDateFormat,
+                )}
+              </h3>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const parsed = Number(editor.actualStr);
+                  await onToggleCheckoff(
+                    item.id,
+                    editor.monthKey,
+                    editor.isPaid,
+                    Number.isFinite(parsed) ? parsed : null,
+                  );
+                  setEditor(null);
+                }}
+                className="space-y-3"
+              >
+                <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editor.isPaid}
+                    onChange={(e) =>
+                      setEditor({ ...editor, isPaid: e.target.checked })
+                    }
+                  />
+                  <span>Mark as Paid</span>
                 </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={editor.actualStr}
-                  onChange={(e) =>
-                    setEditor({ ...editor, actualStr: e.target.value })
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setEditor(null)}
-                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
-                >
-                  Save
-                </button>
-              </div>
-            </form>
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-slate-500">
+                    Actual Paid Amount ({preferences.currencySymbol})
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={editor.actualStr}
+                    onChange={(e) =>
+                      setEditor({ ...editor, actualStr: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditor(null)}
+                    className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
+                  >
+                    Save
+                  </button>
+                </div>
+              </form>
+            </motion.div>
           </motion.div>
-        </div>
-      )}
+        )}
+      </AnimatePresence>
     </div>
   );
 }

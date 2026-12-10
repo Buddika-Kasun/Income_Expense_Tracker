@@ -12,7 +12,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { formatCurrency, formatMatrixMonthLabel } from "../lib/formatters";
 import { SortButton, SortValue, useTableSort } from "../lib/tableSort";
 import {
@@ -22,6 +22,7 @@ import {
   MatrixRowItem,
   UserPreferences,
 } from "../shared/types";
+import { useConfirm } from "./ConfirmDialog";
 
 interface MatrixViewProps {
   matrix: MatrixPayload;
@@ -50,6 +51,7 @@ interface MatrixViewProps {
     },
   ) => Promise<void>;
   onDeleteItem: (itemId: number) => Promise<void>;
+  onBulkDeleteItems: (itemIds: number[]) => Promise<void>;
   onOpenImporter: () => void;
   onOpenItemDetail: (itemId: number) => void;
   latestImportBatch?: ImportBatchItem | null;
@@ -89,6 +91,7 @@ export function MatrixView({
   onCreateItem,
   onUpdateItem,
   onDeleteItem,
+  onBulkDeleteItems,
   onOpenImporter,
   onOpenItemDetail,
   latestImportBatch,
@@ -168,6 +171,83 @@ export function MatrixView({
     0,
     matrix.plannedMonthlyTotal - latestPaid,
   );
+
+  const confirm = useConfirm();
+  const [selectedItemIds, setSelectedItemIds] = useState<number[]>([]);
+  const [bulkDeletingItems, setBulkDeletingItems] = useState(false);
+
+  const visibleItemIds = useMemo(
+    () => visibleItems.map((i) => i.id),
+    [visibleItems],
+  );
+  const selectedItemSet = useMemo(
+    () => new Set(selectedItemIds),
+    [selectedItemIds],
+  );
+  const allVisibleItemsSelected =
+    visibleItemIds.length > 0 &&
+    visibleItemIds.every((id) => selectedItemSet.has(id));
+
+  useEffect(() => {
+    const visibleSet = new Set(visibleItemIds);
+    setSelectedItemIds((prev) => {
+      const next = prev.filter((id) => visibleSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [visibleItemIds]);
+
+  const toggleSelectItem = (id: number) => {
+    setSelectedItemIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const toggleSelectAllItems = () => {
+    if (allVisibleItemsSelected) {
+      setSelectedItemIds([]);
+    } else {
+      setSelectedItemIds(visibleItemIds);
+    }
+  };
+
+  const handleConfirmDeleteItem = async (item: MatrixRowItem) => {
+    const ok = await confirm({
+      title: "Delete Recurring Obligation?",
+      description: `Are you sure you want to permanently delete "${item.name}" and its monthly payment checkoffs? This action cannot be undone.`,
+      confirmText: "Delete Obligation",
+    });
+    if (!ok) return;
+    await onDeleteItem(item.id);
+  };
+
+  const handleConfirmBulkDeleteItems = async () => {
+    if (selectedItemIds.length === 0 || bulkDeletingItems) return;
+    const count = selectedItemIds.length;
+    const ok = await confirm({
+      title: `Delete ${count} Selected Obligation${count === 1 ? "" : "s"}?`,
+      description: `This will permanently delete ${count} selected recurring obligation${count === 1 ? "" : "s"} and all associated payment checkoffs. This action cannot be undone.`,
+      confirmText: `Delete ${count}`,
+    });
+    if (!ok) return;
+    setBulkDeletingItems(true);
+    try {
+      await onBulkDeleteItems(selectedItemIds);
+      setSelectedItemIds([]);
+    } finally {
+      setBulkDeletingItems(false);
+    }
+  };
+
+  const handleConfirmRemoveMonth = async (monthKey: string) => {
+    const label = formatMatrixMonthLabel(monthKey, preferences.matrixDateFormat);
+    const ok = await confirm({
+      title: "Remove Month Column?",
+      description: `Remove ${label} from the matrix? All payment checkoffs recorded for ${label} will be permanently removed.`,
+      confirmText: "Remove Month",
+    });
+    if (!ok) return;
+    await onRemoveMonth(monthKey);
+  };
 
   const openMonthPicker = () => {
     const el = monthInputRef.current;
@@ -355,11 +435,54 @@ export function MatrixView({
           </div>
         )}
 
+        {selectedItemIds.length > 0 && (
+          <div className="px-4 py-2.5 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 flex flex-wrap items-center justify-between gap-2 no-print">
+            <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
+              <strong className="font-mono tabular-nums">
+                {selectedItemIds.length}
+              </strong>{" "}
+              {selectedItemIds.length === 1 ? "obligation" : "obligations"} selected
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedItemIds([])}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                Clear
+              </button>
+              <button
+                type="button"
+                disabled={bulkDeletingItems}
+                onClick={handleConfirmBulkDeleteItems}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>
+                  {bulkDeletingItems
+                    ? "Deleting..."
+                    : `Delete Selected (${selectedItemIds.length})`}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Desktop Matrix Table */}
         <div className="hidden md:block rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+              <th className="py-3 pl-4 pr-2 w-9 no-print">
+                <input
+                  type="checkbox"
+                  checked={allVisibleItemsSelected}
+                  onChange={toggleSelectAllItems}
+                  aria-label="Select all obligations"
+                  className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer"
+                />
+              </th>
+              <th className="py-3 px-2 font-medium w-10">#</th>
               <th className="py-3 px-4 font-medium">
                 <SortButton
                   label="Fixed Obligation"
@@ -397,15 +520,7 @@ export function MatrixView({
                       type="button"
                       title="Remove month"
                       aria-label={`Remove month ${m}`}
-                      onClick={() => {
-                        if (
-                          confirm(
-                            `Remove month ${m}? Its checkoffs will disappear from view.`,
-                          )
-                        ) {
-                          onRemoveMonth(m);
-                        }
-                      }}
+                      onClick={() => handleConfirmRemoveMonth(m)}
                       className="p-0.5 rounded text-slate-400 hover:text-red-500 cursor-pointer"
                     >
                       <X className="w-3 h-3" />
@@ -426,15 +541,30 @@ export function MatrixView({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
-            {sortedItems.map((item) => {
+            {sortedItems.map((item, idx) => {
               const t = typeMap.get(item.typeId);
+              const isSelected = selectedItemSet.has(item.id);
               return (
                 <tr
                   key={item.id}
-                  className={`hover:bg-slate-50 dark:hover:bg-slate-800/30 ${
-                    !item.isActive ? "opacity-50" : ""
-                  }`}
+                  className={`${
+                    isSelected
+                      ? "bg-emerald-50/60 dark:bg-emerald-950/20"
+                      : "hover:bg-slate-50 dark:hover:bg-slate-800/30"
+                  } ${!item.isActive ? "opacity-50" : ""}`}
                 >
+                  <td className="py-3 pl-4 pr-2 no-print">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleSelectItem(item.id)}
+                      aria-label={`Select ${item.name}`}
+                      className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer"
+                    />
+                  </td>
+                  <td className="py-3 px-2 font-mono text-xs tabular-nums text-slate-400">
+                    {idx + 1}
+                  </td>
                   <td className="py-3 px-4">
                     <button
                       type="button"
@@ -549,7 +679,7 @@ export function MatrixView({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onDeleteItem(item.id)}
+                        onClick={() => handleConfirmDeleteItem(item)}
                         title="Delete item"
                         aria-label={`Delete ${item.name}`}
                         className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer"
@@ -564,6 +694,8 @@ export function MatrixView({
           </tbody>
           <tfoot>
             <tr className="border-t-2 border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-xs font-semibold">
+              <td className="no-print" />
+              <td />
               <td className="py-3 px-4">Monthly Totals</td>
               <td className="py-3 px-4 text-right font-mono tabular-nums">
                 {formatCurrency(matrix.plannedMonthlyTotal, preferences)}
@@ -587,37 +719,66 @@ export function MatrixView({
 
       {/* Mobile Card-Based Matrix */}
       <div className="md:hidden space-y-3">
-        {sortedItems.map((item) => {
+        {sortedItems.length > 0 && (
+          <div className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 no-print">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allVisibleItemsSelected}
+                onChange={toggleSelectAllItems}
+                className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer"
+              />
+              <span>Select all ({sortedItems.length})</span>
+            </label>
+            <span className="font-mono text-[11px]">#1–{sortedItems.length}</span>
+          </div>
+        )}
+        {sortedItems.map((item, idx) => {
           const t = typeMap.get(item.typeId);
+          const isSelected = selectedItemSet.has(item.id);
           return (
             <div
               key={item.id}
-              className={`p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] space-y-3 ${
-                !item.isActive ? "opacity-60" : ""
-              }`}
+              className={`p-4 rounded-xl border bg-white dark:bg-[#111827] space-y-3 ${
+                isSelected
+                  ? "border-emerald-400 dark:border-emerald-700 bg-emerald-50/30 dark:bg-emerald-950/15"
+                  : "border-slate-200 dark:border-slate-800"
+              } ${!item.isActive ? "opacity-60" : ""}`}
             >
               <div className="flex items-start justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => onOpenItemDetail(item.id)}
-                  className="min-w-0 text-left cursor-pointer group"
-                >
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="w-2.5 h-2.5 rounded-sm shrink-0"
-                      style={{ backgroundColor: t?.color || "#64748b" }}
-                    />
-                    <div className="font-medium text-sm truncate group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
-                      {item.name}
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    onChange={() => toggleSelectItem(item.id)}
+                    aria-label={`Select ${item.name}`}
+                    className="mt-1 rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer shrink-0 no-print"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onOpenItemDetail(item.id)}
+                    className="min-w-0 text-left cursor-pointer group"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] tabular-nums text-slate-400 shrink-0">
+                        #{idx + 1}
+                      </span>
+                      <span
+                        className="w-2.5 h-2.5 rounded-sm shrink-0"
+                        style={{ backgroundColor: t?.color || "#64748b" }}
+                      />
+                      <div className="font-medium text-sm truncate group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
+                        {item.name}
+                      </div>
+                      <ExternalLink className="w-3 h-3 text-slate-400 shrink-0" />
                     </div>
-                    <ExternalLink className="w-3 h-3 text-slate-400 shrink-0" />
-                  </div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {t?.name || "Fixed"} · Planned{" "}
-                    {formatCurrency(item.plannedValue, preferences)}
-                    {!item.isActive ? " · Archived" : ""}
-                  </div>
-                </button>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {t?.name || "Fixed"} · Planned{" "}
+                      {formatCurrency(item.plannedValue, preferences)}
+                      {!item.isActive ? " · Archived" : ""}
+                    </div>
+                  </button>
+                </div>
 
                 <div className="flex items-center gap-1 shrink-0">
                   <button
@@ -663,7 +824,7 @@ export function MatrixView({
                     type="button"
                     title="Delete item"
                     aria-label={`Delete ${item.name}`}
-                    onClick={() => onDeleteItem(item.id)}
+                    onClick={() => handleConfirmDeleteItem(item)}
                     className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -741,15 +902,7 @@ export function MatrixView({
                           type="button"
                           title="Remove month"
                           aria-label={`Remove month ${m}`}
-                          onClick={() => {
-                            if (
-                              confirm(
-                                `Remove month ${m}? Its checkoffs will disappear from view.`,
-                              )
-                            ) {
-                              onRemoveMonth(m);
-                            }
-                          }}
+                          onClick={() => handleConfirmRemoveMonth(m)}
                           className="p-0.5 rounded-md text-slate-400 hover:text-red-500 cursor-pointer"
                         >
                           <X className="w-3 h-3" />
