@@ -41,9 +41,10 @@ COPY --from=builder /app/firebase-applet-config.json ./firebase-applet-config.js
 
 RUN npm i -g tsx
 
-COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY docker-vercel-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
 EXPOSE 3000
 
+ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["tsx", "server.ts"]
