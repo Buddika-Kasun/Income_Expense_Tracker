@@ -38,7 +38,7 @@ import {
   UserFeedbackItem,
   UserPreferences,
 } from '../shared/types.ts';
-import { computeCycleAnalytics, computeOverallAnalytics } from './analytics.ts';
+import { addOneMonthSameDay, computeCycleAnalytics, computeOverallAnalytics } from './analytics.ts';
 import {
   AuthRequest,
   getEnvRoleAllowlists,
@@ -89,9 +89,16 @@ async function loadMatrixForUser(userId: number, activeMonths: string[]): Promis
 
     for (const m of activeMonths) {
       const cell = checkoffMap.get(`${item.id}:${m}`);
-      const isPaid = cell ? cell.isPaid : false;
-      const actualAmount = cell ? cell.actualAmount : null;
-      const effectivePaid = isPaid ? (actualAmount ?? item.plannedValue) : actualAmount && actualAmount > 0 ? actualAmount : 0;
+      const isSkipped = cell ? Boolean(cell.isSkipped) : false;
+      const isPaid = !isSkipped && cell ? cell.isPaid : false;
+      const actualAmount = !isSkipped && cell ? cell.actualAmount : null;
+      const effectivePaid = isSkipped
+        ? 0
+        : isPaid
+          ? (actualAmount ?? item.plannedValue)
+          : actualAmount && actualAmount > 0
+            ? actualAmount
+            : 0;
 
       if (effectivePaid > 0 && item.isActive) {
         monthlyTotals[m] = (monthlyTotals[m] || 0) + effectivePaid;
@@ -104,6 +111,7 @@ async function loadMatrixForUser(userId: number, activeMonths: string[]): Promis
         itemId: item.id,
         monthKey: m,
         isPaid,
+        isSkipped,
         actualAmount,
       };
     }
@@ -356,14 +364,15 @@ apiRouter.post('/cycles', async (req: AuthRequest, res) => {
     const cleanStart = String(startDate).slice(0, 10);
     const cycleStatus = status === 'CLOSED' ? 'CLOSED' : 'RUNNING';
 
-    let cleanExpectedEnd = expectedEnd ? String(expectedEnd).slice(0, 10) : '';
+    let cleanExpectedEnd =
+      typeof expectedEnd === 'string' && /^\d{4}-\d{2}-\d{2}/.test(expectedEnd.trim())
+        ? expectedEnd.trim().slice(0, 10)
+        : '';
     if (!cleanExpectedEnd) {
       if (cycleStatus === 'CLOSED' && endDate) {
         cleanExpectedEnd = String(endDate).slice(0, 10);
       } else {
-        const dt = new Date(`${cleanStart}T00:00:00Z`);
-        dt.setUTCMonth(dt.getUTCMonth() + 1);
-        cleanExpectedEnd = dt.toISOString().slice(0, 10);
+        cleanExpectedEnd = addOneMonthSameDay(cleanStart);
       }
     }
 
@@ -418,18 +427,17 @@ apiRouter.patch('/cycles/:id', async (req: AuthRequest, res) => {
         ? startDate.slice(0, 10)
         : existing.startDate;
 
-    let nextExpected =
-      typeof expectedEnd === 'string' && /^\d{4}-\d{2}-\d{2}/.test(expectedEnd)
-        ? expectedEnd.slice(0, 10)
-        : existing.expectedEnd;
+    const hasExplicitExpected =
+      typeof expectedEnd === 'string' && /^\d{4}-\d{2}-\d{2}/.test(expectedEnd.trim());
+    let nextExpected = hasExplicitExpected
+      ? expectedEnd.trim().slice(0, 10)
+      : existing.expectedEnd;
 
     let nextEnd: string | null = existing.endDate;
     if (nextStatus === 'RUNNING') {
       nextEnd = null;
-      if (expectedEnd === undefined) {
-        const dt = new Date(`${nextStart}T00:00:00Z`);
-        dt.setUTCMonth(dt.getUTCMonth() + 1);
-        nextExpected = dt.toISOString().slice(0, 10);
+      if (!hasExplicitExpected) {
+        nextExpected = addOneMonthSameDay(nextStart);
       }
     } else {
       nextEnd =
@@ -491,13 +499,11 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
     let createdNext = null;
     if (createNextCycle) {
       const nextStart = closeDate;
-      const dt = new Date(`${nextStart}T00:00:00Z`);
-      dt.setUTCMonth(dt.getUTCMonth() + 1);
-      const nextExpectedEnd = dt.toISOString().slice(0, 10);
+      const nextExpectedEnd = addOneMonthSameDay(nextStart);
       const title =
         typeof nextTitle === 'string' && nextTitle.trim()
           ? nextTitle.trim()
-          : `${nextStart} to ${nextExpectedEnd.slice(0, 8)}`;
+          : `${nextStart} to Current`;
 
       const [nextCycle] = await db
         .insert(billingCycles)
@@ -1208,7 +1214,7 @@ apiRouter.patch('/matrix/:itemId/checkoff/:monthKey', async (req: AuthRequest, r
     const itemId = Number(req.params.itemId);
     const monthKey = decodeURIComponent(req.params.monthKey);
     const userId = getWorkspaceUserId(req);
-    const { isPaid, actualAmount } = req.body || {};
+    const { isPaid, actualAmount, isSkipped } = req.body || {};
 
     const [item] = await db
       .select()
@@ -1216,10 +1222,14 @@ apiRouter.patch('/matrix/:itemId/checkoff/:monthKey', async (req: AuthRequest, r
       .where(and(eq(fixedMatrixItems.id, itemId), eq(fixedMatrixItems.userId, userId)));
     if (!item) return res.status(404).json({ error: 'Matrix item not found' });
 
+    const skippedFlag = Boolean(isSkipped);
+    const paidFlag = skippedFlag ? false : Boolean(isPaid);
     const parsedActual =
-      actualAmount === null || actualAmount === undefined || actualAmount === ''
+      skippedFlag || actualAmount === null || actualAmount === undefined || actualAmount === ''
         ? null
         : Number(actualAmount);
+    const safeActual =
+      parsedActual !== null && Number.isFinite(parsedActual) ? parsedActual : null;
 
     const [upserted] = await db
       .insert(fixedCheckoffs)
@@ -1227,14 +1237,16 @@ apiRouter.patch('/matrix/:itemId/checkoff/:monthKey', async (req: AuthRequest, r
         userId,
         itemId,
         monthKey,
-        isPaid: Boolean(isPaid),
-        actualAmount: parsedActual !== null && Number.isFinite(parsedActual) ? parsedActual : null,
+        isPaid: paidFlag,
+        isSkipped: skippedFlag,
+        actualAmount: safeActual,
       })
       .onConflictDoUpdate({
         target: [fixedCheckoffs.itemId, fixedCheckoffs.monthKey],
         set: {
-          isPaid: Boolean(isPaid),
-          actualAmount: parsedActual !== null && Number.isFinite(parsedActual) ? parsedActual : null,
+          isPaid: paidFlag,
+          isSkipped: skippedFlag,
+          actualAmount: safeActual,
         },
       })
       .returning();

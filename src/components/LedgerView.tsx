@@ -161,6 +161,18 @@ function buildCycleTitle(start: string, end: string): string {
   return end ? `${start} to ${end}` : `${start} to Current`;
 }
 
+function addOneMonthSameDay(startIso: string): string {
+  const [y, m, d] = startIso.split("-").map(Number);
+  if (!y || !m || !d) return startIso;
+  const targetYear = y + Math.floor(m / 12);
+  const targetMonth = m % 12;
+  const daysInTargetMonth = new Date(
+    Date.UTC(targetYear, targetMonth + 1, 0),
+  ).getUTCDate();
+  const clampedDay = Math.min(d, daysInTargetMonth);
+  return `${targetYear}-${String(targetMonth + 1).padStart(2, "0")}-${String(clampedDay).padStart(2, "0")}`;
+}
+
 export function LedgerView({
   cycles,
   selectedCycleId,
@@ -258,6 +270,7 @@ export function LedgerView({
   const [cycleStart, setCycleStart] = useState("2026-12-01");
   const [cycleEnd, setCycleEnd] = useState("");
   const [cycleExpectedEnd, setCycleExpectedEnd] = useState("2027-01-01");
+  const [expectedEndManual, setExpectedEndManual] = useState(false);
   const [cycleStatus, setCycleStatus] = useState<CycleStatus>("RUNNING");
   const [cycleSubmitting, setCycleSubmitting] = useState(false);
   const [cycleModalError, setCycleModalError] = useState<string | null>(null);
@@ -447,14 +460,13 @@ export function LedgerView({
 
   const openCreateCycleModal = () => {
     const today = new Date().toISOString().slice(0, 10);
-    const dt = new Date(`${today}T00:00:00Z`);
-    dt.setUTCMonth(dt.getUTCMonth() + 1);
-    const nextMonth = dt.toISOString().slice(0, 10);
+    const nextMonth = addOneMonthSameDay(today);
     setCycleModalError(null);
     setCycleModalMode("create");
     setCycleStart(today);
     setCycleEnd("");
     setCycleExpectedEnd(nextMonth);
+    setExpectedEndManual(false);
     setCycleStatus("RUNNING");
     setCycleTitle(buildCycleTitle(today, ""));
   };
@@ -468,11 +480,15 @@ export function LedgerView({
 
   const openEditCycleModal = () => {
     if (!activeCycle) return;
+    const autoExpected = addOneMonthSameDay(activeCycle.startDate);
     setCycleModalError(null);
     setCycleModalMode("edit");
     setCycleStart(activeCycle.startDate);
     setCycleEnd(activeCycle.endDate || "");
-    setCycleExpectedEnd(activeCycle.expectedEnd);
+    setCycleExpectedEnd(activeCycle.expectedEnd || autoExpected);
+    setExpectedEndManual(
+      Boolean(activeCycle.expectedEnd && activeCycle.expectedEnd !== autoExpected),
+    );
     setCycleStatus(activeCycle.status);
     setCycleTitle(
       activeCycle.title ||
@@ -2167,15 +2183,18 @@ export function LedgerView({
                 setCycleSubmitting(true);
                 setCycleModalError(null);
                 try {
+                  const autoExpected = addOneMonthSameDay(cycleStart);
+                  const resolvedExpectedEnd =
+                    cycleExpectedEnd.trim() || autoExpected;
                   if (cycleModalMode === "edit" && activeCycle) {
                     await onUpdateCycle(activeCycle.id, {
                       title: cycleTitle.trim(),
                       startDate: cycleStart,
                       endDate:
                         cycleStatus === "CLOSED"
-                          ? cycleEnd || cycleExpectedEnd
+                          ? cycleEnd || resolvedExpectedEnd
                           : null,
-                      expectedEnd: cycleExpectedEnd,
+                      expectedEnd: resolvedExpectedEnd,
                       status: cycleStatus,
                     });
                   } else {
@@ -2184,9 +2203,9 @@ export function LedgerView({
                       startDate: cycleStart,
                       endDate:
                         cycleStatus === "CLOSED"
-                          ? cycleEnd || cycleExpectedEnd
+                          ? cycleEnd || resolvedExpectedEnd
                           : undefined,
-                      expectedEnd: cycleExpectedEnd,
+                      expectedEnd: resolvedExpectedEnd,
                       status: cycleStatus,
                     });
                   }
@@ -2237,6 +2256,9 @@ export function LedgerView({
                         } else {
                           // Switching back to RUNNING — title reverts to "to Current"
                           setCycleTitle(buildCycleTitle(cycleStart, ""));
+                          if (!expectedEndManual && cycleStart) {
+                            setCycleExpectedEnd(addOneMonthSameDay(cycleStart));
+                          }
                         }
                       }}
                       className={`py-2 rounded-lg border text-xs font-medium cursor-pointer ${
@@ -2265,6 +2287,9 @@ export function LedgerView({
                     onChange={(e) => {
                       const v = e.target.value;
                       setCycleStart(v);
+                      if (!expectedEndManual && v) {
+                        setCycleExpectedEnd(addOneMonthSameDay(v));
+                      }
                       setCycleTitle(
                         buildCycleTitle(
                           v,
@@ -2295,18 +2320,30 @@ export function LedgerView({
                   </div>
                 ) : (
                   <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-500">
-                      Expected Target End
-                    </label>
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="block text-xs font-medium text-slate-500">
+                        Expected Target End (Optional)
+                      </label>
+                      {expectedEndManual && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExpectedEndManual(false);
+                            setCycleExpectedEnd(addOneMonthSameDay(cycleStart));
+                          }}
+                          className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                        >
+                          Use next month
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="date"
-                      required
                       value={cycleExpectedEnd}
                       onChange={(e) => {
                         const v = e.target.value;
                         setCycleExpectedEnd(v);
-                        // Running cycles title only uses the start date + "to Current",
-                        // but if the user switches to CLOSED later, this keeps the state coherent.
+                        setExpectedEndManual(Boolean(v));
                         if (cycleStatus === "RUNNING") {
                           setCycleTitle(buildCycleTitle(cycleStart, ""));
                         }
@@ -2319,9 +2356,14 @@ export function LedgerView({
 
               {cycleStatus === "RUNNING" && (
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Running cycles automatically calculate elapsed days using
-                  today&apos;s date—no end date is required until you close the
-                  cycle.
+                  Running cycles calculate elapsed days up to today. If no end
+                  date is provided, Spent Days &amp; analytics target the same
+                  date next month (
+                  {formatDisplayDate(
+                    cycleExpectedEnd || addOneMonthSameDay(cycleStart),
+                    preferences.dateFormat,
+                  )}
+                  ).
                 </p>
               )}
 

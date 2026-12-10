@@ -16,6 +16,7 @@ import {
   BookOpen,
   CalendarCheck2,
   CheckCircle2,
+  Download,
   HelpCircle,
   LayoutDashboard,
   LogOut,
@@ -26,6 +27,7 @@ import {
   SlidersHorizontal,
   Sun,
   Terminal,
+  Trash2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -65,6 +67,13 @@ import { MatrixItemDetailView } from "./components/MatrixItemDetailView";
 import { usePullToRefresh } from "./lib/usePullToRefresh";
 import { PullToRefreshSpinner } from "./components/PullToRefreshSpinner";
 import { ConfirmProvider } from "./components/ConfirmDialog";
+import { usePWAInstall } from "./lib/usePWAInstall";
+import {
+  PWAAppModal,
+  PWAHeaderButton,
+  PWAModalMode,
+} from "./components/PWAInstallControl";
+import { OfflineIndicator } from "./components/OfflineIndicator";
 
 type ActiveTab =
   | "overview"
@@ -166,6 +175,12 @@ export default function App() {
 
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const pwa = usePWAInstall();
+  const [pwaModal, setPwaModal] = useState<{
+    open: boolean;
+    mode: PWAModalMode;
+  }>({ open: false, mode: "install" });
 
   useEffect(() => {
     if (!profileMenuOpen) return;
@@ -586,12 +601,13 @@ export default function App() {
     monthKey: string,
     isPaid: boolean,
     actualAmount: number | null,
+    isSkipped?: boolean,
   ) => {
     await apiRequest(
       `/api/matrix/${itemId}/checkoff/${encodeURIComponent(monthKey)}`,
       {
         method: "PATCH",
-        body: JSON.stringify({ isPaid, actualAmount }),
+        body: JSON.stringify({ isPaid, actualAmount, isSkipped }),
       },
     );
     await loadWorkspace(selectedCycleId);
@@ -990,6 +1006,10 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 justify-self-end">
+            <PWAHeaderButton
+              pwa={pwa}
+              onOpenModal={(mode) => setPwaModal({ open: true, mode })}
+            />
             <motion.button
               type="button"
               whileHover={{ scale: 1.05 }}
@@ -1078,7 +1098,31 @@ export default function App() {
                       </div>
                     </div>
 
-                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                      {!pwa.isInstalled && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            setPwaModal({ open: true, mode: "install" });
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5 shrink-0" />
+                          <span>Install Desktop / Mobile App</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setPwaModal({ open: true, mode: "uninstall" });
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Uninstall / Remove App</span>
+                      </button>
                       <button
                         type="button"
                         onClick={handleSignOut}
@@ -1314,6 +1358,8 @@ export default function App() {
                     analytics={workspace.analytics}
                     overall={workspace.overall}
                     cycles={workspace.cycles}
+                    selectedCycleId={selectedCycleId}
+                    onSelectCycle={(id) => setSelectedCycleId(id)}
                     entries={workspace.entries}
                     types={workspace.types}
                     matrix={workspace.matrix}
@@ -1343,6 +1389,8 @@ export default function App() {
                     onDeleteType={handleDeleteType}
                     onResetWidgets={handleResetWidgets}
                     onClaimInitialRoles={handleClaimInitialRoles}
+                    isAppInstalled={pwa.isInstalled}
+                    onOpenAppModal={(mode) => setPwaModal({ open: true, mode })}
                   />
                 )}
 
@@ -1671,6 +1719,15 @@ export default function App() {
           onClose={handleCloseTour}
         />
       )}
+
+      <PWAAppModal
+        open={pwaModal.open}
+        initialMode={pwaModal.mode}
+        onClose={() => setPwaModal((prev) => ({ ...prev, open: false }))}
+        pwa={pwa}
+      />
+
+      <OfflineIndicator />
     </div>
     </ConfirmProvider>
     </MotionConfig>

@@ -383,6 +383,31 @@ function diffDaysSpan(startStr: string, endStr: string): number {
   return Math.max(1, diff);
 }
 
+export function addOneMonthSameDay(startIso: string): string {
+  const [y, m, d] = startIso.split('-').map(Number);
+  if (!y || !m || !d) return startIso;
+  const targetYear = y + Math.floor(m / 12);
+  const targetMonth = m % 12; // 0-indexed next month
+  const daysInTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(d, daysInTargetMonth);
+  return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
+function resolveExpectedCycleEnd(cycle: BillingCycleItem): string {
+  if (cycle.status === 'RUNNING' && !cycle.endDate) {
+    if (cycle.expectedEnd && cycle.expectedEnd > cycle.startDate) {
+      return cycle.expectedEnd;
+    }
+    return addOneMonthSameDay(cycle.startDate);
+  }
+  if (cycle.expectedEnd && cycle.expectedEnd > cycle.startDate) {
+    return cycle.expectedEnd;
+  }
+  return cycle.endDate && cycle.endDate > cycle.startDate
+    ? cycle.endDate
+    : addOneMonthSameDay(cycle.startDate);
+}
+
 export function getTodayIsoInColombo(): string {
   const now = new Date();
   const colomboMs = now.getTime() + 5.5 * 3600 * 1000;
@@ -447,7 +472,8 @@ export function computeCycleAnalytics(params: {
         ? cycle.startDate
         : todayIso;
 
-  const expectedCycleDays = diffDaysSpan(cycle.startDate, cycle.expectedEnd);
+  const resolvedExpectedEnd = resolveExpectedCycleEnd(cycle);
+  const expectedCycleDays = diffDaysSpan(cycle.startDate, resolvedExpectedEnd);
   const totalDays =
     cycle.status === 'CLOSED' && cycle.endDate
       ? Math.min(expectedCycleDays, diffDaysSpan(cycle.startDate, cycle.endDate))
@@ -496,6 +522,7 @@ export function computeCycleAnalytics(params: {
     for (const item of matrix.items) {
       if (!item.isActive) continue;
       const cell = item.checkoffs[latestMonthKey];
+      if (cell?.isSkipped) continue;
       if (!cell || !cell.isPaid) {
         unpaidMatrixTotal += item.plannedValue;
       }
@@ -653,7 +680,7 @@ export function computeCycleAnalytics(params: {
         expDates.add(e.date);
       }
     }
-    const cExpDays = diffDaysSpan(c.startDate, c.expectedEnd);
+    const cExpDays = diffDaysSpan(c.startDate, resolveExpectedCycleEnd(c));
     const cEnd =
       c.status === 'CLOSED' && c.endDate
         ? c.endDate
@@ -960,7 +987,7 @@ export function computeOverallAnalytics(params: {
   for (const c of allCycles) {
     const cEntries = allEntries.filter((e) => e.cycleId === c.id);
     const expDates = new Set(cEntries.filter((e) => e.entryKind !== 'INCOME').map((e) => e.date));
-    const cExpDays = diffDaysSpan(c.startDate, c.expectedEnd);
+    const cExpDays = diffDaysSpan(c.startDate, resolveExpectedCycleEnd(c));
     const cEnd =
       c.status === 'CLOSED' && c.endDate
         ? c.endDate
@@ -980,7 +1007,14 @@ export function computeOverallAnalytics(params: {
 
   const latestMonth = matrix.activeMonths[matrix.activeMonths.length - 1];
   const latestPaid = latestMonth ? matrix.monthlyTotals[latestMonth] || 0 : 0;
-  const matrixUnpaidCurrentMonth = Math.max(0, matrix.plannedMonthlyTotal - latestPaid);
+  const latestPlanned = latestMonth
+    ? matrix.items.reduce((acc, item) => {
+        if (!item.isActive) return acc;
+        if (item.checkoffs[latestMonth]?.isSkipped) return acc;
+        return acc + item.plannedValue;
+      }, 0)
+    : matrix.plannedMonthlyTotal;
+  const matrixUnpaidCurrentMonth = Math.max(0, latestPlanned - latestPaid);
 
   const plansTotalTarget = plans.reduce((acc, p) => acc + p.targetAmount, 0);
   const plansTotalSaved = plans.reduce((acc, p) => acc + p.currentAmount, 0);

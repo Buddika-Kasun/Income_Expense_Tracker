@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Plus, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Download, Plus, RotateCcw, Smartphone, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import {
   AVAILABLE_ICON_NAMES,
@@ -30,10 +30,11 @@ interface CustomizeViewProps {
   onDeleteType: (id: number) => Promise<void>;
   onResetWidgets: () => Promise<void>;
   onClaimInitialRoles?: () => Promise<void>;
+  isAppInstalled?: boolean;
+  onOpenAppModal?: (mode: 'install' | 'uninstall') => void;
 }
 
 export function CustomizeView({
-  user,
   preferences,
   types,
   onUpdatePreferences,
@@ -41,7 +42,8 @@ export function CustomizeView({
   onUpdateType,
   onDeleteType,
   onResetWidgets,
-  onClaimInitialRoles,
+  isAppInstalled,
+  onOpenAppModal,
 }: CustomizeViewProps) {
   const [newName, setNewName] = useState('');
   const [newKind, setNewKind] = useState<TypeNature>('EXPENSE');
@@ -52,8 +54,6 @@ export function CustomizeView({
 
   const [symbol, setSymbol] = useState(preferences.currencySymbol);
   const [code, setCode] = useState(preferences.currencyCode);
-  const [claimingRoles, setClaimingRoles] = useState(false);
-  const [claimError, setClaimError] = useState<string | null>(null);
   const confirm = useConfirm();
 
   const handleAddType = async (e: React.FormEvent) => {
@@ -573,6 +573,46 @@ export function CustomizeView({
           </div>
         )}
       </div> */}
+
+      {onOpenAppModal && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Smartphone className="w-4 h-4 text-emerald-500" />
+              <h2 className="font-display text-base font-semibold">
+                Desktop &amp; Mobile App Shortcut
+              </h2>
+              {isAppInstalled && (
+                <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-semibold">
+                  Installed
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Install FinPulse as a standalone desktop or mobile shortcut app, or
+              uninstall and clear offline app cache anytime.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onOpenAppModal('install')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold hover:opacity-95 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{isAppInstalled ? 'App Status' : 'Install App'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenAppModal('uninstall')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 text-xs font-semibold hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Uninstall / Remove</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -50,6 +50,8 @@ interface AnalyticsPlansViewProps {
   analytics: CycleAnalyticsPayload | null;
   overall: OverallAnalyticsPayload;
   cycles: BillingCycleItem[];
+  selectedCycleId: number | null;
+  onSelectCycle: (id: number) => void;
   entries: CycleEntryItem[];
   types: CustomTypeItem[];
   matrix: MatrixPayload;
@@ -121,6 +123,8 @@ export function AnalyticsPlansView({
   analytics,
   overall,
   cycles,
+  selectedCycleId,
+  onSelectCycle,
   entries,
   types,
   matrix,
@@ -252,31 +256,53 @@ export function AnalyticsPlansView({
           </p>
         </div>
 
-        <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800">
-          {analytics && (
+        <div className="flex flex-wrap items-center gap-2">
+          {cycles.length > 0 && (
+            <select
+              value={analytics?.cycle.id ?? selectedCycleId ?? cycles[0]?.id ?? ''}
+              onChange={(e) => {
+                const nextId = Number(e.target.value);
+                if (!Number.isFinite(nextId) || nextId <= 0) return;
+                setScope('cycle');
+                onSelectCycle(nextId);
+              }}
+              aria-label="Select billing cycle for analytics"
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium max-w-full"
+            >
+              {cycles.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.title} [{c.status}]
+                </option>
+              ))}
+            </select>
+          )}
+
+          <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800">
+            {analytics && (
+              <button
+                type="button"
+                onClick={() => setScope('cycle')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  effectiveScope === 'cycle'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Selected Cycle
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setScope('cycle')}
+              onClick={() => setScope('overall')}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                effectiveScope === 'cycle'
+                effectiveScope === 'overall'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400'
               }`}
             >
-              Selected Cycle
+              All Cycles (Overall)
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setScope('overall')}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-              effectiveScope === 'overall'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            All Cycles (Overall)
-          </button>
+          </div>
         </div>
       </div>
 

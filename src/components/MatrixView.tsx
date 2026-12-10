@@ -7,6 +7,7 @@ import {
   ExternalLink,
   PenLine,
   Plus,
+  PlusCircle,
   RotateCcw,
   Trash2,
   Upload,
@@ -33,6 +34,7 @@ interface MatrixViewProps {
     monthKey: string,
     isPaid: boolean,
     actualAmount: number | null,
+    isSkipped?: boolean,
   ) => Promise<void>;
   onAddMonth: (monthKey?: string) => Promise<void>;
   onRemoveMonth: (monthKey: string) => Promise<void>;
@@ -151,6 +153,7 @@ export function MatrixView({
       map[`month:${m}`] = (r) => {
         const cell = r.checkoffs[m];
         if (!cell) return 0;
+        if (cell.isSkipped) return -1;
         if (cell.isPaid) return cell.actualAmount ?? r.plannedValue;
         return cell.actualAmount ?? 0;
       };
@@ -167,10 +170,14 @@ export function MatrixView({
 
   const latestMonth = sortedMonths[sortedMonths.length - 1];
   const latestPaid = latestMonth ? matrix.monthlyTotals[latestMonth] || 0 : 0;
-  const remainingCurrentMonth = Math.max(
-    0,
-    matrix.plannedMonthlyTotal - latestPaid,
-  );
+  const latestPlanned = latestMonth
+    ? matrix.items.reduce((sum, item) => {
+        if (!item.isActive) return sum;
+        if (item.checkoffs[latestMonth]?.isSkipped) return sum;
+        return sum + item.plannedValue;
+      }, 0)
+    : matrix.plannedMonthlyTotal;
+  const remainingCurrentMonth = Math.max(0, latestPlanned - latestPaid);
 
   const confirm = useConfirm();
   const [selectedItemIds, setSelectedItemIds] = useState<number[]>([]);
@@ -594,11 +601,32 @@ export function MatrixView({
 
                   {visibleMonths.map((m) => {
                     const cell = item.checkoffs[m];
-                    const isPaid = cell?.isPaid || false;
+                    const isSkipped = Boolean(cell?.isSkipped);
+                    const isPaid = !isSkipped && (cell?.isPaid || false);
                     const hasPartial =
+                      !isSkipped &&
                       cell?.actualAmount !== null &&
                       cell?.actualAmount !== undefined &&
                       cell.actualAmount !== item.plannedValue;
+
+                    if (isSkipped) {
+                      return (
+                        <td key={m} className="py-2.5 px-3 text-center">
+                          <motion.button
+                            whileTap={{ scale: 0.9 }}
+                            type="button"
+                            title={`Re-add ${item.name} for ${formatMatrixMonthLabel(m, preferences.matrixDateFormat)}`}
+                            aria-label={`Restore ${item.name} for ${m}`}
+                            onClick={() =>
+                              onToggleCheckoff(item.id, m, false, null, false)
+                            }
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-dashed border-slate-300 dark:border-slate-700 text-slate-400 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors cursor-pointer"
+                          >
+                            <PlusCircle className="w-4 h-4" />
+                          </motion.button>
+                        </td>
+                      );
+                    }
 
                     return (
                       <td key={m} className="py-2.5 px-3 text-center">
@@ -612,6 +640,7 @@ export function MatrixView({
                                 m,
                                 !isPaid,
                                 cell?.actualAmount ?? null,
+                                false,
                               )
                             }
                             className={`inline-flex items-center justify-center gap-1 min-w-[74px] px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
@@ -633,7 +662,7 @@ export function MatrixView({
                           </motion.button>
                           <button
                             type="button"
-                            title="Record partial or adjusted amount"
+                            title="Adjust amount or remove for this month"
                             aria-label={`Adjust ${item.name} for ${m}`}
                             onClick={() =>
                               setCellEditor({
@@ -835,11 +864,46 @@ export function MatrixView({
               <div className="grid grid-cols-2 gap-2">
                 {visibleMonths.map((m) => {
                   const cell = item.checkoffs[m];
-                  const isPaid = cell?.isPaid || false;
+                  const isSkipped = Boolean(cell?.isSkipped);
+                  const isPaid = !isSkipped && (cell?.isPaid || false);
                   const hasPartial =
+                    !isSkipped &&
                     cell?.actualAmount !== null &&
                     cell?.actualAmount !== undefined &&
                     cell.actualAmount !== item.plannedValue;
+
+                  if (isSkipped) {
+                    return (
+                      <div
+                        key={m}
+                        className="p-2.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/40 text-left text-xs flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-500 dark:text-slate-400 truncate">
+                            {formatMatrixMonthLabel(
+                              m,
+                              preferences.matrixDateFormat,
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-400">
+                            Removed
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          title={`Re-add ${item.name} for ${m}`}
+                          aria-label={`Restore ${item.name} for ${m}`}
+                          onClick={() =>
+                            onToggleCheckoff(item.id, m, false, null, false)
+                          }
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-dashed border-slate-300 dark:border-slate-600 text-slate-500 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer shrink-0"
+                        >
+                          <PlusCircle className="w-4 h-4" />
+                        </button>
+                      </div>
+                    );
+                  }
+
                   return (
                     <div
                       key={m}
@@ -859,6 +923,7 @@ export function MatrixView({
                             m,
                             !isPaid,
                             cell?.actualAmount ?? null,
+                            false,
                           )
                         }
                         className="w-full text-left cursor-pointer"
@@ -880,7 +945,7 @@ export function MatrixView({
                       <div className="flex justify-end mt-1 gap-0.5">
                         <button
                           type="button"
-                          title="Adjust this month"
+                          title="Adjust or remove this month"
                           aria-label={`Adjust ${item.name} for ${m}`}
                           onClick={() => {
                             setCellEditor({
@@ -1059,6 +1124,7 @@ export function MatrixView({
                   cellEditor.monthKey,
                   cellEditor.isPaid,
                   Number.isFinite(parsed) ? parsed : null,
+                  false,
                 );
                 setCellEditor(null);
               }}
@@ -1091,23 +1157,43 @@ export function MatrixView({
                 />
               </div>
 
-              <div className="flex justify-between gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await onToggleCheckoff(
-                      cellEditor.item.id,
-                      cellEditor.monthKey,
-                      cellEditor.isPaid,
-                      null,
-                    );
-                    setCellEditor(null);
-                  }}
-                  className="px-3 py-2 rounded-lg text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Reset to Planned
-                </button>
-                <div className="flex gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onToggleCheckoff(
+                        cellEditor.item.id,
+                        cellEditor.monthKey,
+                        cellEditor.isPaid,
+                        null,
+                        false,
+                      );
+                      setCellEditor(null);
+                    }}
+                    className="px-2.5 py-2 rounded-lg text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                  >
+                    Reset to Planned
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onToggleCheckoff(
+                        cellEditor.item.id,
+                        cellEditor.monthKey,
+                        false,
+                        null,
+                        true,
+                      );
+                      setCellEditor(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Remove</span>
+                  </button>
+                </div>
+                <div className="flex gap-2 ml-auto">
                   <button
                     type="button"
                     onClick={() => setCellEditor(null)}

@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowLeft, Check, PenLine } from "lucide-react";
+import { ArrowLeft, Check, PenLine, PlusCircle, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { FINPULSE_EASE } from "../lib/motion";
 import { formatCurrency, formatMatrixMonthLabel } from "../lib/formatters";
@@ -20,6 +20,7 @@ interface MatrixItemDetailViewProps {
     monthKey: string,
     isPaid: boolean,
     actualAmount: number | null,
+    isSkipped?: boolean,
   ) => Promise<void>;
 }
 
@@ -124,8 +125,10 @@ export function MatrixItemDetailView({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
               {sortedMonths.map((m, idx) => {
                 const cell = item.checkoffs[m];
-                const isPaid = cell?.isPaid || false;
+                const isSkipped = Boolean(cell?.isSkipped);
+                const isPaid = !isSkipped && (cell?.isPaid || false);
                 const hasPartial =
+                  !isSkipped &&
                   cell?.actualAmount !== null &&
                   cell?.actualAmount !== undefined &&
                   cell.actualAmount !== item.plannedValue;
@@ -141,57 +144,79 @@ export function MatrixItemDetailView({
                       {formatMatrixMonthLabel(m, preferences.matrixDateFormat)}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                      {formatCurrency(item.plannedValue, preferences)}
+                      {isSkipped
+                        ? "—"
+                        : formatCurrency(item.plannedValue, preferences)}
                     </td>
                     <td className="py-3 px-4 text-center">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onToggleCheckoff(
-                            item.id,
-                            m,
-                            !isPaid,
-                            cell?.actualAmount ?? null,
-                          )
-                        }
-                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
-                          isPaid
-                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                            : hasPartial
-                              ? "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                              : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400"
-                        }`}
-                      >
-                        {isPaid && <Check className="w-3.5 h-3.5" />}
-                        <span>{isPaid ? "Paid" : "Unpaid"}</span>
-                      </button>
+                      {isSkipped ? (
+                        <button
+                          type="button"
+                          title={`Restore ${item.name} for ${m}`}
+                          onClick={() =>
+                            onToggleCheckoff(item.id, m, false, null, false)
+                          }
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-dashed border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-500 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer"
+                        >
+                          <PlusCircle className="w-3.5 h-3.5" />
+                          <span>Add back</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onToggleCheckoff(
+                              item.id,
+                              m,
+                              !isPaid,
+                              cell?.actualAmount ?? null,
+                              false,
+                            )
+                          }
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                            isPaid
+                              ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : hasPartial
+                                ? "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400"
+                          }`}
+                        >
+                          {isPaid && <Check className="w-3.5 h-3.5" />}
+                          <span>{isPaid ? "Paid" : "Unpaid"}</span>
+                        </button>
+                      )}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                      {cell?.actualAmount !== null &&
+                      {!isSkipped &&
+                      cell?.actualAmount !== null &&
                       cell?.actualAmount !== undefined
                         ? formatCurrency(cell.actualAmount, preferences)
                         : "—"}
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setEditor({
-                            monthKey: m,
-                            isPaid,
-                            actualStr:
-                              cell?.actualAmount !== null &&
-                              cell?.actualAmount !== undefined
-                                ? String(cell.actualAmount)
-                                : String(item.plannedValue),
-                          })
-                        }
-                        aria-label={`Adjust ${formatMatrixMonthLabel(m, preferences.matrixDateFormat)}`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        <PenLine className="w-3.5 h-3.5" />
-                        <span>Adjust</span>
-                      </button>
+                      {isSkipped ? (
+                        <span className="text-xs text-slate-400">Removed</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditor({
+                              monthKey: m,
+                              isPaid,
+                              actualStr:
+                                cell?.actualAmount !== null &&
+                                cell?.actualAmount !== undefined
+                                  ? String(cell.actualAmount)
+                                  : String(item.plannedValue),
+                            })
+                          }
+                          aria-label={`Adjust ${formatMatrixMonthLabel(m, preferences.matrixDateFormat)}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <PenLine className="w-3.5 h-3.5" />
+                          <span>Adjust</span>
+                        </button>
+                      )}
                     </td>
                   </tr>
                 );
@@ -214,8 +239,10 @@ export function MatrixItemDetailView({
         <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/80">
           {sortedMonths.map((m, idx) => {
             const cell = item.checkoffs[m];
-            const isPaid = cell?.isPaid || false;
+            const isSkipped = Boolean(cell?.isSkipped);
+            const isPaid = !isSkipped && (cell?.isPaid || false);
             const hasPartial =
+              !isSkipped &&
               cell?.actualAmount !== null &&
               cell?.actualAmount !== undefined &&
               cell.actualAmount !== item.plannedValue;
@@ -234,47 +261,61 @@ export function MatrixItemDetailView({
                       {monthLabel}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  {isSkipped ? (
                     <button
                       type="button"
                       onClick={() =>
-                        onToggleCheckoff(
-                          item.id,
-                          m,
-                          !isPaid,
-                          cell?.actualAmount ?? null,
-                        )
+                        onToggleCheckoff(item.id, m, false, null, false)
                       }
-                      className={`inline-flex items-center justify-center gap-1 min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
-                        isPaid
-                          ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                          : hasPartial
-                            ? "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                            : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300"
-                      }`}
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-full border border-dashed border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-500 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer shrink-0"
                     >
-                      {isPaid && <Check className="w-3.5 h-3.5" />}
-                      <span>{isPaid ? "Paid" : "Unpaid"}</span>
+                      <PlusCircle className="w-4 h-4" />
+                      <span>Add back</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setEditor({
-                          monthKey: m,
-                          isPaid,
-                          actualStr:
-                            cell?.actualAmount !== null &&
-                            cell?.actualAmount !== undefined
-                              ? String(cell.actualAmount)
-                              : String(item.plannedValue),
-                        })
-                      }
-                      className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      <PenLine className="w-3.5 h-3.5" />
-                      <span>Adjust</span>
-                    </button>
-                  </div>
+                  ) : (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onToggleCheckoff(
+                            item.id,
+                            m,
+                            !isPaid,
+                            cell?.actualAmount ?? null,
+                            false,
+                          )
+                        }
+                        className={`inline-flex items-center justify-center gap-1 min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                          isPaid
+                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                            : hasPartial
+                              ? "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                              : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300"
+                        }`}
+                      >
+                        {isPaid && <Check className="w-3.5 h-3.5" />}
+                        <span>{isPaid ? "Paid" : "Unpaid"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditor({
+                            monthKey: m,
+                            isPaid,
+                            actualStr:
+                              cell?.actualAmount !== null &&
+                              cell?.actualAmount !== undefined
+                                ? String(cell.actualAmount)
+                                : String(item.plannedValue),
+                          })
+                        }
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <PenLine className="w-3.5 h-3.5" />
+                        <span>Adjust</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 text-xs pt-1">
@@ -343,6 +384,7 @@ export function MatrixItemDetailView({
                     editor.monthKey,
                     editor.isPaid,
                     Number.isFinite(parsed) ? parsed : null,
+                    false,
                   );
                   setEditor(null);
                 }}
@@ -373,20 +415,39 @@ export function MatrixItemDetailView({
                     className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
                   />
                 </div>
-                <div className="flex justify-end gap-2 pt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                   <button
                     type="button"
-                    onClick={() => setEditor(null)}
-                    className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+                    onClick={async () => {
+                      await onToggleCheckoff(
+                        item.id,
+                        editor.monthKey,
+                        false,
+                        null,
+                        true,
+                      );
+                      setEditor(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
                   >
-                    Cancel
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Remove</span>
                   </button>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
-                  >
-                    Save
-                  </button>
+                  <div className="flex gap-2 ml-auto">
+                    <button
+                      type="button"
+                      onClick={() => setEditor(null)}
+                      className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
+                    >
+                      Save
+                    </button>
+                  </div>
                 </div>
               </form>
             </motion.div>
