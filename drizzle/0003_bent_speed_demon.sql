@@ -1,0 +1,1 @@
+ALTER TABLE "fixed_checkoffs" ADD COLUMN "is_skipped" boolean DEFAULT false NOT NULL;
