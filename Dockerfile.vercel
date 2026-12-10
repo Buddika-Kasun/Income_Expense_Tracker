@@ -11,7 +11,7 @@ ENV VITE_FIREBASE_APPLET_CONFIG=$VITE_FIREBASE_APPLET_CONFIG
 
 RUN apk add --no-cache python3 make g++ postgresql-client
 
-COPY package.json package-lock.json* bun.lock* ./
+COPY package.json package-lock.json ./
 
 RUN npm ci
 
@@ -29,7 +29,7 @@ ENV PORT=3000
 
 RUN apk add --no-cache postgresql-client bash
 
-COPY package.json package-lock.json* ./
+COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
