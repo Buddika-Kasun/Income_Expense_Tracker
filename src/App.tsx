@@ -15,15 +15,18 @@ import {
   BarChart3,
   BookOpen,
   CalendarCheck2,
+  CheckCircle2,
   HelpCircle,
   LayoutDashboard,
   LogOut,
   Moon,
   Plus,
+  RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
   Terminal,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AdminView } from "./components/AdminView";
@@ -50,6 +53,7 @@ import {
   CycleStatus,
   DashboardWidgetItem,
   FinancialPlanItem,
+  ImportBatchItem,
   SafeCardConfig,
   ThemeMode,
   TypeNature,
@@ -136,6 +140,12 @@ export default function App() {
   const [qeNote, setQeNote] = useState("");
 
   const [importerOpen, setImporterOpen] = useState(false);
+  const [importBanner, setImportBanner] = useState<{
+    batch: ImportBatchItem | null;
+    message: string;
+    isUndoNotice?: boolean;
+  } | null>(null);
+  const [undoingBatchId, setUndoingBatchId] = useState<number | null>(null);
 
   // ← NEW: flag that asks LedgerView to auto-open its cycle modal
   const [requestCycleModal, setRequestCycleModal] = useState(false);
@@ -641,6 +651,49 @@ export default function App() {
     await loadWorkspace(selectedCycleId);
   };
 
+  const handleUndoImportBatch = async (batchId: number) => {
+    setUndoingBatchId(batchId);
+    setBannerError(null);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        removedCount: number;
+        target: string;
+        batch: ImportBatchItem;
+      }>(`/api/import/batches/${batchId}/undo`, { method: "POST" });
+      setImportBanner({
+        batch: null,
+        isUndoNotice: true,
+        message: `Undid import "${res.batch.fileName}" — removed ${res.removedCount} imported ${
+          res.target === "matrix" ? "matrix item" : "ledger entr"
+        }${res.target === "matrix" ? (res.removedCount === 1 ? "" : "s") : res.removedCount === 1 ? "y" : "ies"}.`,
+      });
+      await loadWorkspace(selectedCycleId);
+    } catch (err) {
+      setBannerError(
+        err instanceof Error ? err.message : "Failed to undo import batch",
+      );
+    } finally {
+      setUndoingBatchId(null);
+    }
+  };
+
+  const latestLedgerImportBatch = useMemo(
+    () =>
+      (workspace?.importBatches || []).find(
+        (b) => !b.isUndone && b.target === "entries",
+      ) || null,
+    [workspace?.importBatches],
+  );
+
+  const latestMatrixImportBatch = useMemo(
+    () =>
+      (workspace?.importBatches || []).find(
+        (b) => !b.isUndone && b.target === "matrix",
+      ) || null,
+    [workspace?.importBatches],
+  );
+
   const handleTourNavigate = useCallback((tab: TourTargetTab) => {
     setActiveTab(tab);
   }, []);
@@ -1005,6 +1058,48 @@ export default function App() {
             </div>
           )}
 
+          <AnimatePresence>
+            {importBanner && (
+              <motion.div
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.18, ease: FINPULSE_EASE }}
+                className="p-3 rounded-xl border border-emerald-300 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/30 text-xs flex flex-wrap items-center justify-between gap-2 no-print"
+              >
+                <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>{importBanner.message}</span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {importBanner.batch && !importBanner.batch.isUndone && (
+                    <button
+                      type="button"
+                      disabled={undoingBatchId !== null}
+                      onClick={() => handleUndoImportBatch(importBanner.batch!.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>
+                        {undoingBatchId === importBanner.batch.id
+                          ? "Undoing..."
+                          : "Undo Import"}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setImportBanner(null)}
+                    aria-label="Dismiss import notice"
+                    className="p-1 text-emerald-700 dark:text-emerald-300 hover:opacity-75 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           {loadingWorkspace && !workspace ? (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
               {Array.from({ length: 4 }).map((_, i) => (
@@ -1074,6 +1169,9 @@ export default function App() {
                     onPatchWidget={handlePatchWidget}
                     onUpdateWidgets={handleUpdateWidgets}
                     onDeleteWidget={handleDeleteWidget}
+                    latestImportBatch={latestLedgerImportBatch}
+                    onUndoImport={handleUndoImportBatch}
+                    undoingImport={undoingBatchId !== null}
                   />
                 )}
 
@@ -1098,6 +1196,9 @@ export default function App() {
                             onDeleteItem={handleDeleteMatrixItem}
                             onOpenImporter={() => setImporterOpen(true)}
                             onOpenItemDetail={(id) => setMatrixDetailItemId(id)}
+                            latestImportBatch={latestMatrixImportBatch}
+                            onUndoImport={handleUndoImportBatch}
+                            undoingImport={undoingBatchId !== null}
                           />
                         );
                       }
@@ -1125,6 +1226,9 @@ export default function App() {
                       onDeleteItem={handleDeleteMatrixItem}
                       onOpenImporter={() => setImporterOpen(true)}
                       onOpenItemDetail={(id) => setMatrixDetailItemId(id)}
+                      latestImportBatch={latestMatrixImportBatch}
+                      onUndoImport={handleUndoImportBatch}
+                      undoingImport={undoingBatchId !== null}
                     />
                   ))}
 
@@ -1391,27 +1495,65 @@ export default function App() {
       )}
       </AnimatePresence>
 
-      {importerOpen && workspace && (
-        <SheetImporterModal
-          cycles={workspace.cycles}
-          defaultCycleId={selectedCycleId}
-          onClose={() => setImporterOpen(false)}
-          onImportEntries={async (cycleId, rows) => {
-            await apiRequest("/api/import/sheet", {
-              method: "POST",
-              body: JSON.stringify({ target: "entries", cycleId, rows }),
-            });
-            await loadWorkspace(cycleId);
-          }}
-          onImportMatrix={async (months, matrixRows) => {
-            await apiRequest("/api/import/sheet", {
-              method: "POST",
-              body: JSON.stringify({ target: "matrix", months, matrixRows }),
-            });
-            await loadWorkspace(selectedCycleId);
-          }}
-        />
-      )}
+      <AnimatePresence>
+        {importerOpen && workspace && (
+          <SheetImporterModal
+            cycles={workspace.cycles}
+            defaultCycleId={selectedCycleId}
+            preferredDateFormat={workspace.preferences.dateFormat}
+            importBatches={workspace.importBatches || []}
+            onClose={() => setImporterOpen(false)}
+            onUndoBatch={handleUndoImportBatch}
+            onImportEntries={async (cycleId, rows, fileName) => {
+              const res = await apiRequest<{
+                importedCount: number;
+                target: string;
+                batch?: ImportBatchItem | null;
+              }>("/api/import/sheet", {
+                method: "POST",
+                body: JSON.stringify({
+                  target: "entries",
+                  cycleId,
+                  rows,
+                  fileName,
+                }),
+              });
+              setSelectedCycleId(cycleId);
+              await loadWorkspace(cycleId);
+              if (res.batch) {
+                setImportBanner({
+                  batch: res.batch,
+                  message: `${res.batch.summary} (${res.batch.fileName})`,
+                });
+              }
+              return res;
+            }}
+            onImportMatrix={async (months, matrixRows, fileName) => {
+              const res = await apiRequest<{
+                importedCount: number;
+                target: string;
+                batch?: ImportBatchItem | null;
+              }>("/api/import/sheet", {
+                method: "POST",
+                body: JSON.stringify({
+                  target: "matrix",
+                  months,
+                  matrixRows,
+                  fileName,
+                }),
+              });
+              await loadWorkspace(selectedCycleId);
+              if (res.batch) {
+                setImportBanner({
+                  batch: res.batch,
+                  message: `${res.batch.summary} (${res.batch.fileName})`,
+                });
+              }
+              return res;
+            }}
+          />
+        )}
+      </AnimatePresence>
 
       {workspace && (
         <GuidedTourModal

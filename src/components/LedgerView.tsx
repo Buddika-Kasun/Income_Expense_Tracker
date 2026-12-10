@@ -12,6 +12,7 @@ import {
   PieChart as PieIcon,
   Plus,
   Printer,
+  RotateCcw,
   Search,
   Settings2,
   Trash2,
@@ -52,6 +53,7 @@ import {
   DashboardWidgetItem,
   DateExpenseRow,
   FinancialPlanItem,
+  ImportBatchItem,
   MatrixPayload,
   OverallAnalyticsPayload,
   SafeCardConfig,
@@ -136,6 +138,9 @@ interface LedgerViewProps {
   ) => Promise<void>;
   onUpdateWidgets: (next: DashboardWidgetItem[]) => Promise<void>;
   onDeleteWidget: (id: number) => Promise<void>;
+  latestImportBatch?: ImportBatchItem | null;
+  onUndoImport?: (batchId: number) => Promise<void>;
+  undoingImport?: boolean;
 }
 
 /** All analytics cards start hidden until the user clicks a title bar. */
@@ -177,6 +182,9 @@ export function LedgerView({
   onPatchWidget,
   onUpdateWidgets,
   onDeleteWidget,
+  latestImportBatch,
+  onUndoImport,
+  undoingImport,
 }: LedgerViewProps) {
   const activeCycle =
     cycles.find((c) => c.id === selectedCycleId) ||
@@ -554,6 +562,18 @@ export function LedgerView({
         </div>
 
         <div data-tour="ledger-action-buttons" className="flex flex-wrap items-center gap-2 no-print">
+          {latestImportBatch && onUndoImport && (
+            <button
+              type="button"
+              disabled={undoingImport}
+              onClick={() => onUndoImport(latestImportBatch.id)}
+              title={`Undo "${latestImportBatch.fileName}" (${latestImportBatch.summary})`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{undoingImport ? "Undoing..." : "Undo Import"}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenImporter}

@@ -451,6 +451,18 @@ export interface OverallAnalyticsPayload {
   }>;
 }
 
+export interface ImportBatchItem {
+  id: number;
+  target: 'entries' | 'matrix';
+  fileName: string;
+  cycleId: number | null;
+  summary: string;
+  importedCount: number;
+  isUndone: boolean;
+  createdAt: string;
+  undoneAt: string | null;
+}
+
 export interface WorkspaceBootstrap {
   user: UserProfile;
   activeTestAccount: {
@@ -467,6 +479,7 @@ export interface WorkspaceBootstrap {
   plans: FinancialPlanItem[];
   analytics: CycleAnalyticsPayload | null;
   overall: OverallAnalyticsPayload;
+  importBatches: ImportBatchItem[];
 }
 
 export type FeedbackCategory = 'BUG' | 'FEATURE' | 'IMPROVEMENT' | 'GENERAL';

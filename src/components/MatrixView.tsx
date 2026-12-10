@@ -7,6 +7,7 @@ import {
   ExternalLink,
   PenLine,
   Plus,
+  RotateCcw,
   Trash2,
   Upload,
   X,
@@ -16,6 +17,7 @@ import { formatCurrency, formatMatrixMonthLabel } from "../lib/formatters";
 import { SortButton, SortValue, useTableSort } from "../lib/tableSort";
 import {
   CustomTypeItem,
+  ImportBatchItem,
   MatrixPayload,
   MatrixRowItem,
   UserPreferences,
@@ -50,6 +52,9 @@ interface MatrixViewProps {
   onDeleteItem: (itemId: number) => Promise<void>;
   onOpenImporter: () => void;
   onOpenItemDetail: (itemId: number) => void;
+  latestImportBatch?: ImportBatchItem | null;
+  onUndoImport?: (batchId: number) => Promise<void>;
+  undoingImport?: boolean;
 }
 
 /** Parse "Dec -2026" → Date(2026, 11, 1) for chronological sort. */
@@ -86,6 +91,9 @@ export function MatrixView({
   onDeleteItem,
   onOpenImporter,
   onOpenItemDetail,
+  latestImportBatch,
+  onUndoImport,
+  undoingImport,
 }: MatrixViewProps) {
   const [showArchived, setShowArchived] = useState(false);
   const [showAllMonths, setShowAllMonths] = useState(false);
@@ -210,6 +218,18 @@ export function MatrixView({
           >
             {showArchived ? "Hide Archived" : "Show Archived"}
           </button>
+          {latestImportBatch && onUndoImport && (
+            <button
+              type="button"
+              disabled={undoingImport}
+              onClick={() => onUndoImport(latestImportBatch.id)}
+              title={`Undo "${latestImportBatch.fileName}" (${latestImportBatch.summary})`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{undoingImport ? "Undoing..." : "Undo Import"}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenImporter}
