@@ -1,4 +1,5 @@
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
+import { CARD_HOVER, FINPULSE_EASE } from "../lib/motion";
 import {
   Activity,
   AreaChart as AreaIcon,
@@ -48,10 +49,17 @@ import {
   CycleAnalyticsPayload,
   CycleEntryItem,
   CycleStatus,
+  DashboardWidgetItem,
   DateExpenseRow,
+  FinancialPlanItem,
+  MatrixPayload,
+  OverallAnalyticsPayload,
+  SafeCardConfig,
   TypeNature,
   UserPreferences,
+  WidgetPage,
 } from "../shared/types";
+import { ScopedCardsSection } from "./ScopedCardsSection";
 
 interface LedgerViewProps {
   cycles: BillingCycleItem[];
@@ -104,6 +112,30 @@ interface LedgerViewProps {
   onOpenImporter: () => void;
   openCycleModalOnMount?: boolean;
   onCycleModalOpened?: () => void;
+  overall: OverallAnalyticsPayload;
+  matrix: MatrixPayload;
+  plans: FinancialPlanItem[];
+  widgets: DashboardWidgetItem[];
+  onAddWidget: (payload: {
+    kind: "KPI" | "CHART";
+    title: string;
+    chartType: ChartVariant;
+    colSpan: number;
+    page: WidgetPage;
+    config: SafeCardConfig;
+  }) => Promise<void>;
+  onPatchWidget: (
+    id: number,
+    patch: {
+      title?: string;
+      chartType?: ChartVariant;
+      colSpan?: number;
+      isVisible?: boolean;
+      config?: SafeCardConfig;
+    },
+  ) => Promise<void>;
+  onUpdateWidgets: (next: DashboardWidgetItem[]) => Promise<void>;
+  onDeleteWidget: (id: number) => Promise<void>;
 }
 
 /** All analytics cards start hidden until the user clicks a title bar. */
@@ -137,6 +169,14 @@ export function LedgerView({
   onSaveEntry,
   onDeleteEntry,
   onOpenImporter,
+  overall,
+  matrix,
+  plans,
+  widgets,
+  onAddWidget,
+  onPatchWidget,
+  onUpdateWidgets,
+  onDeleteWidget,
 }: LedgerViewProps) {
   const activeCycle =
     cycles.find((c) => c.id === selectedCycleId) ||
@@ -426,8 +466,15 @@ export function LedgerView({
   return (
     <div className="space-y-6 relative">
       {/* Sticky top bar — appears after scrolling 20% down */}
+      <AnimatePresence>
       {showStickyBar && activeCycle && (
-        <div className="fixed top-14 left-0 right-0 md:left-60 lg:left-64 z-40 no-print bg-white/95 dark:bg-[#090d14]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-2 flex items-center justify-between gap-2">
+        <motion.div
+          initial={{ opacity: 0, y: -14 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -14 }}
+          transition={{ duration: 0.2, ease: FINPULSE_EASE }}
+          className="fixed top-14 left-0 right-0 md:left-60 lg:left-64 z-40 no-print bg-white/95 dark:bg-[#090d14]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-2 flex items-center justify-between gap-2"
+        >
           <div className="min-w-0">
             <div className="font-display text-sm font-semibold truncate">
               {activeCycle.title}
@@ -440,20 +487,23 @@ export function LedgerView({
                 : " → Current"}
             </div>
           </div>
-          <button
+          <motion.button
             type="button"
+            whileHover={{ scale: 1.03 }}
+            whileTap={{ scale: 0.96 }}
             onClick={openAddEntry}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold hover:opacity-95 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add Entry</span>
-          </button>
-        </div>
+          </motion.button>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Cycle Selector & Actions Header — unchanged */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
+        <div data-tour="ledger-cycle-bar" className="flex flex-wrap items-center gap-2">
           {cycles.length > 0 && (
             <select
               value={activeCycle?.id || ""}
@@ -503,7 +553,7 @@ export function LedgerView({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 no-print">
+        <div data-tour="ledger-action-buttons" className="flex flex-wrap items-center gap-2 no-print">
           <button
             type="button"
             onClick={onOpenImporter}
@@ -544,6 +594,7 @@ export function LedgerView({
       {/* Per-Ledger Analytics Section */}
       {activeCycle && summary && (
         <div className="space-y-4">
+          <div data-tour="ledger-pace-section" className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2">
               <span className="font-semibold text-slate-900 dark:text-slate-100">
@@ -595,7 +646,13 @@ export function LedgerView({
 
           {/* Top Row: Cycle Summary + KPI tiles */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <div className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.24, ease: FINPULSE_EASE }}
+              whileHover={CARD_HOVER}
+              className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden"
+            >
               {/* Entire header is clickable to toggle */}
               <button
                 type="button"
@@ -665,37 +722,61 @@ export function LedgerView({
                   </div>
                 </div>
               )}
-            </div>
+            </motion.div>
 
             <div className="lg:col-span-8 grid grid-cols-2 sm:grid-cols-3 gap-3">
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between">
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.22, delay: 0.03, ease: FINPULSE_EASE }}
+                whileHover={CARD_HOVER}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
+              >
                 <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   No of Days
                 </span>
                 <span className="font-mono text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">
                   {summary.totalDays}
                 </span>
-              </div>
+              </motion.div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between">
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.22, delay: 0.06, ease: FINPULSE_EASE }}
+                whileHover={CARD_HOVER}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
+              >
                 <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   No of Expenses Days
                 </span>
                 <span className="font-mono text-2xl font-bold tabular-nums text-rose-600 dark:text-rose-400 mt-1">
                   {summary.expenseDays}
                 </span>
-              </div>
+              </motion.div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between">
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.22, delay: 0.09, ease: FINPULSE_EASE }}
+                whileHover={CARD_HOVER}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
+              >
                 <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   Good Days
                 </span>
                 <span className="font-mono text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
                   {summary.goodDays}
                 </span>
-              </div>
+              </motion.div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between">
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.22, delay: 0.12, ease: FINPULSE_EASE }}
+                whileHover={CARD_HOVER}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
+              >
                 <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   Spent Days
                 </span>
@@ -707,9 +788,15 @@ export function LedgerView({
                     {summary.spentDaysPct}%
                   </span>
                 </div>
-              </div>
+              </motion.div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between">
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.22, delay: 0.15, ease: FINPULSE_EASE }}
+                whileHover={CARD_HOVER}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
+              >
                 <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   {preferences.includeSavingsInPace
                     ? "Salary Usage"
@@ -718,9 +805,15 @@ export function LedgerView({
                 <span className="font-mono text-2xl font-bold tabular-nums text-sky-600 dark:text-sky-400 mt-1">
                   {activeUsagePct}%
                 </span>
-              </div>
+              </motion.div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between">
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.22, delay: 0.18, ease: FINPULSE_EASE }}
+                whileHover={CARD_HOVER}
+                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
+              >
                 <span
                   className={`text-xs font-semibold ${
                     summary.budgetStatus === "OVER_BUDGET"
@@ -751,11 +844,33 @@ export function LedgerView({
                     )}
                   </span>
                 </div>
-              </div>
+              </motion.div>
             </div>
           </div>
+          </div>
+
+          {/* Pre-built Library & Custom Ledger Cards */}
+          <ScopedCardsSection
+            page="ledger"
+            title="Ledger Cards & Daily Budget"
+            analytics={analytics}
+            overall={overall}
+            cycles={cycles}
+            entries={entries}
+            types={types}
+            matrix={matrix}
+            plans={plans}
+            preferences={preferences}
+            widgets={widgets}
+            isDark={isDark}
+            onAddWidget={onAddWidget}
+            onPatchWidget={onPatchWidget}
+            onUpdateWidgets={onUpdateWidgets}
+            onDeleteWidget={onDeleteWidget}
+          />
 
           {/* Middle Row: Type-wise Pivot + Pie + Bar */}
+          <div data-tour="ledger-graphs-section" className="space-y-4">
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             {/* Type-wise Pivot Table */}
             <div className="xl:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden flex flex-col justify-between">
@@ -1392,11 +1507,12 @@ export function LedgerView({
               )}
             </div>
           </div>
+          </div>
         </div>
       )}
 
       {/* Filter Bar — unchanged */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+      <div data-tour="ledger-filter-bar" className="flex flex-wrap items-center justify-between gap-3 pt-2">
         <div className="relative flex-1 min-w-[220px] max-w-md">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
@@ -1647,11 +1763,20 @@ export function LedgerView({
       </div>
 
       {/* Add / Edit Entry Modal — unchanged */}
+      <AnimatePresence>
       {entryModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
+        >
           <motion.div
-            initial={{ opacity: 0, scale: 0.96 }}
-            animate={{ opacity: 1, scale: 1 }}
+            initial={{ opacity: 0, scale: 0.95, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: 8 }}
+            transition={{ duration: 0.18, ease: FINPULSE_EASE }}
             className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
@@ -1754,15 +1879,25 @@ export function LedgerView({
               </div>
             </form>
           </motion.div>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Create / Edit Cycle Modal — unchanged */}
+      <AnimatePresence>
       {cycleModalMode && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
+        >
           <motion.div
-            initial={{ opacity: 0, scale: 0.96 }}
-            animate={{ opacity: 1, scale: 1 }}
+            initial={{ opacity: 0, scale: 0.95, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: 8 }}
+            transition={{ duration: 0.18, ease: FINPULSE_EASE }}
             className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
@@ -1940,15 +2075,25 @@ export function LedgerView({
               </div>
             </form>
           </motion.div>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Close Cycle & Rollover Modal — unchanged */}
+      <AnimatePresence>
       {closeModalOpen && activeCycle && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.16 }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
+        >
           <motion.div
-            initial={{ opacity: 0, scale: 0.96 }}
-            animate={{ opacity: 1, scale: 1 }}
+            initial={{ opacity: 0, scale: 0.95, y: 8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: 8 }}
+            transition={{ duration: 0.18, ease: FINPULSE_EASE }}
             className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
@@ -2049,8 +2194,9 @@ export function LedgerView({
               </div>
             </form>
           </motion.div>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
     </div>
   );
 }

@@ -1,5 +1,11 @@
 import { motion } from 'motion/react';
 import { ArrowRight, BarChart3, CalendarCheck2, Moon, SlidersHorizontal, Sun } from 'lucide-react';
+import {
+  CARD_HOVER,
+  FINPULSE_EASE,
+  LOGO_PULSE_ANIMATE,
+  LOGO_PULSE_TRANSITION,
+} from '../lib/motion';
 
 interface AuthGateProps {
   onSignIn: () => Promise<void>;
@@ -13,32 +19,42 @@ export function AuthGate({ onSignIn, loading, error, isDark, onToggleTheme }: Au
   return (
     <div className="min-h-dvh bg-slate-50 dark:bg-[#090d14] text-slate-900 dark:text-slate-100 flex flex-col justify-between px-4 py-4 sm:px-8">
       <header className="max-w-6xl w-full mx-auto flex items-center justify-between gap-8">
-        <div className="flex items-center gap-1.5 shrink-0">
-          <img
+        <motion.div
+          initial={{ opacity: 0, x: -14 }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={{ duration: 0.28, ease: FINPULSE_EASE }}
+          className="flex items-center gap-1.5 shrink-0"
+        >
+          <motion.img
             src="/android-chrome-512x512.png"
             alt="FinPulse logo"
-            className="w-8 h-8 rounded object-contain shrink-0"
+            animate={LOGO_PULSE_ANIMATE}
+            transition={LOGO_PULSE_TRANSITION}
+            whileHover={{ scale: 1.1, rotate: -4 }}
+            className="w-8 h-8 rounded object-contain shrink-0 will-change-transform"
           />
           <span className="font-display text-base font-bold tracking-tight whitespace-nowrap">
             FinPulse
           </span>
-        </div>
-        <button
+        </motion.div>
+        <motion.button
           type="button"
+          whileHover={{ scale: 1.03 }}
+          whileTap={{ scale: 0.96 }}
           onClick={onToggleTheme}
           aria-label="Toggle color theme"
           className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
           {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           <span>{isDark ? "Light mode" : "Dark mode"}</span>
-        </button>
+        </motion.button>
       </header>
 
       <main className="max-w-5xl w-full mx-auto py-8 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
         <motion.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35 }}
+          transition={{ duration: 0.35, ease: FINPULSE_EASE }}
           className="lg:col-span-7 space-y-6"
         >
           <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400 tracking-wide">
@@ -55,11 +71,13 @@ export function AuthGate({ onSignIn, loading, error, isDark, onToggleTheme }: Au
           </p>
 
           <div className="pt-2 flex flex-col sm:flex-row sm:items-center gap-4">
-            <button
+            <motion.button
               type="button"
+              whileHover={{ scale: 1.02 }}
+              whileTap={{ scale: 0.97 }}
               onClick={onSignIn}
               disabled={loading}
-              className="inline-flex items-center justify-center gap-3 px-6 py-3.5 rounded-xl bg-slate-900 dark:bg-emerald-500 text-white dark:text-slate-950 font-semibold text-sm hover:opacity-95 active:scale-[0.99] transition-all disabled:opacity-60 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-3 px-6 py-3.5 rounded-xl bg-slate-900 dark:bg-emerald-500 text-white dark:text-slate-950 font-semibold text-sm hover:opacity-95 transition-opacity disabled:opacity-60 cursor-pointer whitespace-nowrap"
             >
               <svg
                 className="w-4 h-4 shrink-0"
@@ -73,7 +91,7 @@ export function AuthGate({ onSignIn, loading, error, isDark, onToggleTheme }: Au
               </svg>
               <span>{loading ? "Signing in..." : "Continue with Google"}</span>
               <ArrowRight className="w-4 h-4 shrink-0" />
-            </button>
+            </motion.button>
             <span className="text-xs text-slate-500 dark:text-slate-400">
               Includes pre-loaded salary cycle & To-Do matrix starter workspace
             </span>
@@ -86,13 +104,14 @@ export function AuthGate({ onSignIn, loading, error, isDark, onToggleTheme }: Au
           )}
         </motion.div>
 
-        <motion.div
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.4, delay: 0.08 }}
-          className="lg:col-span-5 space-y-3"
-        >
-          <div className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+        <div className="lg:col-span-5 space-y-3">
+          <motion.div
+            initial={{ opacity: 0, x: 16 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: 0.3, delay: 0.06, ease: FINPULSE_EASE }}
+            whileHover={CARD_HOVER}
+            className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
+          >
             <div className="flex items-start gap-3.5">
               <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shrink-0">
                 <CalendarCheck2 className="w-5 h-5" />
@@ -108,9 +127,15 @@ export function AuthGate({ onSignIn, loading, error, isDark, onToggleTheme }: Au
                 </p>
               </div>
             </div>
-          </div>
+          </motion.div>
 
-          <div className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+          <motion.div
+            initial={{ opacity: 0, x: 16 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: 0.3, delay: 0.13, ease: FINPULSE_EASE }}
+            whileHover={CARD_HOVER}
+            className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
+          >
             <div className="flex items-start gap-3.5">
               <div className="p-2 rounded-lg bg-sky-500/10 text-sky-600 dark:text-sky-400 shrink-0">
                 <BarChart3 className="w-5 h-5" />
@@ -125,9 +150,15 @@ export function AuthGate({ onSignIn, loading, error, isDark, onToggleTheme }: Au
                 </p>
               </div>
             </div>
-          </div>
+          </motion.div>
 
-          <div className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]">
+          <motion.div
+            initial={{ opacity: 0, x: 16 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: 0.3, delay: 0.2, ease: FINPULSE_EASE }}
+            whileHover={CARD_HOVER}
+            className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
+          >
             <div className="flex items-start gap-3.5">
               <div className="p-2 rounded-lg bg-violet-500/10 text-violet-600 dark:text-violet-400 shrink-0">
                 <SlidersHorizontal className="w-5 h-5" />
@@ -143,8 +174,8 @@ export function AuthGate({ onSignIn, loading, error, isDark, onToggleTheme }: Au
                 </p>
               </div>
             </div>
-          </div>
-        </motion.div>
+          </motion.div>
+        </div>
       </main>
 
       <footer className="max-w-6xl w-full mx-auto text-xs text-slate-500 dark:text-slate-500 flex items-center justify-between">

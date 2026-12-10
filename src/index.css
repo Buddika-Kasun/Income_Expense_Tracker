@@ -51,13 +51,69 @@
 
 html,
 body {
+  color-scheme: light;
   overscroll-behavior: none;
   background-color: #f8fafc;
 }
 
 html.dark,
 html.dark body {
+  color-scheme: dark;
   background-color: #090d14;
+}
+
+:root {
+  --scrollbar-track: #f1f5f9;
+  --scrollbar-thumb: #cbd5e1;
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--accent-color, #10b981) 72%, #64748b);
+  --scrollbar-thumb-active: var(--accent-color, #10b981);
+}
+
+html.dark {
+  --scrollbar-track: #0d121c;
+  --scrollbar-thumb: #1e293b;
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--accent-color, #10b981) 70%, #334155);
+  --scrollbar-thumb-active: var(--accent-color, #10b981);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html::-webkit-scrollbar-track,
+body::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 9999px;
+  border: 1.5px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+*::-webkit-scrollbar-thumb:active {
+  background-color: var(--scrollbar-thumb-active);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 #root {

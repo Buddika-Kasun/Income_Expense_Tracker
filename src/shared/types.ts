@@ -1,4 +1,7 @@
 export type TypeNature = 'INCOME' | 'EXPENSE' | 'SAVINGS';
+export type BudgetBucket = 'NEEDS' | 'WANTS' | 'SAVINGS_DEBT';
+export type WidgetPage = 'overview' | 'ledger' | 'analytics';
+export type BudgetRuleStatus = 'ACHIEVED' | 'GOOD' | 'OVER' | 'BAD' | 'NO_DATA';
 export type CycleStatus = 'RUNNING' | 'CLOSED';
 export type ChartVariant = 'bar' | 'stacked_bar' | 'line' | 'area' | 'donut';
 export type ThemeMode = 'dark' | 'light' | 'system';
@@ -18,6 +21,7 @@ export interface SafeCardConfig {
   metric?: string;
   dataset?: string;
   typeId?: number;
+  note?: string;
   // Visual Card Builder fields (whitelisted, zero SQL)
   table?: BuilderTableName;
   field?: string;
@@ -163,6 +167,7 @@ export interface UserPreferences {
   dateFormat: 'yyyy-MMM-dd' | 'dd/MM/yyyy' | 'yyyy-MM-dd' | 'MMM d, yyyy';
   matrixDateFormat: 'MMM -yyyy' | 'MM/yyyy';
   includeSavingsInPace: boolean;
+  hasCompletedTour: boolean;
   activeMonths: string[];
 }
 
@@ -175,6 +180,7 @@ export interface CustomTypeItem {
   icon: string;
   sortOrder: number;
   isActive: boolean;
+  budgetBucket: BudgetBucket | null;
 }
 
 export interface BillingCycleItem {
@@ -237,6 +243,8 @@ export interface DashboardWidgetItem {
   colSpan: number;
   sortOrder: number;
   isVisible: boolean;
+  page: WidgetPage;
+  isPredefined: boolean;
   config: SafeCardConfig & Record<string, unknown>;
 }
 
@@ -308,6 +316,60 @@ export interface SmartInsight {
   metricLabel?: string;
 }
 
+export interface BudgetBucketSummary {
+  bucket: BudgetBucket;
+  label: string;
+  covers: string;
+  targetPct: number;
+  targetAmount: number;
+  actualAmount: number;
+  actualPct: number;
+  variancePct: number;
+  varianceAmount: number;
+  achievementPct: number;
+  status: BudgetRuleStatus;
+  statusLabel: string;
+  entryCount: number;
+  categories: Array<{ typeId: number; name: string; color: string; amount: number }>;
+}
+
+export interface Budget503020Payload {
+  totalIncome: number;
+  totalAllocated: number;
+  unallocatedAmount: number;
+  unallocatedPct: number;
+  achievedCount: number;
+  overallStatus: BudgetRuleStatus;
+  overallLabel: string;
+  buckets: BudgetBucketSummary[];
+}
+
+export interface UserBehaviorInsights {
+  avgTransactionAmount: number;
+  medianTransactionAmount: number;
+  largestExpense: { name: string; amount: number; date: string; typeName: string } | null;
+  weekdaySpend: number;
+  weekendSpend: number;
+  weekdayCount: number;
+  weekendCount: number;
+  weekendSharePct: number;
+  fixedCoveragePct: number;
+  discretionaryRemaining: number;
+  topExpenseCategory: { name: string; amount: number; sharePct: number; color: string } | null;
+  categoryDrift: Array<{
+    typeId: number;
+    name: string;
+    color: string;
+    bucket: BudgetBucket;
+    currentAmount: number;
+    prevAmount: number | null;
+    allTimeAvgPerCycle: number;
+    deltaVsPrevPct: number | null;
+    deltaVsAvgPct: number | null;
+    trend: 'UP' | 'DOWN' | 'FLAT';
+  }>;
+}
+
 export interface CycleAnalyticsPayload {
   cycle: BillingCycleItem;
   summary: {
@@ -319,6 +381,7 @@ export interface CycleAnalyticsPayload {
     savingsRatePct: number;
     totalDays: number;
     expectedCycleDays: number;
+    remainingDaysInCycle: number;
     expenseDays: number;
     goodDays: number;
     goodDaysPct: number;
@@ -329,9 +392,15 @@ export interface CycleAnalyticsPayload {
     variancePct: number;
     varianceAmount: number;
     avgDailyConsumption: number;
+    avgDailyOutflow: number;
+    idealDailySpend: number;
+    safeDailyAllowance: number;
+    dailyAllowanceRemaining: number;
     unpaidMatrixTotal: number;
     projectedClosingBalance: number;
   };
+  budget503020: Budget503020Payload;
+  behavior: UserBehaviorInsights;
   categoryPivot: CategoryPivotRow[];
   typeWiseBreakdown: CategoryPivotRow[];
   dateWiseExpenses: DateExpenseRow[];
@@ -370,6 +439,8 @@ export interface OverallAnalyticsPayload {
   plansTotalTarget: number;
   plansTotalSaved: number;
   plansCompletionPct: number;
+  budget503020: Budget503020Payload;
+  behavior: UserBehaviorInsights;
   overallCategoryPivot: CategoryPivotRow[];
   monthlyTrend: Array<{
     month: string;
@@ -397,3 +468,26 @@ export interface WorkspaceBootstrap {
   analytics: CycleAnalyticsPayload | null;
   overall: OverallAnalyticsPayload;
 }
+
+export type FeedbackCategory = 'BUG' | 'FEATURE' | 'IMPROVEMENT' | 'GENERAL';
+export type FeedbackStatus = 'NEW' | 'REVIEWED' | 'PLANNED' | 'RESOLVED';
+
+export interface UserFeedbackItem {
+  id: number;
+  userId: number;
+  category: FeedbackCategory;
+  rating: number;
+  subject: string;
+  message: string;
+  status: FeedbackStatus;
+  adminNote: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminFeedbackRow extends UserFeedbackItem {
+  userName: string;
+  userEmail: string;
+  userAvatarUrl: string;
+}
+

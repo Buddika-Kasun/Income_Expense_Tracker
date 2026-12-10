@@ -2,20 +2,27 @@ import {
   ArrowLeft,
   ChevronRight,
   Download,
+  MessageSquare,
   Printer,
   RefreshCw,
   Search,
   ShieldCheck,
+  Star,
+  Trash2,
+  X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../lib/api';
 import { formatCurrency, formatDisplayDate, formatMatrixMonthLabel } from '../lib/formatters';
 import { SortButton, SortValue, useTableSort } from '../lib/tableSort';
 import {
+  AdminFeedbackRow,
   AdminSiteReportPayload,
   AdminUserDetailsPayload,
   AdminUserReportRow,
   CustomTypeItem,
+  FeedbackCategory,
+  FeedbackStatus,
   FinancialPlanItem,
   MatrixRowItem,
   UserPreferences,
@@ -37,12 +44,41 @@ type AdminSortKey =
   | 'createdAt';
 
 type DetailTab = 'cycles' | 'entries' | 'matrix' | 'types';
+type AdminSection = 'users' | 'feedbacks';
+
+const FEEDBACK_CATEGORY_LABELS: Record<FeedbackCategory, string> = {
+  FEATURE: 'Feature Request',
+  IMPROVEMENT: 'Improvement',
+  BUG: 'Bug Report',
+  GENERAL: 'General',
+};
+
+const FEEDBACK_STATUS_LABELS: Record<FeedbackStatus, { label: string; className: string }> = {
+  NEW: { label: 'New', className: 'text-sky-600 dark:text-sky-400' },
+  REVIEWED: { label: 'Reviewed', className: 'text-amber-600 dark:text-amber-400' },
+  PLANNED: { label: 'Planned', className: 'text-violet-600 dark:text-violet-400' },
+  RESOLVED: { label: 'Resolved', className: 'text-emerald-600 dark:text-emerald-400' },
+};
 
 export function AdminView({ preferences }: AdminViewProps) {
+  const [adminSection, setAdminSection] = useState<AdminSection>('users');
+
   const [report, setReport] = useState<AdminSiteReportPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+
+  // User Feedbacks state
+  const [feedbacks, setFeedbacks] = useState<AdminFeedbackRow[]>([]);
+  const [feedbacksLoading, setFeedbacksLoading] = useState(false);
+  const [feedbacksError, setFeedbacksError] = useState<string | null>(null);
+  const [feedbackSearch, setFeedbackSearch] = useState('');
+  const [feedbackStatusFilter, setFeedbackStatusFilter] = useState<'ALL' | FeedbackStatus>('ALL');
+  const [feedbackCategoryFilter, setFeedbackCategoryFilter] = useState<'ALL' | FeedbackCategory>('ALL');
+  const [selectedFeedback, setSelectedFeedback] = useState<AdminFeedbackRow | null>(null);
+  const [editStatus, setEditStatus] = useState<FeedbackStatus>('REVIEWED');
+  const [editAdminNote, setEditAdminNote] = useState('');
+  const [savingFeedback, setSavingFeedback] = useState(false);
 
   // User-wise full detail state
   const [selectedUserId, setSelectedUserId] = useState<number | null>(null);
@@ -65,6 +101,19 @@ export function AdminView({ preferences }: AdminViewProps) {
     }
   }, []);
 
+  const loadFeedbacks = useCallback(async () => {
+    setFeedbacksLoading(true);
+    setFeedbacksError(null);
+    try {
+      const data = await apiRequest<{ feedbacks: AdminFeedbackRow[] }>('/api/admin/feedbacks');
+      setFeedbacks(data.feedbacks || []);
+    } catch (err: unknown) {
+      setFeedbacksError(err instanceof Error ? err.message : 'Unable to load user feedbacks');
+    } finally {
+      setFeedbacksLoading(false);
+    }
+  }, []);
+
   const loadUserDetails = useCallback(async (userId: number) => {
     setSelectedUserId(userId);
     setDetailsLoading(true);
@@ -84,7 +133,8 @@ export function AdminView({ preferences }: AdminViewProps) {
 
   useEffect(() => {
     loadReport();
-  }, [loadReport]);
+    loadFeedbacks();
+  }, [loadReport, loadFeedbacks]);
 
   const filteredUsers = useMemo(() => {
     const users = report?.users || [];
@@ -238,6 +288,107 @@ export function AdminView({ preferences }: AdminViewProps) {
     sortDir: typeSortDir,
     toggleSort: toggleTypeSort,
   } = useTableSort(detailTypes, typeAccessors);
+
+  // Feedback filtering & sorting hooks
+  const filteredFeedbacks = useMemo(() => {
+    const q = feedbackSearch.trim().toLowerCase();
+    return feedbacks.filter((f) => {
+      if (feedbackStatusFilter !== 'ALL' && f.status !== feedbackStatusFilter) return false;
+      if (feedbackCategoryFilter !== 'ALL' && f.category !== feedbackCategoryFilter) return false;
+      if (!q) return true;
+      return (
+        f.userName.toLowerCase().includes(q) ||
+        f.userEmail.toLowerCase().includes(q) ||
+        f.subject.toLowerCase().includes(q) ||
+        f.message.toLowerCase().includes(q)
+      );
+    });
+  }, [feedbacks, feedbackSearch, feedbackStatusFilter, feedbackCategoryFilter]);
+
+  const feedbackAccessors = useMemo(
+    () => ({
+      createdAt: (f: AdminFeedbackRow) => f.createdAt,
+      userName: (f: AdminFeedbackRow) => f.userName,
+      category: (f: AdminFeedbackRow) => f.category,
+      rating: (f: AdminFeedbackRow) => f.rating,
+      subject: (f: AdminFeedbackRow) => f.subject,
+      status: (f: AdminFeedbackRow) => f.status,
+    }),
+    []
+  );
+
+  const {
+    sortedRows: sortedFeedbacks,
+    sortKey: fbSortKey,
+    sortDir: fbSortDir,
+    toggleSort: toggleFbSort,
+  } = useTableSort(filteredFeedbacks, feedbackAccessors, 'createdAt', 'desc');
+
+  const openFeedbackModal = (fb: AdminFeedbackRow) => {
+    setSelectedFeedback(fb);
+    setEditStatus(fb.status);
+    setEditAdminNote(fb.adminNote || '');
+  };
+
+  const handleSaveFeedback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedFeedback) return;
+    setSavingFeedback(true);
+    try {
+      await apiRequest(`/api/admin/feedbacks/${selectedFeedback.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          status: editStatus,
+          adminNote: editAdminNote,
+        }),
+      });
+      setSelectedFeedback(null);
+      await loadFeedbacks();
+    } catch (err: unknown) {
+      setFeedbacksError(err instanceof Error ? err.message : 'Unable to update feedback');
+    } finally {
+      setSavingFeedback(false);
+    }
+  };
+
+  const handleDeleteFeedback = async (id: number) => {
+    try {
+      await apiRequest(`/api/admin/feedbacks/${id}`, { method: 'DELETE' });
+      if (selectedFeedback?.id === id) setSelectedFeedback(null);
+      await loadFeedbacks();
+    } catch (err: unknown) {
+      setFeedbacksError(err instanceof Error ? err.message : 'Unable to delete feedback');
+    }
+  };
+
+  const exportFeedbacksCsv = () => {
+    const headers = ['ID', 'Date', 'User', 'Email', 'Category', 'Rating', 'Subject', 'Message', 'Status', 'Admin Note'];
+    const rows = sortedFeedbacks.map((f) => [
+      String(f.id),
+      f.createdAt.slice(0, 10),
+      `"${f.userName.replace(/"/g, '""')}"`,
+      `"${f.userEmail.replace(/"/g, '""')}"`,
+      f.category,
+      String(f.rating),
+      `"${f.subject.replace(/"/g, '""')}"`,
+      `"${f.message.replace(/"/g, '""')}"`,
+      f.status,
+      `"${f.adminNote.replace(/"/g, '""')}"`,
+    ]);
+    const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `finpulse_feedbacks_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const newFeedbackCount = useMemo(
+    () => feedbacks.filter((f) => f.status === 'NEW').length,
+    [feedbacks]
+  );
 
   const exportCsv = () => {
     const headers = [
@@ -965,49 +1116,97 @@ export function AdminView({ preferences }: AdminViewProps) {
             <h1 className="font-display text-lg font-semibold">Admin Site Usage & User Reports</h1>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Click any user to inspect their full pay cycles, ledger entries, matrix obligations,
-            plans, and preferences.
+            Inspect site-wide metrics, user-wise financial records, and submitted user feedbacks.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 no-print">
+          <div className="inline-flex items-center p-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setAdminSection('users')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                adminSection === 'users'
+                  ? 'bg-white dark:bg-[#111827] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              Users & Reports
+            </button>
+            <button
+              type="button"
+              onClick={() => setAdminSection('feedbacks')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                adminSection === 'feedbacks'
+                  ? 'bg-white dark:bg-[#111827] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>
+                User Feedbacks ({feedbacks.length}
+                {newFeedbackCount > 0 ? ` · ${newFeedbackCount} new` : ''})
+              </span>
+            </button>
+          </div>
+
           <button
             type="button"
-            onClick={loadReport}
-            disabled={loading}
+            onClick={() => {
+              loadReport();
+              loadFeedbacks();
+            }}
+            disabled={loading || feedbacksLoading}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-60 whitespace-nowrap"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${loading || feedbacksLoading ? 'animate-spin' : ''}`}
+            />
             <span>Refresh</span>
           </button>
-          <button
-            type="button"
-            onClick={exportCsv}
-            disabled={!report || sortedRows.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Export CSV</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            disabled={!report}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 text-xs font-semibold hover:opacity-95 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>Print Report</span>
-          </button>
+
+          {adminSection === 'users' ? (
+            <>
+              <button
+                type="button"
+                onClick={exportCsv}
+                disabled={!report || sortedRows.length === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                disabled={!report}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 text-xs font-semibold hover:opacity-95 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print Report</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={exportFeedbacksCsv}
+              disabled={sortedFeedbacks.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export Feedbacks CSV</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {error && (
+      {adminSection === 'users' && error && (
         <div className="p-4 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
           {error}
         </div>
       )}
 
-      {report && (
+      {adminSection === 'users' && report && (
         <>
           {/* Site Summary KPI Cards */}
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
@@ -1262,6 +1461,374 @@ export function AdminView({ preferences }: AdminViewProps) {
             </div>
           </div>
         </>
+      )}
+
+      {/* User Feedbacks Management Tab */}
+      {adminSection === 'feedbacks' && (
+        <div className="space-y-5">
+          {feedbacksError && (
+            <div className="p-4 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+              {feedbacksError}
+            </div>
+          )}
+
+          {/* Feedback KPI Summary */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Total Feedbacks</div>
+              <div className="font-mono text-2xl font-bold tabular-nums mt-1">
+                {feedbacks.length}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4">
+              <div className="text-xs text-slate-500 dark:text-slate-400">New / Unreviewed</div>
+              <div className="font-mono text-2xl font-bold tabular-nums text-sky-600 dark:text-sky-400 mt-1">
+                {feedbacks.filter((f) => f.status === 'NEW').length}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Reviewed / Planned</div>
+              <div className="font-mono text-2xl font-bold tabular-nums text-violet-600 dark:text-violet-400 mt-1">
+                {feedbacks.filter((f) => f.status === 'REVIEWED' || f.status === 'PLANNED').length}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Resolved</div>
+              <div className="font-mono text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
+                {feedbacks.filter((f) => f.status === 'RESOLVED').length}
+              </div>
+            </div>
+          </div>
+
+          {/* Search & Filters */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+              <div className="relative flex-1 min-w-[200px] max-w-sm">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={feedbackSearch}
+                  onChange={(e) => setFeedbackSearch(e.target.value)}
+                  placeholder="Search user, subject, or message..."
+                  className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+              </div>
+              <select
+                value={feedbackCategoryFilter}
+                onChange={(e) =>
+                  setFeedbackCategoryFilter(e.target.value as 'ALL' | FeedbackCategory)
+                }
+                aria-label="Filter by category"
+                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs"
+              >
+                <option value="ALL">All Categories</option>
+                <option value="FEATURE">Feature Request</option>
+                <option value="IMPROVEMENT">Improvement</option>
+                <option value="BUG">Bug Report</option>
+                <option value="GENERAL">General</option>
+              </select>
+              <select
+                value={feedbackStatusFilter}
+                onChange={(e) =>
+                  setFeedbackStatusFilter(e.target.value as 'ALL' | FeedbackStatus)
+                }
+                aria-label="Filter by status"
+                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs"
+              >
+                <option value="ALL">All Statuses</option>
+                <option value="NEW">New</option>
+                <option value="REVIEWED">Reviewed</option>
+                <option value="PLANNED">Planned</option>
+                <option value="RESOLVED">Resolved</option>
+              </select>
+            </div>
+
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              Showing {sortedFeedbacks.length} of {feedbacks.length} submissions
+            </span>
+          </div>
+
+          {/* Feedbacks Table */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50">
+                    <th className="py-3 px-4">
+                      <SortButton
+                        label="Date"
+                        active={fbSortKey === 'createdAt'}
+                        direction={fbSortDir}
+                        onClick={() => toggleFbSort('createdAt')}
+                      />
+                    </th>
+                    <th className="py-3 px-3">
+                      <SortButton
+                        label="User"
+                        active={fbSortKey === 'userName'}
+                        direction={fbSortDir}
+                        onClick={() => toggleFbSort('userName')}
+                      />
+                    </th>
+                    <th className="py-3 px-3">
+                      <SortButton
+                        label="Category"
+                        active={fbSortKey === 'category'}
+                        direction={fbSortDir}
+                        onClick={() => toggleFbSort('category')}
+                      />
+                    </th>
+                    <th className="py-3 px-3 text-center">
+                      <SortButton
+                        label="Rating"
+                        align="center"
+                        active={fbSortKey === 'rating'}
+                        direction={fbSortDir}
+                        onClick={() => toggleFbSort('rating')}
+                      />
+                    </th>
+                    <th className="py-3 px-3">
+                      <SortButton
+                        label="Subject & Message"
+                        active={fbSortKey === 'subject'}
+                        direction={fbSortDir}
+                        onClick={() => toggleFbSort('subject')}
+                      />
+                    </th>
+                    <th className="py-3 px-3">
+                      <SortButton
+                        label="Status"
+                        active={fbSortKey === 'status'}
+                        direction={fbSortDir}
+                        onClick={() => toggleFbSort('status')}
+                      />
+                    </th>
+                    <th className="py-3 px-4 text-right no-print">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {sortedFeedbacks.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-slate-500">
+                        {feedbacksLoading
+                          ? 'Loading user feedbacks...'
+                          : 'No user feedback submissions match your filters.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    sortedFeedbacks.map((fb) => {
+                      const st = FEEDBACK_STATUS_LABELS[fb.status] || FEEDBACK_STATUS_LABELS.NEW;
+                      return (
+                        <tr
+                          key={fb.id}
+                          onClick={() => openFeedbackModal(fb)}
+                          className="hover:bg-slate-50 dark:hover:bg-slate-800/30 cursor-pointer align-top"
+                        >
+                          <td className="py-3 px-4 font-mono whitespace-nowrap text-slate-500">
+                            {formatDisplayDate(fb.createdAt.slice(0, 10), preferences.dateFormat)}
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <div className="font-medium text-slate-900 dark:text-slate-100">
+                              {fb.userName}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-500">
+                              {fb.userEmail}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap text-slate-600 dark:text-slate-300">
+                            {FEEDBACK_CATEGORY_LABELS[fb.category] || fb.category}
+                          </td>
+                          <td className="py-3 px-3 text-center font-mono tabular-nums whitespace-nowrap">
+                            <span className="inline-flex items-center gap-1">
+                              <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                              <span>{fb.rating}/5</span>
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 max-w-md">
+                            <div className="font-semibold text-slate-900 dark:text-slate-100">
+                              {fb.subject}
+                            </div>
+                            <div className="text-slate-500 dark:text-slate-400 line-clamp-2 mt-0.5">
+                              {fb.message}
+                            </div>
+                            {fb.adminNote && (
+                              <div className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1 truncate">
+                                Reply: {fb.adminNote}
+                              </div>
+                            )}
+                          </td>
+                          <td className={`py-3 px-3 font-semibold whitespace-nowrap ${st.className}`}>
+                            {st.label}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap no-print">
+                            <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openFeedbackModal(fb);
+                                }}
+                                className="text-emerald-600 dark:text-emerald-400 font-medium hover:underline cursor-pointer"
+                              >
+                                Review
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteFeedback(fb.id);
+                                }}
+                                aria-label={`Delete feedback ${fb.subject}`}
+                                className="p-1 rounded text-slate-400 hover:text-red-500 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile Feedback Cards */}
+            <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/80">
+              {sortedFeedbacks.length === 0 ? (
+                <div className="py-8 px-4 text-center text-xs text-slate-500">
+                  {feedbacksLoading
+                    ? 'Loading user feedbacks...'
+                    : 'No user feedback submissions match your filters.'}
+                </div>
+              ) : (
+                sortedFeedbacks.map((fb) => {
+                  const st = FEEDBACK_STATUS_LABELS[fb.status] || FEEDBACK_STATUS_LABELS.NEW;
+                  return (
+                    <button
+                      key={fb.id}
+                      type="button"
+                      onClick={() => openFeedbackModal(fb)}
+                      className="w-full text-left p-4 space-y-1.5 hover:bg-slate-50 dark:hover:bg-slate-800/30 cursor-pointer"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">
+                          {fb.subject}
+                        </div>
+                        <span className={`text-xs font-semibold shrink-0 ${st.className}`}>
+                          {st.label}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {fb.userName} · {FEEDBACK_CATEGORY_LABELS[fb.category]} · {fb.rating}/5 ·{' '}
+                        {formatDisplayDate(fb.createdAt.slice(0, 10), preferences.dateFormat)}
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
+                        {fb.message}
+                      </p>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Feedback Inspection & Reply Modal */}
+      {selectedFeedback && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+          <div className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  {FEEDBACK_CATEGORY_LABELS[selectedFeedback.category]} ·{' '}
+                  {selectedFeedback.rating}/5 stars ·{' '}
+                  {formatDisplayDate(
+                    selectedFeedback.createdAt.slice(0, 10),
+                    preferences.dateFormat
+                  )}
+                </div>
+                <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white mt-0.5">
+                  {selectedFeedback.subject}
+                </h3>
+                <div className="text-xs text-slate-500 font-mono truncate">
+                  {selectedFeedback.userName} ({selectedFeedback.userEmail})
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedFeedback(null)}
+                aria-label="Close modal"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 text-xs sm:text-sm text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto">
+              {selectedFeedback.message}
+            </div>
+
+            <form onSubmit={handleSaveFeedback} className="space-y-3.5">
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-500">Status</label>
+                <select
+                  value={editStatus}
+                  onChange={(e) => setEditStatus(e.target.value as FeedbackStatus)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                >
+                  <option value="NEW">New</option>
+                  <option value="REVIEWED">Reviewed</option>
+                  <option value="PLANNED">Planned</option>
+                  <option value="RESOLVED">Resolved</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-500">
+                  Admin / Developer Reply Note (visible to the user)
+                </label>
+                <textarea
+                  rows={3}
+                  maxLength={1000}
+                  value={editAdminNote}
+                  onChange={(e) => setEditAdminNote(e.target.value)}
+                  placeholder="Write a status note or reply for the user..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm resize-y"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => handleDeleteFeedback(selectedFeedback.id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-200 dark:border-red-900/50 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete</span>
+                </button>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFeedback(null)}
+                    className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingFeedback}
+                    className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    {savingFeedback ? 'Saving...' : 'Save Update'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

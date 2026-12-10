@@ -9,20 +9,32 @@ import {
   financialPlans,
   fixedCheckoffs,
   fixedMatrixItems,
+  userFeedbacks,
   userPreferences,
   users,
 } from '../db/schema.ts';
-import { DEFAULT_WIDGETS, ensureUserWorkspaceSeeded, seedSampleDataset } from '../db/seed.ts';
 import {
+  DEFAULT_WIDGETS,
+  PREBUILT_ANALYTICS_WIDGETS,
+  PREBUILT_LEDGER_WIDGETS,
+  ensureScopedPredefinedWidgets,
+  ensureUserWorkspaceSeeded,
+  seedSampleDataset,
+} from '../db/seed.ts';
+import {
+  AdminFeedbackRow,
   AdminUserDetailsPayload,
   AdminUserReportRow,
   BillingCycleItem,
   CustomTypeItem,
   CycleEntryItem,
   DevTestAccountSummary,
+  FeedbackCategory,
+  FeedbackStatus,
   FinancialPlanItem,
   MatrixPayload,
   MatrixRowItem,
+  UserFeedbackItem,
   UserPreferences,
 } from '../shared/types.ts';
 import { computeCycleAnalytics, computeOverallAnalytics } from './analytics.ts';
@@ -137,6 +149,7 @@ async function getUserPrefs(userId: number): Promise<UserPreferences> {
       dateFormat: 'yyyy-MMM-dd',
       matrixDateFormat: 'MMM -yyyy',
       includeSavingsInPace: true,
+      hasCompletedTour: false,
       activeMonths: ['Oct -2026', 'Nov -2026', 'Dec -2026'],
     };
   }
@@ -152,6 +165,7 @@ async function getUserPrefs(userId: number): Promise<UserPreferences> {
     dateFormat: p.dateFormat as UserPreferences['dateFormat'],
     matrixDateFormat: p.matrixDateFormat as UserPreferences['matrixDateFormat'],
     includeSavingsInPace: p.includeSavingsInPace,
+    hasCompletedTour: p.hasCompletedTour,
     activeMonths: Array.isArray(p.activeMonths) ? p.activeMonths : ['Oct -2026', 'Nov -2026', 'Dec -2026'],
   };
 }
@@ -199,8 +213,16 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
     const typedEntries = entries as CycleEntryItem[];
     const typedPlans = plans as FinancialPlanItem[];
 
-    // Seamless one-time upgrade if user still has untouched legacy default widgets
-    let finalWidgets = widgets;
+    await ensureScopedPredefinedWidgets(workspaceUserId);
+
+    // Reload widgets if legacy upgrade or predefined catalog additions occurred
+    let finalWidgets = await db
+      .select()
+      .from(dashboardWidgets)
+      .where(eq(dashboardWidgets.userId, workspaceUserId))
+      .orderBy(asc(dashboardWidgets.sortOrder), asc(dashboardWidgets.id));
+
+    const overviewWidgets = finalWidgets.filter((w) => w.page === 'overview');
     const legacyKeys = new Set([
       'kpi_income',
       'kpi_outflow',
@@ -212,27 +234,40 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
       'chart_income_vs_outflow',
     ]);
     if (
-      widgets.length === 8 &&
-      widgets.every((w) => legacyKeys.has(w.widgetKey))
+      overviewWidgets.length === 8 &&
+      overviewWidgets.every((w) => legacyKeys.has(w.widgetKey))
     ) {
-      await db.delete(dashboardWidgets).where(eq(dashboardWidgets.userId, workspaceUserId));
+      await db
+        .delete(dashboardWidgets)
+        .where(and(eq(dashboardWidgets.userId, workspaceUserId), eq(dashboardWidgets.page, 'overview')));
+      await db.insert(dashboardWidgets).values(
+        DEFAULT_WIDGETS.map((w) => ({
+          userId: workspaceUserId,
+          widgetKey: w.widgetKey,
+          kind: w.kind,
+          title: w.title,
+          chartType: w.chartType,
+          colSpan: w.colSpan,
+          sortOrder: w.sortOrder,
+          isVisible: w.isVisible,
+          page: 'overview',
+          isPredefined: true,
+          config: w.config,
+        }))
+      );
       finalWidgets = await db
-        .insert(dashboardWidgets)
-        .values(
-          DEFAULT_WIDGETS.map((w) => ({
-            userId: workspaceUserId,
-            widgetKey: w.widgetKey,
-            kind: w.kind,
-            title: w.title,
-            chartType: w.chartType,
-            colSpan: w.colSpan,
-            sortOrder: w.sortOrder,
-            isVisible: w.isVisible,
-            config: w.config,
-          }))
-        )
-        .returning();
+        .select()
+        .from(dashboardWidgets)
+        .where(eq(dashboardWidgets.userId, workspaceUserId))
+        .orderBy(asc(dashboardWidgets.sortOrder), asc(dashboardWidgets.id));
     }
+
+    // Backfill isPredefined=true on known preset keys if older rows had false
+    const presetOverviewKeys = new Set(DEFAULT_WIDGETS.map((w) => w.widgetKey));
+    const normalizedWidgets = finalWidgets.map((w) => ({
+      ...w,
+      isPredefined: w.isPredefined || (w.page === 'overview' && presetOverviewKeys.has(w.widgetKey)),
+    }));
 
     const selectedCycle =
       (cycleIdParam ? typedCycles.find((c) => c.id === cycleIdParam) : null) ||
@@ -267,7 +302,7 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
       cycles: typedCycles,
       entries: typedEntries,
       matrix,
-      widgets: finalWidgets,
+      widgets: normalizedWidgets,
       plans: typedPlans,
       analytics,
       overall,
@@ -999,7 +1034,7 @@ apiRouter.get('/types', async (req: AuthRequest, res) => {
 apiRouter.post('/types', async (req: AuthRequest, res) => {
   try {
     const userId = getWorkspaceUserId(req);
-    const { kind, name, color, icon } = req.body || {};
+    const { kind, name, color, icon, budgetBucket } = req.body || {};
     if (!name || !['INCOME', 'EXPENSE', 'SAVINGS'].includes(kind)) {
       return res.status(400).json({ error: 'Valid name and nature (INCOME/EXPENSE/SAVINGS) are required.' });
     }
@@ -1007,6 +1042,13 @@ apiRouter.post('/types', async (req: AuthRequest, res) => {
       .select()
       .from(customTypes)
       .where(eq(customTypes.userId, userId));
+
+    const validBucket =
+      budgetBucket === 'NEEDS' || budgetBucket === 'WANTS' || budgetBucket === 'SAVINGS_DEBT'
+        ? budgetBucket
+        : kind === 'SAVINGS'
+          ? 'SAVINGS_DEBT'
+          : null;
 
     const [created] = await db
       .insert(customTypes)
@@ -1018,6 +1060,7 @@ apiRouter.post('/types', async (req: AuthRequest, res) => {
         icon: typeof icon === 'string' && icon.trim() ? icon.trim() : 'Tag',
         sortOrder: existing.length + 1,
         isActive: true,
+        budgetBucket: validBucket,
       })
       .returning();
 
@@ -1032,13 +1075,20 @@ apiRouter.patch('/types/:id', async (req: AuthRequest, res) => {
   try {
     const typeId = Number(req.params.id);
     const userId = getWorkspaceUserId(req);
-    const { name, color, icon, kind, sortOrder, isActive } = req.body || {};
+    const { name, color, icon, kind, sortOrder, isActive, budgetBucket } = req.body || {};
 
     const [existing] = await db
       .select()
       .from(customTypes)
       .where(and(eq(customTypes.id, typeId), eq(customTypes.userId, userId)));
     if (!existing) return res.status(404).json({ error: 'Type not found' });
+
+    const nextBucket =
+      budgetBucket === null
+        ? null
+        : budgetBucket === 'NEEDS' || budgetBucket === 'WANTS' || budgetBucket === 'SAVINGS_DEBT'
+          ? budgetBucket
+          : existing.budgetBucket;
 
     const [updated] = await db
       .update(customTypes)
@@ -1049,6 +1099,7 @@ apiRouter.patch('/types/:id', async (req: AuthRequest, res) => {
         kind: ['INCOME', 'EXPENSE', 'SAVINGS'].includes(kind) ? kind : existing.kind,
         sortOrder: typeof sortOrder === 'number' ? sortOrder : existing.sortOrder,
         isActive: typeof isActive === 'boolean' ? isActive : existing.isActive,
+        budgetBucket: nextBucket,
       })
       .where(and(eq(customTypes.id, typeId), eq(customTypes.userId, userId)))
       .returning();
@@ -1135,6 +1186,10 @@ apiRouter.patch('/preferences', async (req: AuthRequest, res) => {
           typeof body.includeSavingsInPace === 'boolean'
             ? body.includeSavingsInPace
             : current.includeSavingsInPace,
+        hasCompletedTour:
+          typeof body.hasCompletedTour === 'boolean'
+            ? body.hasCompletedTour
+            : current.hasCompletedTour,
         activeMonths: Array.isArray(body.activeMonths) ? body.activeMonths : current.activeMonths,
         updatedAt: new Date(),
       })
@@ -1242,6 +1297,9 @@ function sanitizeWidgetConfig(raw: unknown): Record<string, unknown> {
   if (typeof obj.valueFormat === 'string' && ALLOWED_FORMATS.has(obj.valueFormat)) {
     safe.valueFormat = obj.valueFormat;
   }
+  if (typeof obj.note === 'string') {
+    safe.note = obj.note.trim().slice(0, 160);
+  }
 
   return safe;
 }
@@ -1249,14 +1307,16 @@ function sanitizeWidgetConfig(raw: unknown): Record<string, unknown> {
 apiRouter.post('/widgets', async (req: AuthRequest, res) => {
   try {
     const userId = getWorkspaceUserId(req);
-    const { widgetKey, kind, title, chartType, colSpan, config } = req.body || {};
+    const { widgetKey, kind, title, chartType, colSpan, config, page } = req.body || {};
     if (!kind || !title) {
       return res.status(400).json({ error: 'Widget kind and title are required' });
     }
+    const targetPage =
+      page === 'ledger' || page === 'analytics' || page === 'overview' ? page : 'overview';
     const existing = await db
       .select()
       .from(dashboardWidgets)
-      .where(eq(dashboardWidgets.userId, userId));
+      .where(and(eq(dashboardWidgets.userId, userId), eq(dashboardWidgets.page, targetPage)));
 
     const [created] = await db
       .insert(dashboardWidgets)
@@ -1274,6 +1334,8 @@ apiRouter.post('/widgets', async (req: AuthRequest, res) => {
         colSpan: [1, 2, 3, 4].includes(Number(colSpan)) ? Number(colSpan) : 1,
         sortOrder: existing.length,
         isVisible: true,
+        page: targetPage,
+        isPredefined: false,
         config: sanitizeWidgetConfig(config),
       })
       .returning();
@@ -1285,12 +1347,69 @@ apiRouter.post('/widgets', async (req: AuthRequest, res) => {
   }
 });
 
+apiRouter.patch('/widgets/:id', async (req: AuthRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    const userId = getWorkspaceUserId(req);
+    const { title, chartType, colSpan, isVisible, config, sortOrder } = req.body || {};
+
+    const [existing] = await db
+      .select()
+      .from(dashboardWidgets)
+      .where(and(eq(dashboardWidgets.id, id), eq(dashboardWidgets.userId, userId)));
+    if (!existing) return res.status(404).json({ error: 'Card not found' });
+
+    const nextConfig =
+      config && typeof config === 'object'
+        ? existing.isPredefined
+          ? { ...existing.config, ...sanitizeWidgetConfig(config), source: 'preset', metric: existing.config?.metric, dataset: existing.config?.dataset }
+          : sanitizeWidgetConfig(config)
+        : existing.config;
+
+    const [updated] = await db
+      .update(dashboardWidgets)
+      .set({
+        title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 80) : existing.title,
+        chartType: ['bar', 'stacked_bar', 'line', 'area', 'donut'].includes(chartType)
+          ? chartType
+          : existing.chartType,
+        colSpan: [1, 2, 3, 4].includes(Number(colSpan)) ? Number(colSpan) : existing.colSpan,
+        isVisible: typeof isVisible === 'boolean' ? isVisible : existing.isVisible,
+        sortOrder: typeof sortOrder === 'number' ? sortOrder : existing.sortOrder,
+        config: nextConfig,
+      })
+      .where(and(eq(dashboardWidgets.id, id), eq(dashboardWidgets.userId, userId)))
+      .returning();
+
+    res.json(updated);
+  } catch (error) {
+    console.error('Update widget error:', error);
+    res.status(500).json({ error: 'Failed to update card' });
+  }
+});
+
 apiRouter.delete('/widgets/:id', async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params.id);
+    const userId = getWorkspaceUserId(req);
+    const [existing] = await db
+      .select()
+      .from(dashboardWidgets)
+      .where(and(eq(dashboardWidgets.id, id), eq(dashboardWidgets.userId, userId)));
+    if (!existing) return res.status(404).json({ error: 'Card not found' });
+
+    const isBuiltIn =
+      existing.isPredefined ||
+      (!existing.widgetKey.startsWith('custom_') && existing.config?.source !== 'builder');
+    if (isBuiltIn) {
+      return res.status(403).json({
+        error: 'Predefined cards cannot be permanently deleted. Remove them from the page instead.',
+      });
+    }
+
     await db
       .delete(dashboardWidgets)
-      .where(and(eq(dashboardWidgets.id, id), eq(dashboardWidgets.userId, getWorkspaceUserId(req))));
+      .where(and(eq(dashboardWidgets.id, id), eq(dashboardWidgets.userId, userId)));
     res.json({ ok: true });
   } catch (error) {
     console.error('Delete widget error:', error);
@@ -1301,11 +1420,24 @@ apiRouter.delete('/widgets/:id', async (req: AuthRequest, res) => {
 apiRouter.post('/widgets/reset', async (req: AuthRequest, res) => {
   try {
     const userId = getWorkspaceUserId(req);
-    await db.delete(dashboardWidgets).where(eq(dashboardWidgets.userId, userId));
+    const page =
+      req.body?.page === 'ledger' || req.body?.page === 'analytics' ? req.body.page : 'overview';
+
+    await db
+      .delete(dashboardWidgets)
+      .where(and(eq(dashboardWidgets.userId, userId), eq(dashboardWidgets.page, page)));
+
+    const sourceList =
+      page === 'ledger'
+        ? PREBUILT_LEDGER_WIDGETS
+        : page === 'analytics'
+          ? PREBUILT_ANALYTICS_WIDGETS
+          : DEFAULT_WIDGETS;
+
     const inserted = await db
       .insert(dashboardWidgets)
       .values(
-        DEFAULT_WIDGETS.map((w) => ({
+        sourceList.map((w) => ({
           userId,
           widgetKey: w.widgetKey,
           kind: w.kind,
@@ -1314,6 +1446,8 @@ apiRouter.post('/widgets/reset', async (req: AuthRequest, res) => {
           colSpan: w.colSpan,
           sortOrder: w.sortOrder,
           isVisible: w.isVisible,
+          page,
+          isPredefined: true,
           config: w.config,
         }))
       )
@@ -2033,5 +2167,215 @@ apiRouter.post('/dev/wipe-data', requireDev, async (req: AuthRequest, res) => {
   } catch (error) {
     console.error('Dev wipe data error:', error);
     res.status(500).json({ error: 'Failed to wipe test data' });
+  }
+});
+
+// User Feedback Submission & History
+const ALLOWED_FEEDBACK_CATEGORIES = new Set<FeedbackCategory>([
+  'BUG',
+  'FEATURE',
+  'IMPROVEMENT',
+  'GENERAL',
+]);
+const ALLOWED_FEEDBACK_STATUSES = new Set<FeedbackStatus>([
+  'NEW',
+  'REVIEWED',
+  'PLANNED',
+  'RESOLVED',
+]);
+
+apiRouter.get('/feedback/mine', async (req: AuthRequest, res) => {
+  try {
+    const userId = getWorkspaceUserId(req);
+    const rows = await db
+      .select()
+      .from(userFeedbacks)
+      .where(eq(userFeedbacks.userId, userId))
+      .orderBy(desc(userFeedbacks.createdAt), desc(userFeedbacks.id));
+
+    const formatted: UserFeedbackItem[] = rows.map((r) => ({
+      id: r.id,
+      userId: r.userId,
+      category: (ALLOWED_FEEDBACK_CATEGORIES.has(r.category as FeedbackCategory)
+        ? r.category
+        : 'GENERAL') as FeedbackCategory,
+      rating: r.rating,
+      subject: r.subject,
+      message: r.message,
+      status: (ALLOWED_FEEDBACK_STATUSES.has(r.status as FeedbackStatus)
+        ? r.status
+        : 'NEW') as FeedbackStatus,
+      adminNote: r.adminNote,
+      createdAt: r.createdAt.toISOString(),
+      updatedAt: r.updatedAt.toISOString(),
+    }));
+
+    res.json({ feedbacks: formatted });
+  } catch (error) {
+    console.error('Fetch user feedbacks error:', error);
+    res.status(500).json({ error: 'Failed to load your feedback submissions' });
+  }
+});
+
+apiRouter.post('/feedback', async (req: AuthRequest, res) => {
+  try {
+    const userId = getWorkspaceUserId(req);
+    const { category, rating, subject, message } = req.body || {};
+
+    const cleanSubject = typeof subject === 'string' ? subject.trim().slice(0, 120) : '';
+    const cleanMessage = typeof message === 'string' ? message.trim().slice(0, 2000) : '';
+    if (!cleanSubject || !cleanMessage) {
+      return res.status(400).json({ error: 'Subject and message are required.' });
+    }
+
+    const cleanCategory: FeedbackCategory = ALLOWED_FEEDBACK_CATEGORIES.has(category)
+      ? category
+      : 'GENERAL';
+    const rawRating = Number(rating);
+    const cleanRating =
+      Number.isInteger(rawRating) && rawRating >= 1 && rawRating <= 5 ? rawRating : 5;
+
+    const [created] = await db
+      .insert(userFeedbacks)
+      .values({
+        userId,
+        category: cleanCategory,
+        rating: cleanRating,
+        subject: cleanSubject,
+        message: cleanMessage,
+        status: 'NEW',
+        adminNote: '',
+      })
+      .returning();
+
+    res.status(201).json({
+      id: created.id,
+      userId: created.userId,
+      category: created.category as FeedbackCategory,
+      rating: created.rating,
+      subject: created.subject,
+      message: created.message,
+      status: created.status as FeedbackStatus,
+      adminNote: created.adminNote,
+      createdAt: created.createdAt.toISOString(),
+      updatedAt: created.updatedAt.toISOString(),
+    });
+  } catch (error) {
+    console.error('Create feedback error:', error);
+    res.status(500).json({ error: 'Failed to submit feedback' });
+  }
+});
+
+// Admin Portal: User Feedback Management
+apiRouter.get('/admin/feedbacks', requireAdmin, async (_req: AuthRequest, res) => {
+  try {
+    const rows = await db
+      .select({
+        id: userFeedbacks.id,
+        userId: userFeedbacks.userId,
+        category: userFeedbacks.category,
+        rating: userFeedbacks.rating,
+        subject: userFeedbacks.subject,
+        message: userFeedbacks.message,
+        status: userFeedbacks.status,
+        adminNote: userFeedbacks.adminNote,
+        createdAt: userFeedbacks.createdAt,
+        updatedAt: userFeedbacks.updatedAt,
+        userName: users.name,
+        userEmail: users.email,
+        userAvatarUrl: users.avatarUrl,
+      })
+      .from(userFeedbacks)
+      .leftJoin(users, eq(userFeedbacks.userId, users.id))
+      .orderBy(desc(userFeedbacks.createdAt), desc(userFeedbacks.id));
+
+    const formatted: AdminFeedbackRow[] = rows.map((r) => ({
+      id: r.id,
+      userId: r.userId,
+      category: (ALLOWED_FEEDBACK_CATEGORIES.has(r.category as FeedbackCategory)
+        ? r.category
+        : 'GENERAL') as FeedbackCategory,
+      rating: r.rating,
+      subject: r.subject,
+      message: r.message,
+      status: (ALLOWED_FEEDBACK_STATUSES.has(r.status as FeedbackStatus)
+        ? r.status
+        : 'NEW') as FeedbackStatus,
+      adminNote: r.adminNote,
+      createdAt: r.createdAt.toISOString(),
+      updatedAt: r.updatedAt.toISOString(),
+      userName: r.userName || r.userEmail?.split('@')[0] || 'User',
+      userEmail: r.userEmail || 'unknown',
+      userAvatarUrl: r.userAvatarUrl || '',
+    }));
+
+    res.json({ feedbacks: formatted });
+  } catch (error) {
+    console.error('Admin feedbacks fetch error:', error);
+    res.status(500).json({ error: 'Failed to load user feedbacks' });
+  }
+});
+
+apiRouter.patch('/admin/feedbacks/:id', requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid feedback ID' });
+    }
+    const { status, adminNote } = req.body || {};
+
+    const [existing] = await db
+      .select()
+      .from(userFeedbacks)
+      .where(eq(userFeedbacks.id, id));
+    if (!existing) {
+      return res.status(404).json({ error: 'Feedback not found' });
+    }
+
+    const nextStatus =
+      typeof status === 'string' && ALLOWED_FEEDBACK_STATUSES.has(status as FeedbackStatus)
+        ? status
+        : existing.status;
+    const nextAdminNote =
+      typeof adminNote === 'string' ? adminNote.trim().slice(0, 1000) : existing.adminNote;
+
+    const [updated] = await db
+      .update(userFeedbacks)
+      .set({
+        status: nextStatus,
+        adminNote: nextAdminNote,
+        updatedAt: new Date(),
+      })
+      .where(eq(userFeedbacks.id, id))
+      .returning();
+
+    res.json({
+      ...updated,
+      createdAt: updated.createdAt.toISOString(),
+      updatedAt: updated.updatedAt.toISOString(),
+    });
+  } catch (error) {
+    console.error('Admin update feedback error:', error);
+    res.status(500).json({ error: 'Failed to update feedback' });
+  }
+});
+
+apiRouter.delete('/admin/feedbacks/:id', requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Invalid feedback ID' });
+    }
+    const deleted = await db
+      .delete(userFeedbacks)
+      .where(eq(userFeedbacks.id, id))
+      .returning();
+    if (!deleted[0]) {
+      return res.status(404).json({ error: 'Feedback not found' });
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Admin delete feedback error:', error);
+    res.status(500).json({ error: 'Failed to delete feedback' });
   }
 });
