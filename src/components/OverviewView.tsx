@@ -279,7 +279,7 @@ export function OverviewView({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {/* Overall Workspace Header & Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
