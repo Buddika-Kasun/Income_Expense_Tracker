@@ -599,7 +599,7 @@ export function LedgerView({
     : 0;
 
   return (
-    <div className="space-y-6 relative">
+    <div className="space-y-6 relative min-w-0">
       {/* Sticky top bar — appears after scrolling 20% down */}
       <AnimatePresence>
       {showStickyBar && activeCycle && (
@@ -766,8 +766,8 @@ export function LedgerView({
 
       {/* Per-Ledger Analytics Section */}
       {activeCycle && summary && (
-        <div className="space-y-4">
-          <div data-tour="ledger-pace-section" className="space-y-4">
+        <div className="space-y-4 min-w-0">
+          <div data-tour="ledger-pace-section" className="space-y-4 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2">
               <span className="font-semibold text-slate-900 dark:text-slate-100">
