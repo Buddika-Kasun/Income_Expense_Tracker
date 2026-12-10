@@ -5,10 +5,6 @@ FROM node:24-alpine AS builder
 
 WORKDIR /app
 
-# Accept Railway variables as build args
-ARG VITE_FIREBASE_APPLET_CONFIG
-ENV VITE_FIREBASE_APPLET_CONFIG=$VITE_FIREBASE_APPLET_CONFIG
-
 RUN apk add --no-cache python3 make g++ postgresql-client
 
 COPY package.json package-lock.json ./
@@ -40,7 +36,7 @@ COPY --from=builder /app/vite.config.ts ./vite.config.ts
 COPY --from=builder /app/drizzle ./drizzle
 COPY --from=builder /app/src/db/drizzle.config.ts ./src/db/drizzle.config.ts
 
-# Copy Firebase applet config file (update filename if yours differs)
+# Firebase config — needed at runtime by firebase-admin.ts
 COPY --from=builder /app/firebase-applet-config.json ./firebase-applet-config.json
 
 RUN npm i -g tsx
