@@ -40,6 +40,9 @@ COPY --from=builder /app/vite.config.ts ./vite.config.ts
 COPY --from=builder /app/drizzle ./drizzle
 COPY --from=builder /app/src/db/drizzle.config.ts ./src/db/drizzle.config.ts
 
+# Copy Firebase applet config file (update filename if yours differs)
+COPY --from=builder /app/firebase-applet-config.json ./firebase-applet-config.json
+
 RUN npm i -g tsx
 
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
