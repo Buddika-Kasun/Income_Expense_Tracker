@@ -135,6 +135,7 @@ export const fixedCheckoffs = pgTable(
       .notNull(),
     monthKey: text('month_key').notNull(),
     isPaid: boolean('is_paid').notNull().default(false),
+    isSkipped: boolean('is_skipped').notNull().default(false),
     actualAmount: doublePrecision('actual_amount'),
   },
   (table) => [uniqueIndex('fixed_checkoffs_item_month_uidx').on(table.itemId, table.monthKey)]

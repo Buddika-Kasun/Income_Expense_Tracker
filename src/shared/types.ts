@@ -210,6 +210,7 @@ export interface MatrixCheckoffCell {
   itemId: number;
   monthKey: string;
   isPaid: boolean;
+  isSkipped?: boolean;
   actualAmount: number | null;
 }
 
