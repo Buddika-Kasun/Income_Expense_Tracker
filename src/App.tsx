@@ -64,6 +64,7 @@ import {
 import { MatrixItemDetailView } from "./components/MatrixItemDetailView";
 import { usePullToRefresh } from "./lib/usePullToRefresh";
 import { PullToRefreshSpinner } from "./components/PullToRefreshSpinner";
+import { ConfirmProvider } from "./components/ConfirmDialog";
 
 type ActiveTab =
   | "overview"
@@ -138,6 +139,11 @@ export default function App() {
   const [qeValue, setQeValue] = useState("");
   const [qeTypeId, setQeTypeId] = useState<number>(0);
   const [qeNote, setQeNote] = useState("");
+  const [qeSubmitting, setQeSubmitting] = useState(false);
+  const [qeError, setQeError] = useState<string | null>(null);
+
+  const loadSeqRef = useRef(0);
+  const skipNextCycleEffectRef = useRef(false);
 
   const [importerOpen, setImporterOpen] = useState(false);
   const [importBanner, setImportBanner] = useState<{
@@ -224,13 +230,16 @@ export default function App() {
   }, []);
 
   const loadWorkspace = useCallback(async (cycleId?: number | null) => {
+    const seq = ++loadSeqRef.current;
     setLoadingWorkspace(true);
     setBannerError(null);
     try {
       const qs = cycleId ? `?cycleId=${cycleId}` : "";
       const data = await apiRequest<WorkspaceBootstrap>(`/api/auth/me${qs}`);
+      if (seq !== loadSeqRef.current) return;
       setWorkspace(data);
       if (data.analytics?.cycle.id && !cycleId) {
+        skipNextCycleEffectRef.current = true;
         setSelectedCycleId(data.analytics.cycle.id);
       } else if (!data.analytics && !cycleId) {
         setSelectedCycleId(null);
@@ -244,11 +253,14 @@ export default function App() {
         );
       }
     } catch (err: unknown) {
+      if (seq !== loadSeqRef.current) return;
       setBannerError(
         err instanceof Error ? err.message : "Unable to load workspace",
       );
     } finally {
-      setLoadingWorkspace(false);
+      if (seq === loadSeqRef.current) {
+        setLoadingWorkspace(false);
+      }
     }
   }, []);
 
@@ -291,7 +303,17 @@ export default function App() {
   }, [activeTab, workspace]);
 
   useEffect(() => {
+    if (activeTab !== "matrix") {
+      setMatrixDetailItemId(null);
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
     if (firebaseUser) {
+      if (skipNextCycleEffectRef.current) {
+        skipNextCycleEffectRef.current = false;
+        return;
+      }
       loadWorkspace(selectedCycleId);
     }
   }, [firebaseUser, selectedCycleId, loadWorkspace]);
@@ -337,24 +359,26 @@ export default function App() {
     testUserId: number,
     navigateToOverview = false,
   ) => {
+    setMatrixDetailItemId(null);
     setDevTestAccountId(testUserId);
-    if (selectedCycleId === null) {
-      await loadWorkspace(null);
-    } else {
+    if (selectedCycleId !== null) {
+      skipNextCycleEffectRef.current = true;
       setSelectedCycleId(null);
     }
+    await loadWorkspace(null);
     if (navigateToOverview) {
       setActiveTab("overview");
     }
   };
 
   const handleExitTestAccount = async () => {
+    setMatrixDetailItemId(null);
     setDevTestAccountId(null);
-    if (selectedCycleId === null) {
-      await loadWorkspace(null);
-    } else {
+    if (selectedCycleId !== null) {
+      skipNextCycleEffectRef.current = true;
       setSelectedCycleId(null);
     }
+    await loadWorkspace(null);
   };
 
   const handleUpdatePreferences = async (patch: Partial<UserPreferences>) => {
@@ -443,7 +467,10 @@ export default function App() {
       method: "POST",
       body: JSON.stringify(payload),
     });
-    setSelectedCycleId(created.id);
+    if (selectedCycleId !== created.id) {
+      skipNextCycleEffectRef.current = true;
+      setSelectedCycleId(created.id);
+    }
     await loadWorkspace(created.id);
   };
 
@@ -467,7 +494,28 @@ export default function App() {
       method: "PATCH",
       body: JSON.stringify(payload),
     });
+    if (selectedCycleId !== cycleId) {
+      skipNextCycleEffectRef.current = true;
+      setSelectedCycleId(cycleId);
+    }
     await loadWorkspace(cycleId);
+  };
+
+  const handleDeleteCycle = async (cycleId: number) => {
+    await apiRequest(`/api/cycles/${cycleId}`, { method: "DELETE" });
+    const remainingCycles = (workspace?.cycles || []).filter(
+      (c) => c.id !== cycleId,
+    );
+    const fallbackCycle =
+      remainingCycles.find((c) => c.status === "RUNNING") ||
+      remainingCycles[0] ||
+      null;
+    const nextId = fallbackCycle ? fallbackCycle.id : null;
+    if (selectedCycleId !== nextId) {
+      skipNextCycleEffectRef.current = true;
+      setSelectedCycleId(nextId);
+    }
+    await loadWorkspace(nextId);
   };
 
   const handleCloseCycle = async (
@@ -487,7 +535,10 @@ export default function App() {
       },
     );
     const nextId = res.nextCycle?.id ?? cycleId;
-    setSelectedCycleId(nextId);
+    if (selectedCycleId !== nextId) {
+      skipNextCycleEffectRef.current = true;
+      setSelectedCycleId(nextId);
+    }
     await loadWorkspace(nextId);
   };
 
@@ -518,6 +569,15 @@ export default function App() {
 
   const handleDeleteEntry = async (entryId: number) => {
     await apiRequest(`/api/entries/${entryId}`, { method: "DELETE" });
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const handleBulkDeleteEntries = async (entryIds: number[]) => {
+    if (entryIds.length === 0) return;
+    await apiRequest("/api/entries/bulk-delete", {
+      method: "POST",
+      body: JSON.stringify({ ids: entryIds }),
+    });
     await loadWorkspace(selectedCycleId);
   };
 
@@ -582,6 +642,15 @@ export default function App() {
 
   const handleDeleteMatrixItem = async (itemId: number) => {
     await apiRequest(`/api/matrix/${itemId}`, { method: "DELETE" });
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const handleBulkDeleteMatrixItems = async (itemIds: number[]) => {
+    if (itemIds.length === 0) return;
+    await apiRequest("/api/matrix/bulk-delete", {
+      method: "POST",
+      body: JSON.stringify({ ids: itemIds }),
+    });
     await loadWorkspace(selectedCycleId);
   };
 
@@ -759,6 +828,7 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
+    <ConfirmProvider>
     <div className="min-h-screen bg-slate-50 dark:bg-[#090d14] text-slate-900 dark:text-slate-100 flex">
 
       <PullToRefreshSpinner
@@ -806,7 +876,10 @@ export default function App() {
                   }}
                   whileHover={{ x: 3 }}
                   whileTap={{ scale: 0.98 }}
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => {
+                    if (item.id === "matrix") setMatrixDetailItemId(null);
+                    setActiveTab(item.id);
+                  }}
                   className={`relative w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     active
                       ? "text-white"
@@ -1155,9 +1228,11 @@ export default function App() {
                     }
                     onCreateCycle={handleCreateCycle}
                     onUpdateCycle={handleUpdateCycle}
+                    onDeleteCycle={handleDeleteCycle}
                     onCloseCycle={handleCloseCycle}
                     onSaveEntry={handleSaveEntry}
                     onDeleteEntry={handleDeleteEntry}
+                    onBulkDeleteEntries={handleBulkDeleteEntries}
                     onOpenImporter={() => setImporterOpen(true)}
                     openCycleModalOnMount={requestCycleModal}
                     onCycleModalOpened={() => setRequestCycleModal(false)}
@@ -1194,6 +1269,7 @@ export default function App() {
                             onCreateItem={handleCreateMatrixItem}
                             onUpdateItem={handleUpdateMatrixItem}
                             onDeleteItem={handleDeleteMatrixItem}
+                            onBulkDeleteItems={handleBulkDeleteMatrixItems}
                             onOpenImporter={() => setImporterOpen(true)}
                             onOpenItemDetail={(id) => setMatrixDetailItemId(id)}
                             latestImportBatch={latestMatrixImportBatch}
@@ -1224,6 +1300,7 @@ export default function App() {
                       onCreateItem={handleCreateMatrixItem}
                       onUpdateItem={handleUpdateMatrixItem}
                       onDeleteItem={handleDeleteMatrixItem}
+                      onBulkDeleteItems={handleBulkDeleteMatrixItems}
                       onOpenImporter={() => setImporterOpen(true)}
                       onOpenItemDetail={(id) => setMatrixDetailItemId(id)}
                       latestImportBatch={latestMatrixImportBatch}
@@ -1323,7 +1400,10 @@ export default function App() {
                 ease: FINPULSE_EASE,
               }}
               whileTap={{ scale: 0.9 }}
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => {
+                if (item.id === "matrix") setMatrixDetailItemId(null);
+                setActiveTab(item.id);
+              }}
               className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer min-w-0 ${
                 active
                   ? "text-emerald-600 dark:text-emerald-400"
@@ -1369,6 +1449,7 @@ export default function App() {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                if (qeSubmitting) return;
                 // ← NEW: guard when no cycles exist
                 if (!workspace.cycles.length) {
                   setBannerError(
@@ -1387,17 +1468,27 @@ export default function App() {
                   !qeTypeId
                 )
                   return;
-                await handleSaveEntry(cycleId, {
-                  typeId: qeTypeId,
-                  date: qeDate,
-                  name: qeName.trim(),
-                  value: val,
-                  note: qeNote.trim(),
-                });
-                setQeName("");
-                setQeValue("");
-                setQeNote("");
-                setQuickEntryOpen(false);
+                setQeSubmitting(true);
+                setQeError(null);
+                try {
+                  await handleSaveEntry(cycleId, {
+                    typeId: qeTypeId,
+                    date: qeDate,
+                    name: qeName.trim(),
+                    value: val,
+                    note: qeNote.trim(),
+                  });
+                  setQeName("");
+                  setQeValue("");
+                  setQeNote("");
+                  setQuickEntryOpen(false);
+                } catch (err: unknown) {
+                  setQeError(
+                    err instanceof Error ? err.message : "Failed to save entry",
+                  );
+                } finally {
+                  setQeSubmitting(false);
+                }
               }}
               className="space-y-3.5"
             >
@@ -1474,19 +1565,33 @@ export default function App() {
                 />
               </div>
 
+              {qeError && (
+                <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+                  {qeError}
+                </div>
+              )}
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setQuickEntryOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+                  disabled={qeSubmitting}
+                  onClick={() => {
+                    setQeError(null);
+                    setQuickEntryOpen(false);
+                  }}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
+                  disabled={qeSubmitting}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Save Entry
+                  {qeSubmitting && (
+                    <span className="w-3 h-3 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                  )}
+                  <span>{qeSubmitting ? "Saving..." : "Save Entry"}</span>
                 </button>
               </div>
             </form>
@@ -1518,7 +1623,10 @@ export default function App() {
                   fileName,
                 }),
               });
-              setSelectedCycleId(cycleId);
+              if (selectedCycleId !== cycleId) {
+                skipNextCycleEffectRef.current = true;
+                setSelectedCycleId(cycleId);
+              }
               await loadWorkspace(cycleId);
               if (res.batch) {
                 setImportBanner({
@@ -1564,6 +1672,7 @@ export default function App() {
         />
       )}
     </div>
+    </ConfirmProvider>
     </MotionConfig>
   );
 }

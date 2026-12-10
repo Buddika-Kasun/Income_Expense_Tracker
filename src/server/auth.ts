@@ -58,25 +58,49 @@ export async function getOrCreateUser(
   avatarUrl: string
 ): Promise<DbUserRecord> {
   try {
-    const result = await db
-      .insert(users)
-      .values({
-        uid,
-        email,
-        name,
-        avatarUrl,
-      })
-      .onConflictDoUpdate({
-        target: users.uid,
-        set: {
+    const existingRows = await db
+      .select()
+      .from(users)
+      .where(eq(users.uid, uid))
+      .limit(1);
+
+    let user = existingRows[0];
+    if (!user) {
+      const inserted = await db
+        .insert(users)
+        .values({
+          uid,
           email,
           name,
           avatarUrl,
-        },
-      })
-      .returning();
+        })
+        .onConflictDoUpdate({
+          target: users.uid,
+          set: {
+            email,
+            name,
+            avatarUrl,
+          },
+        })
+        .returning();
+      user = inserted[0];
+    } else if (
+      user.email !== email ||
+      user.name !== name ||
+      user.avatarUrl !== avatarUrl
+    ) {
+      const updated = await db
+        .update(users)
+        .set({
+          email,
+          name,
+          avatarUrl,
+        })
+        .where(eq(users.id, user.id))
+        .returning();
+      user = updated[0] || user;
+    }
 
-    const user = result[0];
     await ensureUserWorkspaceSeeded(user.id);
 
     const { adminEmails, devEmails, adminEnvSet, devEnvSet } = getEnvRoleAllowlists();

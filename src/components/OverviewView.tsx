@@ -33,6 +33,7 @@ import {
   UserPreferences,
 } from "../shared/types";
 import { CardBuilderModal } from "./CardBuilderModal";
+import { useConfirm } from "./ConfirmDialog";
 import { DynamicChartCard } from "./DynamicChartCard";
 
 interface OverviewViewProps {
@@ -93,6 +94,7 @@ export function OverviewView({
   const [editMode, setEditMode] = useState(false);
   const [builderOpen, setBuilderOpen] = useState(false);
   const [editingWidget, setEditingWidget] = useState<DashboardWidgetItem | null>(null);
+  const confirm = useConfirm();
 
   const overviewWidgets = useMemo(
     () =>
@@ -478,7 +480,14 @@ export function OverviewView({
                       {!widget.isPredefined && (
                         <button
                           type="button"
-                          onClick={() => onDeleteWidget(widget.id)}
+                          onClick={async () => {
+                            const ok = await confirm({
+                              title: "Delete Custom Card?",
+                              description: `Are you sure you want to permanently delete "${widget.title}"? This action cannot be undone.`,
+                              confirmText: "Delete Card",
+                            });
+                            if (ok) await onDeleteWidget(widget.id);
+                          }}
                           aria-label="Delete KPI"
                           className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-500 cursor-pointer"
                         >
@@ -519,6 +528,7 @@ export function OverviewView({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                  <th className="py-2 pr-2 font-medium w-8 text-slate-400">#</th>
                   <th className="py-2 font-medium">
                     <SortButton
                       label="Type"
@@ -557,11 +567,14 @@ export function OverviewView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
-                {sortedOverallCategories.map((row) => (
+                {sortedOverallCategories.map((row, idx) => (
                   <tr
                     key={row.typeId}
                     className="hover:bg-slate-50 dark:hover:bg-slate-800/30"
                   >
+                    <td className="py-2.5 pr-2 font-mono tabular-nums text-slate-400">
+                      {idx + 1}
+                    </td>
                     <td className="py-2.5 pr-3">
                       <div className="flex items-center gap-2">
                         <span

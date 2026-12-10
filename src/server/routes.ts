@@ -178,7 +178,7 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
     const workspaceUserId = getWorkspaceUserId(req);
     const cycleIdParam = req.query.cycleId ? Number(req.query.cycleId) : null;
 
-    const [prefs, types, cycles, entries, widgets, plans] = await Promise.all([
+    const [prefs, types, cycles, entries, widgets, plans, recentImportBatches] = await Promise.all([
       getUserPrefs(workspaceUserId),
       db
         .select()
@@ -205,6 +205,12 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
         .from(financialPlans)
         .where(eq(financialPlans.userId, workspaceUserId))
         .orderBy(asc(financialPlans.targetDate), asc(financialPlans.id)),
+      db
+        .select()
+        .from(importBatches)
+        .where(eq(importBatches.userId, workspaceUserId))
+        .orderBy(desc(importBatches.createdAt), desc(importBatches.id))
+        .limit(12),
     ]);
 
     const matrix = await loadMatrixForUser(workspaceUserId, prefs.activeMonths);
@@ -214,14 +220,15 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
     const typedEntries = entries as CycleEntryItem[];
     const typedPlans = plans as FinancialPlanItem[];
 
-    await ensureScopedPredefinedWidgets(workspaceUserId);
+    const insertedScopedWidgets = await ensureScopedPredefinedWidgets(workspaceUserId);
 
-    // Reload widgets if legacy upgrade or predefined catalog additions occurred
-    let finalWidgets = await db
-      .select()
-      .from(dashboardWidgets)
-      .where(eq(dashboardWidgets.userId, workspaceUserId))
-      .orderBy(asc(dashboardWidgets.sortOrder), asc(dashboardWidgets.id));
+    let finalWidgets = insertedScopedWidgets
+      ? await db
+          .select()
+          .from(dashboardWidgets)
+          .where(eq(dashboardWidgets.userId, workspaceUserId))
+          .orderBy(asc(dashboardWidgets.sortOrder), asc(dashboardWidgets.id))
+      : widgets;
 
     const overviewWidgets = finalWidgets.filter((w) => w.page === 'overview');
     const legacyKeys = new Set([
@@ -294,13 +301,6 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
       matrix,
       plans: typedPlans,
     });
-
-    const recentImportBatches = await db
-      .select()
-      .from(importBatches)
-      .where(eq(importBatches.userId, workspaceUserId))
-      .orderBy(desc(importBatches.createdAt), desc(importBatches.id))
-      .limit(12);
 
     res.json({
       user,
@@ -545,6 +545,9 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
 apiRouter.delete('/cycles/:id', async (req: AuthRequest, res) => {
   try {
     const cycleId = Number(req.params.id);
+    if (!Number.isInteger(cycleId) || cycleId <= 0) {
+      return res.status(400).json({ error: 'Invalid cycle ID' });
+    }
     const deleted = await db
       .delete(billingCycles)
       .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, getWorkspaceUserId(req))))
@@ -692,6 +695,30 @@ apiRouter.delete('/entries/:entryId', async (req: AuthRequest, res) => {
   } catch (error) {
     console.error('Delete entry error:', error);
     res.status(500).json({ error: 'Failed to delete entry' });
+  }
+});
+
+apiRouter.post('/entries/bulk-delete', async (req: AuthRequest, res) => {
+  try {
+    const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids: number[] = Array.from(
+      new Set<number>(
+        rawIds
+          .map((id) => Number(id))
+          .filter((id): id is number => Number.isInteger(id) && id > 0),
+      ),
+    );
+    if (ids.length === 0) {
+      return res.status(400).json({ error: 'At least one valid entry ID is required.' });
+    }
+    const deleted = await db
+      .delete(cycleEntries)
+      .where(and(eq(cycleEntries.userId, getWorkspaceUserId(req)), inArray(cycleEntries.id, ids)))
+      .returning({ id: cycleEntries.id });
+    res.json({ ok: true, deletedCount: deleted.length });
+  } catch (error) {
+    console.error('Bulk delete entries error:', error);
+    res.status(500).json({ error: 'Failed to delete selected entries' });
   }
 });
 
@@ -1111,6 +1138,30 @@ apiRouter.delete('/matrix/:itemId', async (req: AuthRequest, res) => {
   } catch (error) {
     console.error('Delete matrix item error:', error);
     res.status(500).json({ error: 'Failed to delete matrix item' });
+  }
+});
+
+apiRouter.post('/matrix/bulk-delete', async (req: AuthRequest, res) => {
+  try {
+    const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids: number[] = Array.from(
+      new Set<number>(
+        rawIds
+          .map((id) => Number(id))
+          .filter((id): id is number => Number.isInteger(id) && id > 0),
+      ),
+    );
+    if (ids.length === 0) {
+      return res.status(400).json({ error: 'At least one valid matrix item ID is required.' });
+    }
+    const deleted = await db
+      .delete(fixedMatrixItems)
+      .where(and(eq(fixedMatrixItems.userId, getWorkspaceUserId(req)), inArray(fixedMatrixItems.id, ids)))
+      .returning({ id: fixedMatrixItems.id });
+    res.json({ ok: true, deletedCount: deleted.length });
+  } catch (error) {
+    console.error('Bulk delete matrix items error:', error);
+    res.status(500).json({ error: 'Failed to delete selected matrix items' });
   }
 });
 
@@ -2595,5 +2646,29 @@ apiRouter.delete('/admin/feedbacks/:id', requireAdmin, async (req: AuthRequest, 
   } catch (error) {
     console.error('Admin delete feedback error:', error);
     res.status(500).json({ error: 'Failed to delete feedback' });
+  }
+});
+
+apiRouter.post('/admin/feedbacks/bulk-delete', requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids: number[] = Array.from(
+      new Set<number>(
+        rawIds
+          .map((id) => Number(id))
+          .filter((id): id is number => Number.isInteger(id) && id > 0),
+      ),
+    );
+    if (ids.length === 0) {
+      return res.status(400).json({ error: 'At least one valid feedback ID is required.' });
+    }
+    const deleted = await db
+      .delete(userFeedbacks)
+      .where(inArray(userFeedbacks.id, ids))
+      .returning({ id: userFeedbacks.id });
+    res.json({ ok: true, deletedCount: deleted.length });
+  } catch (error) {
+    console.error('Admin bulk delete feedbacks error:', error);
+    res.status(500).json({ error: 'Failed to delete selected feedbacks' });
   }
 });

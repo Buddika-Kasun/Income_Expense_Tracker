@@ -42,6 +42,7 @@ import {
   OverallAnalyticsPayload,
   UserPreferences,
 } from '../shared/types';
+import { useConfirm } from './ConfirmDialog';
 
 interface DynamicChartCardProps {
   widget: DashboardWidgetItem;
@@ -90,6 +91,7 @@ export function DynamicChartCard({
   onEdit,
   onDelete,
 }: DynamicChartCardProps) {
+  const confirm = useConfirm();
   const datasetKey = String(widget.config?.dataset || 'daily_velocity');
   const isBuilderCard = widget.config?.source === 'builder';
   const gridStroke = isDark ? 'rgba(148, 163, 184, 0.12)' : 'rgba(15, 23, 42, 0.08)';
@@ -355,7 +357,14 @@ export function DynamicChartCard({
               {!widget.isPredefined && (
                 <button
                   type="button"
-                  onClick={() => onDelete(widget.id)}
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: 'Delete Custom Chart?',
+                      description: `Are you sure you want to permanently delete "${widget.title}"? This action cannot be undone.`,
+                      confirmText: 'Delete Chart',
+                    });
+                    if (ok) await onDelete(widget.id);
+                  }}
                   title="Delete custom card"
                   aria-label="Delete custom card"
                   className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-500 cursor-pointer"

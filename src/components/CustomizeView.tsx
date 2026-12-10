@@ -12,6 +12,7 @@ import {
   UserPreferences,
   UserProfile,
 } from '../shared/types';
+import { useConfirm } from './ConfirmDialog';
 
 interface CustomizeViewProps {
   user: UserProfile;
@@ -53,6 +54,7 @@ export function CustomizeView({
   const [code, setCode] = useState(preferences.currencyCode);
   const [claimingRoles, setClaimingRoles] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
+  const confirm = useConfirm();
 
   const handleAddType = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,7 +76,13 @@ export function CustomizeView({
     }
   };
 
-  const handleDeleteType = async (id: number) => {
+  const handleDeleteType = async (id: number, name: string) => {
+    const ok = await confirm({
+      title: 'Delete Transaction Type?',
+      description: `Are you sure you want to delete "${name}"? Types currently used in ledger entries or matrix items cannot be deleted.`,
+      confirmText: 'Delete Type',
+    });
+    if (!ok) return;
     setTypeError(null);
     try {
       await onDeleteType(id);
@@ -498,7 +506,7 @@ export function CustomizeView({
 
                   <button
                     type="button"
-                    onClick={() => handleDeleteType(t.id)}
+                    onClick={() => handleDeleteType(t.id, t.name)}
                     aria-label={`Delete ${t.name}`}
                     className="p-1.5 rounded border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-red-500 cursor-pointer"
                   >
