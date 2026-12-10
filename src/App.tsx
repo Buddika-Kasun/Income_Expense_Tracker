@@ -12,6 +12,7 @@ import {
   SPRING_PILL,
 } from "./lib/motion";
 import {
+  AlertTriangle,
   BarChart3,
   BookOpen,
   CalendarCheck2,
@@ -48,6 +49,7 @@ import {
   setDevTestAccountId,
 } from "./lib/api";
 import { auth, googleAuthProvider } from "./lib/firebase";
+import { formatCurrency } from "./lib/formatters";
 import {
   BudgetBucket,
   ChartVariant,
@@ -161,6 +163,9 @@ export default function App() {
     isUndoNotice?: boolean;
   } | null>(null);
   const [undoingBatchId, setUndoingBatchId] = useState<number | null>(null);
+  const [dismissedIncomeWarnKey, setDismissedIncomeWarnKey] = useState<
+    string | null
+  >(null);
 
   // ← NEW: flag that asks LedgerView to auto-open its cycle modal
   const [requestCycleModal, setRequestCycleModal] = useState(false);
@@ -1175,6 +1180,100 @@ export default function App() {
             </div>
           )}
 
+          {(() => {
+            const pace = workspace?.analytics?.dailyBudgetPace;
+            const warnLevel = pace?.incomeWarningLevel;
+            if (!workspace?.analytics || !pace || !warnLevel || warnLevel === "NONE") {
+              return null;
+            }
+            const warnKey = `${workspace.analytics.cycle.id}:${warnLevel}`;
+            if (dismissedIncomeWarnKey === warnKey) return null;
+            const isExceeded = warnLevel === "EXCEEDED";
+            return (
+              <div
+                role="alert"
+                className={`p-3.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2.5 no-print ${
+                  isExceeded
+                    ? "border-red-300 dark:border-red-800/70 bg-red-50 dark:bg-red-950/35 text-red-800 dark:text-red-200"
+                    : "border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200"
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    {isExceeded ? (
+                      <>
+                        <strong>Income Ceiling Exceeded:</strong>{" "}
+                        {workspace.analytics.cycle.title} has used{" "}
+                        <strong className="font-mono tabular-nums">
+                          {pace.cycleIncomeUsedPct}%
+                        </strong>{" "}
+                        of total income (
+                        <span className="font-mono tabular-nums">
+                          {formatCurrency(
+                            workspace.analytics.summary.totalOutflow,
+                            workspace.preferences,
+                          )}
+                        </span>{" "}
+                        /{" "}
+                        <span className="font-mono tabular-nums">
+                          {formatCurrency(
+                            workspace.analytics.summary.totalIncome,
+                            workspace.preferences,
+                          )}
+                        </span>
+                        ).
+                      </>
+                    ) : (
+                      <>
+                        <strong>95% Total Income Warning:</strong>{" "}
+                        {workspace.analytics.cycle.title} has reached{" "}
+                        <strong className="font-mono tabular-nums">
+                          {pace.cycleIncomeUsedPct}%
+                        </strong>{" "}
+                        of total income —{" "}
+                        <span className="font-mono tabular-nums font-semibold">
+                          {formatCurrency(
+                            Math.max(0, workspace.analytics.summary.remainingBalance),
+                            workspace.preferences,
+                          )}
+                        </span>{" "}
+                        remaining (98% safe cap:{" "}
+                        <span className="font-mono tabular-nums">
+                          {formatCurrency(pace.safeBudgetCap, workspace.preferences)}
+                        </span>
+                        ).
+                      </>
+                    )}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {activeTab !== "ledger" && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("ledger")}
+                      className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer whitespace-nowrap ${
+                        isExceeded
+                          ? "bg-red-600 text-white"
+                          : "bg-amber-600 text-white"
+                      }`}
+                    >
+                      Review Ledger
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDismissedIncomeWarnKey(warnKey)}
+                    aria-label="Dismiss income warning"
+                    className="p-1 opacity-75 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           <AnimatePresence>
             {importBanner && (
               <motion.div
@@ -1254,6 +1353,7 @@ export default function App() {
                     onResetWidgets={handleResetWidgets}
                     onOpenQuickEntry={() => setQuickEntryOpen(true)}
                     onCreateFirstCycle={handleCreateFirstCycle}
+                    onInspectLedger={() => setActiveTab("ledger")}
                   />
                 )}
 

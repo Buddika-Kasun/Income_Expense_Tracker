@@ -62,6 +62,7 @@ import {
   WidgetPage,
 } from "../shared/types";
 import { useConfirm } from "./ConfirmDialog";
+import { DailyBudgetPaceCard } from "./DailyBudgetPaceCard";
 import { ScopedCardsSection } from "./ScopedCardsSection";
 
 interface LedgerViewProps {
@@ -1019,6 +1020,17 @@ export function LedgerView({
               </motion.div>
             </div>
           </div>
+
+          {analytics && (
+            <DailyBudgetPaceCard
+              analytics={analytics}
+              preferences={preferences}
+              context="ledger"
+              onOpenQuickEntry={openAddEntry}
+              isCollapsed={isHidden("dailyPace")}
+              onToggleCollapse={() => toggleAnalytics("dailyPace")}
+            />
+          )}
           </div>
 
           {/* Pre-built Library & Custom Ledger Cards */}

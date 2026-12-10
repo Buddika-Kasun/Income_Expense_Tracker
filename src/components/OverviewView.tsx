@@ -34,6 +34,7 @@ import {
 } from "../shared/types";
 import { CardBuilderModal } from "./CardBuilderModal";
 import { useConfirm } from "./ConfirmDialog";
+import { DailyBudgetPaceCard } from "./DailyBudgetPaceCard";
 import { DynamicChartCard } from "./DynamicChartCard";
 
 interface OverviewViewProps {
@@ -70,6 +71,7 @@ interface OverviewViewProps {
   onResetWidgets: () => Promise<void>;
   onOpenQuickEntry: () => void;
   onCreateFirstCycle: () => void; // ← NEW
+  onInspectLedger?: () => void;
 }
 
 export function OverviewView({
@@ -90,6 +92,7 @@ export function OverviewView({
   onResetWidgets,
   onOpenQuickEntry,
   onCreateFirstCycle, // ← NEW
+  onInspectLedger,
 }: OverviewViewProps) {
   const [editMode, setEditMode] = useState(false);
   const [builderOpen, setBuilderOpen] = useState(false);
@@ -328,6 +331,15 @@ export function OverviewView({
           )}
         </div>
       </div>
+
+      {/* Highlighted Dynamic Daily Safe Budget Pace Card */}
+      <DailyBudgetPaceCard
+        analytics={analytics}
+        preferences={preferences}
+        context="overview"
+        onOpenQuickEntry={cycles.length > 0 ? onOpenQuickEntry : undefined}
+        onInspectLedger={onInspectLedger}
+      />
 
       {/* Hidden widgets tray in edit mode */}
       <AnimatePresence>

@@ -371,6 +371,30 @@ export interface UserBehaviorInsights {
   }>;
 }
 
+export interface DailyBudgetPace {
+  todayIso: string;
+  safeIncomeRatio: number;
+  warningIncomeRatio: number;
+  safeBudgetCap: number;
+  cycleActiveSpend: number;
+  cycleRemainingSafePool: number;
+  cycleIncomeUsedPct: number;
+  safeBudgetUsedPct: number;
+  incomeWarningLevel: 'NONE' | 'NEAR_LIMIT' | 'EXCEEDED';
+  baselineDailyLimit: number;
+  todayLimit: number;
+  todaySpend: number;
+  todayRemaining: number;
+  todayOverAmount: number;
+  todayUsagePct: number;
+  carryDeltaFromBaseline: number;
+  projectedFutureDailyLimit: number;
+  futureDeltaFromToday: number;
+  remainingDaysIncludingToday: number;
+  remainingDaysAfterToday: number;
+  isCycleClosed: boolean;
+}
+
 export interface CycleAnalyticsPayload {
   cycle: BillingCycleItem;
   summary: {
@@ -400,6 +424,7 @@ export interface CycleAnalyticsPayload {
     unpaidMatrixTotal: number;
     projectedClosingBalance: number;
   };
+  dailyBudgetPace: DailyBudgetPace;
   budget503020: Budget503020Payload;
   behavior: UserBehaviorInsights;
   categoryPivot: CategoryPivotRow[];
