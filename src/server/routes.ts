@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { Router } from 'express';
 import { db } from '../db/index.ts';
 import {
@@ -9,6 +9,7 @@ import {
   financialPlans,
   fixedCheckoffs,
   fixedMatrixItems,
+  importBatches,
   userFeedbacks,
   userPreferences,
   users,
@@ -294,6 +295,13 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
       plans: typedPlans,
     });
 
+    const recentImportBatches = await db
+      .select()
+      .from(importBatches)
+      .where(eq(importBatches.userId, workspaceUserId))
+      .orderBy(desc(importBatches.createdAt), desc(importBatches.id))
+      .limit(12);
+
     res.json({
       user,
       activeTestAccount: req.activeTestAccount ?? null,
@@ -306,6 +314,17 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
       plans: typedPlans,
       analytics,
       overall,
+      importBatches: recentImportBatches.map((b) => ({
+        id: b.id,
+        target: b.target === 'matrix' ? 'matrix' : 'entries',
+        fileName: b.fileName,
+        cycleId: b.cycleId,
+        summary: b.summary,
+        importedCount: b.importedCount,
+        isUndone: b.isUndone,
+        createdAt: b.createdAt.toISOString(),
+        undoneAt: b.undoneAt ? b.undoneAt.toISOString() : null,
+      })),
     });
   } catch (error) {
     console.error('Bootstrap error:', error);
@@ -676,11 +695,15 @@ apiRouter.delete('/entries/:entryId', async (req: AuthRequest, res) => {
   }
 });
 
-// Bulk Sheet Import (entries or To-Do matrix)
+// Bulk Sheet Import (entries or To-Do matrix) with undo batch recording
 apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
   try {
     const userId = getWorkspaceUserId(req);
-    const { target, cycleId, rows, matrixRows, months } = req.body || {};
+    const { target, cycleId, rows, matrixRows, months, fileName } = req.body || {};
+    const cleanFileName =
+      typeof fileName === 'string' && fileName.trim()
+        ? fileName.trim().slice(0, 140)
+        : 'Spreadsheet Import';
 
     const userTypes = await db
       .select()
@@ -704,15 +727,18 @@ apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
 
     if (target === 'matrix' && Array.isArray(matrixRows)) {
       const prefs = await getUserPrefs(userId);
-      const mergedMonths = Array.from(
-        new Set([...prefs.activeMonths, ...(Array.isArray(months) ? months : [])])
-      );
+      const incomingMonths = Array.isArray(months)
+        ? months.map((m) => String(m).trim()).filter(Boolean)
+        : [];
+      const addedMonths = incomingMonths.filter((m) => !prefs.activeMonths.includes(m));
+      const mergedMonths = Array.from(new Set([...prefs.activeMonths, ...incomingMonths]));
       await db
         .update(userPreferences)
         .set({ activeMonths: mergedMonths, updatedAt: new Date() })
         .where(eq(userPreferences.userId, userId));
 
-      let importedCount = 0;
+      const createdItemIds: number[] = [];
+      const createdCheckoffIds: number[] = [];
       for (let i = 0; i < matrixRows.length; i++) {
         const row = matrixRows[i];
         const name = String(row.name || '').trim();
@@ -731,21 +757,58 @@ apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
             sortOrder: 100 + i,
           })
           .returning();
+        createdItemIds.push(item.id);
 
         if (row.checks && typeof row.checks === 'object') {
           for (const [mKey, val] of Object.entries(row.checks)) {
-            await db.insert(fixedCheckoffs).values({
-              userId,
-              itemId: item.id,
-              monthKey: mKey,
-              isPaid: Boolean(val),
-              actualAmount: null,
-            });
+            const [checkoff] = await db
+              .insert(fixedCheckoffs)
+              .values({
+                userId,
+                itemId: item.id,
+                monthKey: mKey,
+                isPaid: Boolean(val),
+                actualAmount: null,
+              })
+              .returning({ id: fixedCheckoffs.id });
+            if (checkoff) createdCheckoffIds.push(checkoff.id);
           }
         }
-        importedCount++;
       }
-      return res.json({ importedCount, target: 'matrix' });
+
+      let batchPayload = null;
+      if (createdItemIds.length > 0 || addedMonths.length > 0) {
+        const [batch] = await db
+          .insert(importBatches)
+          .values({
+            userId,
+            target: 'matrix',
+            fileName: cleanFileName,
+            cycleId: null,
+            summary: `${createdItemIds.length} matrix item${createdItemIds.length === 1 ? '' : 's'} imported`,
+            importedCount: createdItemIds.length,
+            createdEntryIds: [],
+            matrixSnapshot: {
+              createdItemIds,
+              createdCheckoffIds,
+              addedMonths,
+            },
+          })
+          .returning();
+        batchPayload = {
+          id: batch.id,
+          target: 'matrix' as const,
+          fileName: batch.fileName,
+          cycleId: batch.cycleId,
+          summary: batch.summary,
+          importedCount: batch.importedCount,
+          isUndone: batch.isUndone,
+          createdAt: batch.createdAt.toISOString(),
+          undoneAt: null,
+        };
+      }
+
+      return res.json({ importedCount: createdItemIds.length, target: 'matrix', batch: batchPayload });
     }
 
     if (target === 'entries' && Array.isArray(rows) && cycleId) {
@@ -769,7 +832,10 @@ apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
       for (const r of rows) {
         const val = Number(r.value);
         const name = String(r.name || '').trim();
-        const date = String(r.date || cycleRow.startDate).slice(0, 10);
+        const rawDate = typeof r.date === 'string' ? r.date.trim() : '';
+        const date = /^\d{4}-\d{2}-\d{2}/.test(rawDate)
+          ? rawDate.slice(0, 10)
+          : cycleRow.startDate;
         if (!name || !Number.isFinite(val) || val <= 0) continue;
         const t = findOrDefaultType(r.typeName, r.entryKind);
         toInsert.push({
@@ -784,16 +850,168 @@ apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
         });
       }
 
+      let insertedIds: number[] = [];
+      let batchPayload = null;
       if (toInsert.length > 0) {
-        await db.insert(cycleEntries).values(toInsert);
+        const inserted = await db
+          .insert(cycleEntries)
+          .values(toInsert)
+          .returning({ id: cycleEntries.id });
+        insertedIds = inserted.map((x) => x.id);
+
+        const [batch] = await db
+          .insert(importBatches)
+          .values({
+            userId,
+            target: 'entries',
+            fileName: cleanFileName,
+            cycleId: cycleRow.id,
+            summary: `${insertedIds.length} entr${insertedIds.length === 1 ? 'y' : 'ies'} imported into ${cycleRow.title}`,
+            importedCount: insertedIds.length,
+            createdEntryIds: insertedIds,
+            matrixSnapshot: null,
+          })
+          .returning();
+
+        batchPayload = {
+          id: batch.id,
+          target: 'entries' as const,
+          fileName: batch.fileName,
+          cycleId: batch.cycleId,
+          summary: batch.summary,
+          importedCount: batch.importedCount,
+          isUndone: batch.isUndone,
+          createdAt: batch.createdAt.toISOString(),
+          undoneAt: null,
+        };
       }
-      return res.json({ importedCount: toInsert.length, target: 'entries' });
+      return res.json({ importedCount: insertedIds.length, target: 'entries', batch: batchPayload });
     }
 
     return res.status(400).json({ error: 'Invalid import payload' });
   } catch (error) {
     console.error('Import error:', error);
     res.status(500).json({ error: 'Failed to import sheet rows' });
+  }
+});
+
+apiRouter.get('/import/batches', async (req: AuthRequest, res) => {
+  try {
+    const userId = getWorkspaceUserId(req);
+    const rows = await db
+      .select()
+      .from(importBatches)
+      .where(eq(importBatches.userId, userId))
+      .orderBy(desc(importBatches.createdAt), desc(importBatches.id))
+      .limit(15);
+
+    res.json(
+      rows.map((b) => ({
+        id: b.id,
+        target: b.target === 'matrix' ? 'matrix' : 'entries',
+        fileName: b.fileName,
+        cycleId: b.cycleId,
+        summary: b.summary,
+        importedCount: b.importedCount,
+        isUndone: b.isUndone,
+        createdAt: b.createdAt.toISOString(),
+        undoneAt: b.undoneAt ? b.undoneAt.toISOString() : null,
+      }))
+    );
+  } catch (error) {
+    console.error('List import batches error:', error);
+    res.status(500).json({ error: 'Failed to load import history' });
+  }
+});
+
+apiRouter.post('/import/batches/:batchId/undo', async (req: AuthRequest, res) => {
+  try {
+    const userId = getWorkspaceUserId(req);
+    const batchId = Number(req.params.batchId);
+    if (!Number.isFinite(batchId)) {
+      return res.status(400).json({ error: 'Invalid import batch ID' });
+    }
+
+    const [batch] = await db
+      .select()
+      .from(importBatches)
+      .where(and(eq(importBatches.id, batchId), eq(importBatches.userId, userId)));
+
+    if (!batch) {
+      return res.status(404).json({ error: 'Import batch not found' });
+    }
+    if (batch.isUndone) {
+      return res.status(409).json({ error: 'This import has already been undone.' });
+    }
+
+    let removedCount = 0;
+
+    if (batch.target === 'entries') {
+      const entryIds = Array.isArray(batch.createdEntryIds) ? batch.createdEntryIds : [];
+      if (entryIds.length > 0) {
+        const deleted = await db
+          .delete(cycleEntries)
+          .where(and(eq(cycleEntries.userId, userId), inArray(cycleEntries.id, entryIds)))
+          .returning({ id: cycleEntries.id });
+        removedCount = deleted.length;
+      }
+    } else if (batch.target === 'matrix') {
+      const snap = batch.matrixSnapshot;
+      if (snap?.createdCheckoffIds?.length) {
+        await db
+          .delete(fixedCheckoffs)
+          .where(and(eq(fixedCheckoffs.userId, userId), inArray(fixedCheckoffs.id, snap.createdCheckoffIds)));
+      }
+      if (snap?.createdItemIds?.length) {
+        const deletedItems = await db
+          .delete(fixedMatrixItems)
+          .where(and(eq(fixedMatrixItems.userId, userId), inArray(fixedMatrixItems.id, snap.createdItemIds)))
+          .returning({ id: fixedMatrixItems.id });
+        removedCount = deletedItems.length;
+      }
+      if (snap?.addedMonths?.length) {
+        const prefs = await getUserPrefs(userId);
+        const remainingCheckoffs = await db
+          .select({ monthKey: fixedCheckoffs.monthKey })
+          .from(fixedCheckoffs)
+          .where(eq(fixedCheckoffs.userId, userId));
+        const usedMonths = new Set(remainingCheckoffs.map((c) => c.monthKey));
+        const addedSet = new Set(
+          snap.addedMonths.filter((m) => !usedMonths.has(m))
+        );
+        const nextMonths = prefs.activeMonths.filter((m) => !addedSet.has(m));
+        await db
+          .update(userPreferences)
+          .set({ activeMonths: nextMonths, updatedAt: new Date() })
+          .where(eq(userPreferences.userId, userId));
+      }
+    }
+
+    const [updated] = await db
+      .update(importBatches)
+      .set({ isUndone: true, undoneAt: new Date() })
+      .where(and(eq(importBatches.id, batchId), eq(importBatches.userId, userId)))
+      .returning();
+
+    res.json({
+      ok: true,
+      target: batch.target,
+      removedCount,
+      batch: {
+        id: updated.id,
+        target: updated.target === 'matrix' ? 'matrix' : 'entries',
+        fileName: updated.fileName,
+        cycleId: updated.cycleId,
+        summary: updated.summary,
+        importedCount: updated.importedCount,
+        isUndone: updated.isUndone,
+        createdAt: updated.createdAt.toISOString(),
+        undoneAt: updated.undoneAt ? updated.undoneAt.toISOString() : null,
+      },
+    });
+  } catch (error) {
+    console.error('Undo import error:', error);
+    res.status(500).json({ error: 'Failed to undo import batch' });
   }
 });
 
