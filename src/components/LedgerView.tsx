@@ -620,7 +620,7 @@ export function LedgerView({
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -14 }}
           transition={{ duration: 0.2, ease: FINPULSE_EASE }}
-          className="fixed top-14 left-0 right-0 md:left-60 lg:left-64 z-40 no-print bg-white/95 dark:bg-[#090d14]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-2 flex items-center justify-between gap-2"
+          className="fixed top-14 left-0 right-0 md:left-60 lg:left-64 z-30 no-print bg-white/95 dark:bg-[#090d14]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-2 flex items-center justify-between gap-2"
         >
           <div className="min-w-0">
             <div className="font-display text-sm font-semibold truncate">

@@ -972,7 +972,7 @@ export default function App() {
       </aside>
 
       <div className="flex-1 min-w-0 flex flex-col pb-20 md:pb-8">
-        <header className="sticky top-0 z-30 h-14 px-3 sm:px-6 border-b border-slate-200 dark:border-slate-800/80 bg-white/90 dark:bg-[#090d14]/90 backdrop-blur-md grid grid-cols-[1fr_auto_1fr] md:flex md:items-center md:gap-2 no-print">
+        <header className="sticky top-0 z-40 h-14 px-3 sm:px-6 border-b border-slate-200 dark:border-slate-800/80 bg-white/90 dark:bg-[#090d14]/90 backdrop-blur-md grid grid-cols-[1fr_auto_1fr] md:flex md:items-center md:gap-2 no-print">
           <div className="flex items-center min-w-0 justify-self-start">
             <motion.div
               initial={{ opacity: 0, x: -12 }}
