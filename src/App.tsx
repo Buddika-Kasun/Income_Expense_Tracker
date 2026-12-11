@@ -545,6 +545,9 @@ export default function App() {
       createNextCycle: boolean;
       nextTitle: string;
       rolloverBalance: number;
+      closingAction?: 'CARRY_FORWARD' | 'SAVING' | 'NONE';
+      savingAmount?: number;
+      savingTypeId?: number;
     },
   ) => {
     const res = await apiRequest<{ nextCycle?: { id: number } | null }>(
@@ -1590,7 +1593,7 @@ export default function App() {
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
             transition={{ duration: 0.18, ease: FINPULSE_EASE }}
-            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
               Quick Ledger Entry
@@ -1639,10 +1642,10 @@ export default function App() {
                   setQeSubmitting(false);
                 }
               }}
-              className="space-y-3.5"
+              className="space-y-3.5 min-w-0"
             >
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     Date
                   </label>
@@ -1651,10 +1654,10 @@ export default function App() {
                     required
                     value={qeDate}
                     onChange={(e) => setQeDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                   />
                 </div>
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     Amount ({workspace.preferences.currencySymbol})
                   </label>
@@ -1666,12 +1669,12 @@ export default function App() {
                     value={qeValue}
                     onChange={(e) => setQeValue(e.target.value)}
                     placeholder="0.00"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
                   />
                 </div>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Description
                 </label>
@@ -1681,18 +1684,18 @@ export default function App() {
                   value={qeName}
                   onChange={(e) => setQeName(e.target.value)}
                   placeholder="e.g., Groceries, Fuel, Class Income"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Type & Nature
                 </label>
                 <select
                   value={qeTypeId}
                   onChange={(e) => setQeTypeId(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 >
                   {workspace.types.map((t) => (
                     <option key={t.id} value={t.id}>
@@ -1702,7 +1705,7 @@ export default function App() {
                 </select>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Note (Optional)
                 </label>
@@ -1710,7 +1713,7 @@ export default function App() {
                   type="text"
                   value={qeNote}
                   onChange={(e) => setQeNote(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
@@ -1720,7 +1723,7 @@ export default function App() {
                 </div>
               )}
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
                 <button
                   type="button"
                   disabled={qeSubmitting}

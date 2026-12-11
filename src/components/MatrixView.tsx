@@ -23,6 +23,7 @@ import {
   MatrixRowItem,
   UserPreferences,
 } from "../shared/types";
+import { CardInfoButton } from "./CardInfoButton";
 import { useConfirm } from "./ConfirmDialog";
 
 interface MatrixViewProps {
@@ -367,8 +368,11 @@ export function MatrixView({
           whileHover={CARD_HOVER}
           className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
         >
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            Planned Monthly Total
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Planned Monthly Total
+            </div>
+            <CardInfoButton infoKey="matrix_planned_total" iconClassName="w-3 h-3" />
           </div>
           <div className="font-mono text-xl font-bold tabular-nums mt-1">
             {formatCurrency(matrix.plannedMonthlyTotal, preferences)}
@@ -381,15 +385,18 @@ export function MatrixView({
           whileHover={CARD_HOVER}
           className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
         >
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            Paid (
-            {latestMonth
-              ? formatMatrixMonthLabel(
-                  latestMonth,
-                  preferences.matrixDateFormat,
-                )
-              : "Current"}
-            )
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Paid (
+              {latestMonth
+                ? formatMatrixMonthLabel(
+                    latestMonth,
+                    preferences.matrixDateFormat,
+                  )
+                : "Current"}
+              )
+            </div>
+            <CardInfoButton infoKey="matrix_latest_paid" iconClassName="w-3 h-3" />
           </div>
           <div className="font-mono text-xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
             {formatCurrency(latestPaid, preferences)}
@@ -402,15 +409,18 @@ export function MatrixView({
           whileHover={CARD_HOVER}
           className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
         >
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            Unpaid Pending (
-            {latestMonth
-              ? formatMatrixMonthLabel(
-                  latestMonth,
-                  preferences.matrixDateFormat,
-                )
-              : "Current"}
-            )
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Unpaid Pending (
+              {latestMonth
+                ? formatMatrixMonthLabel(
+                    latestMonth,
+                    preferences.matrixDateFormat,
+                  )
+                : "Current"}
+              )
+            </div>
+            <CardInfoButton infoKey="matrix_latest_pending" iconClassName="w-3 h-3" />
           </div>
           <div className="font-mono text-xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-1">
             {formatCurrency(remainingCurrentMonth, preferences)}
@@ -998,7 +1008,7 @@ export function MatrixView({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
             transition={{ duration: 0.18, ease: FINPULSE_EASE }}
-            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
               Add Fixed Recurring Obligation
@@ -1018,9 +1028,9 @@ export function MatrixView({
                 setNewPlanned("");
                 setAddOpen(false);
               }}
-              className="space-y-3.5"
+              className="space-y-3.5 min-w-0"
             >
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Item Name
                 </label>
@@ -1030,10 +1040,10 @@ export function MatrixView({
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="e.g., Home Bills, Fiber Internet, Savings"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Planned Monthly Value ({preferences.currencySymbol})
                 </label>
@@ -1044,17 +1054,17 @@ export function MatrixView({
                   required
                   value={newPlanned}
                   onChange={(e) => setNewPlanned(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
                 />
               </div>
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Category Type
                 </label>
                 <select
                   value={newTypeId}
                   onChange={(e) => setNewTypeId(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 >
                   {types
                     .filter((t) => t.kind !== "INCOME")
@@ -1101,7 +1111,7 @@ export function MatrixView({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
             transition={{ duration: 0.18, ease: FINPULSE_EASE }}
-            className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+            className="w-full max-w-sm max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
               {cellEditor.item.name} ·{" "}
@@ -1128,7 +1138,7 @@ export function MatrixView({
                 );
                 setCellEditor(null);
               }}
-              className="space-y-3"
+              className="space-y-3 min-w-0"
             >
               <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
                 <input
@@ -1141,7 +1151,7 @@ export function MatrixView({
                 <span>Mark as Paid</span>
               </label>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Actual Paid Amount ({preferences.currencySymbol})
                 </label>
@@ -1153,7 +1163,7 @@ export function MatrixView({
                   onChange={(e) =>
                     setCellEditor({ ...cellEditor, actualStr: e.target.value })
                   }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
                 />
               </div>
 

@@ -28,6 +28,7 @@ import {
   WidgetPage,
 } from '../shared/types';
 import { CardBuilderModal } from './CardBuilderModal';
+import { CardInfoButton } from './CardInfoButton';
 import { useConfirm } from './ConfirmDialog';
 import { DynamicChartCard } from './DynamicChartCard';
 
@@ -464,9 +465,17 @@ export function ScopedCardsSection({
                       >
                         <div className="space-y-1">
                           <div className="flex items-start justify-between gap-2">
-                            <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                              {w.title}
-                            </span>
+                            <div className="flex items-center gap-1 min-w-0">
+                              <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                {w.title}
+                              </span>
+                              <CardInfoButton
+                                infoKey={String(w.config?.metric || w.config?.dataset || w.widgetKey)}
+                                title={w.title}
+                                builderConfig={w.config}
+                                iconClassName="w-3 h-3"
+                              />
+                            </div>
                             <span className="text-[10px] font-mono text-slate-400 shrink-0">
                               {w.isPredefined ? 'Pre-built' : 'Custom'}
                             </span>
@@ -608,6 +617,12 @@ export function ScopedCardsSection({
                     <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
                       {widget.title}
                     </span>
+                    <CardInfoButton
+                      infoKey={String(widget.config?.metric || widget.widgetKey)}
+                      title={widget.title}
+                      builderConfig={widget.config}
+                      iconClassName="w-3 h-3"
+                    />
                     {kpi.badge && (
                       <span
                         className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap ${kpi.badge.className}`}

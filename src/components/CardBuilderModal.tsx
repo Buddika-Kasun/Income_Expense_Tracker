@@ -174,7 +174,7 @@ export function CardBuilderModal({
       <motion.div
         initial={{ opacity: 0, scale: 0.96 }}
         animate={{ opacity: 1, scale: 1 }}
-        className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 sm:p-6 space-y-5 shadow-xl"
+        className="w-full max-w-2xl max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-6 space-y-5 shadow-xl"
       >
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -207,18 +207,18 @@ export function CardBuilderModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-4 min-w-0">
           {/* Card Mode & Title */}
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 min-w-0">
             {!isEditingPredefined && (
-              <div className="sm:col-span-5 grid grid-cols-2 gap-2">
+              <div className="sm:col-span-5 grid grid-cols-2 gap-2 min-w-0">
                 <button
                   type="button"
                   onClick={() => {
                     setKind('KPI');
                     setColSpan(1);
                   }}
-                  className={`py-2 rounded-lg border text-xs font-medium cursor-pointer ${
+                  className={`py-2 px-2 rounded-lg border text-xs font-medium cursor-pointer ${
                     kind === 'KPI'
                       ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
                       : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
@@ -232,7 +232,7 @@ export function CardBuilderModal({
                     setKind('CHART');
                     setColSpan(2);
                   }}
-                  className={`py-2 rounded-lg border text-xs font-medium cursor-pointer ${
+                  className={`py-2 px-2 rounded-lg border text-xs font-medium cursor-pointer ${
                     kind === 'CHART'
                       ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
                       : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
@@ -242,7 +242,7 @@ export function CardBuilderModal({
                 </button>
               </div>
             )}
-            <div className={isEditingPredefined ? 'sm:col-span-12' : 'sm:col-span-7'}>
+            <div className={isEditingPredefined ? 'sm:col-span-12 min-w-0' : 'sm:col-span-7 min-w-0'}>
               <label className="block text-xs font-medium text-slate-500 mb-1 sm:hidden">
                 Card Title
               </label>
@@ -251,7 +251,7 @@ export function CardBuilderModal({
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder={`Card title (default: ${autoTitle})`}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
               />
             </div>
           </div>
@@ -259,15 +259,15 @@ export function CardBuilderModal({
           {!isEditingPredefined && (
             <>
               {/* Source Table & Field */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 min-w-0">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     1. Data Source Table
                   </label>
                   <select
                     value={table}
                     onChange={(e) => handleTableChange(e.target.value as BuilderTableName)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                   >
                     {BUILDER_TABLES.map((t) => (
                       <option key={t.table} value={t.table}>
@@ -277,14 +277,14 @@ export function CardBuilderModal({
                   </select>
                 </div>
 
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     2. Field / Metric
                   </label>
                   <select
                     value={currentFieldSpec.key}
                     onChange={(e) => setField(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                   >
                     {schemaSpec.fields.map((f) => (
                       <option key={f.key} value={f.key}>
@@ -294,14 +294,14 @@ export function CardBuilderModal({
                   </select>
                 </div>
 
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     3. Aggregation
                   </label>
                   <select
                     value={aggregation}
                     onChange={(e) => setAggregation(e.target.value as BuilderAggregation)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                   >
                     {AGGREGATION_OPTIONS.map((a) => (
                       <option key={a.value} value={a.value}>
@@ -314,15 +314,15 @@ export function CardBuilderModal({
 
               {/* Filters & Scope */}
               {schemaSpec.supportsKindFilter && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="space-y-1">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 min-w-0">
+                  <div className="space-y-1 min-w-0">
                     <label className="block text-xs font-medium text-slate-500">
                       Filter by Nature
                     </label>
                     <select
                       value={filterKind}
                       onChange={(e) => setFilterKind(e.target.value as 'ALL' | TypeNature)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                      className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                     >
                       <option value="ALL">All Natures</option>
                       <option value="INCOME">Income Only</option>
@@ -331,7 +331,7 @@ export function CardBuilderModal({
                     </select>
                   </div>
 
-                  <div className="space-y-1">
+                  <div className="space-y-1 min-w-0">
                     <label className="block text-xs font-medium text-slate-500">
                       Filter by Type
                     </label>
@@ -340,7 +340,7 @@ export function CardBuilderModal({
                       onChange={(e) =>
                         setFilterTypeId(e.target.value === 'ALL' ? 'ALL' : Number(e.target.value))
                       }
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                      className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                     >
                       <option value="ALL">All Categories</option>
                       {ctx.types.map((t) => (
@@ -351,14 +351,14 @@ export function CardBuilderModal({
                     </select>
                   </div>
 
-                  <div className="space-y-1">
+                  <div className="space-y-1 min-w-0">
                     <label className="block text-xs font-medium text-slate-500">
                       Cycle Scope
                     </label>
                     <select
                       value={scope}
                       onChange={(e) => setScope(e.target.value as 'ALL_CYCLES' | 'ACTIVE_CYCLE')}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                      className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                     >
                       <option value="ALL_CYCLES">All Cycles (Overall)</option>
                       <option value="ACTIVE_CYCLE">Selected Cycle Only</option>
@@ -370,16 +370,16 @@ export function CardBuilderModal({
           )}
 
           {/* Chart & Display Options */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 min-w-0">
             {kind === 'CHART' && (
               <>
                 {!isEditingPredefined && (
-                  <div className="space-y-1">
+                  <div className="space-y-1 min-w-0">
                     <label className="block text-xs font-medium text-slate-500">Group By</label>
                     <select
                       value={groupBy}
                       onChange={(e) => setGroupBy(e.target.value as BuilderGroupBy)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                      className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                     >
                       {schemaSpec.groupOptions
                         .filter((g) => g.key !== 'none')
@@ -392,12 +392,12 @@ export function CardBuilderModal({
                   </div>
                 )}
 
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">Chart Style</label>
                   <select
                     value={chartType}
                     onChange={(e) => setChartType(e.target.value as ChartVariant)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                   >
                     <option value="bar">Bar Chart</option>
                     <option value="line">Line Chart</option>
@@ -408,12 +408,12 @@ export function CardBuilderModal({
               </>
             )}
 
-            <div className="space-y-1">
+            <div className="space-y-1 min-w-0">
               <label className="block text-xs font-medium text-slate-500">Grid Width</label>
               <select
                 value={colSpan}
                 onChange={(e) => setColSpan(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
               >
                 <option value={1}>1 Column</option>
                 <option value={2}>2 Columns</option>
@@ -422,7 +422,7 @@ export function CardBuilderModal({
               </select>
             </div>
 
-            <div className={kind === 'KPI' ? 'sm:col-span-2 space-y-1' : 'space-y-1'}>
+            <div className={kind === 'KPI' ? 'sm:col-span-2 space-y-1 min-w-0' : 'space-y-1 min-w-0'}>
               <label className="block text-xs font-medium text-slate-500">
                 Custom Note / Label (Optional)
               </label>
@@ -432,7 +432,7 @@ export function CardBuilderModal({
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="Optional note shown under this card"
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
               />
             </div>
           </div>

@@ -13,11 +13,13 @@ import {
 import { formatCurrency, formatDisplayDate } from '../lib/formatters';
 import { CARD_HOVER, FINPULSE_EASE } from '../lib/motion';
 import { CycleAnalyticsPayload, UserPreferences } from '../shared/types';
+import { CardInfoButton } from './CardInfoButton';
 
 interface DailyBudgetPaceCardProps {
   analytics: CycleAnalyticsPayload;
   preferences: UserPreferences;
   context?: 'overview' | 'ledger';
+  dataTour?: string;
   onOpenQuickEntry?: () => void;
   onInspectLedger?: () => void;
   isCollapsed?: boolean;
@@ -99,6 +101,7 @@ export function DailyBudgetPaceCard({
   analytics,
   preferences,
   context = 'overview',
+  dataTour,
   onOpenQuickEntry,
   onInspectLedger,
   isCollapsed = false,
@@ -172,6 +175,7 @@ export function DailyBudgetPaceCard({
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.24, ease: FINPULSE_EASE }}
       whileHover={isCollapsed ? undefined : CARD_HOVER}
+      data-tour={dataTour}
       aria-label="Daily Smart Budget Limit"
       className={`w-full max-w-full min-w-0 overflow-hidden rounded-xl border ${
         isCollapsed ? 'px-3.5 py-3 sm:px-5 sm:py-3.5' : 'p-3.5 sm:p-5 space-y-4'
@@ -195,11 +199,12 @@ export function DailyBudgetPaceCard({
           }
           className={`space-y-1 min-w-0 w-full sm:w-auto flex-1 ${onToggleCollapse ? 'cursor-pointer select-none' : ''}`}
         >
-          <div className="flex items-center gap-2 flex-wrap min-w-0">
+          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
             <Gauge className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <h2 className="font-display text-sm sm:text-base font-semibold text-slate-900 dark:text-white">
               Daily Smart Budget Limit
             </h2>
+            <CardInfoButton infoKey="daily_budget_pace" />
           </div>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 min-w-0">
             <span className="font-medium text-slate-700 dark:text-slate-200 truncate max-w-full">
@@ -218,12 +223,18 @@ export function DailyBudgetPaceCard({
           </div>
 
           {isCollapsed && (
-            <div className="pt-2 flex items-baseline flex-wrap gap-x-2 gap-y-1 text-xs sm:text-sm">
-              <span className="font-medium text-slate-600 dark:text-slate-300">
+            <div
+              className={`mt-2.5 flex w-full items-baseline justify-between flex-wrap gap-x-2.5 gap-y-1 px-3.5 py-2.5 rounded-2xl border sm:inline-flex sm:w-auto sm:justify-start ${
+                isOverToday
+                  ? 'border-red-500/30 bg-red-500/10 dark:bg-red-500/15'
+                  : 'border-emerald-500/30 bg-emerald-500/10 dark:bg-emerald-500/15'
+              }`}
+            >
+              <span className="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200">
                 {isOverToday ? 'Over Today:' : 'Remaining Today:'}
               </span>
               <strong
-                className={`font-mono tabular-nums sm:text-base font-bold ${
+                className={`font-mono tabular-nums text-lg sm:text-xl font-bold tracking-tight ${
                   isOverToday
                     ? 'text-red-600 dark:text-red-400'
                     : 'text-emerald-600 dark:text-emerald-400'
@@ -233,7 +244,7 @@ export function DailyBudgetPaceCard({
                   amount={isOverToday ? pace.todayOverAmount : pace.todayRemaining}
                   preferences={preferences}
                   prefix={isOverToday ? '+' : ''}
-                  mobileIntClass="text-[17px]"
+                  mobileIntClass="text-[20px]"
                 />
               </strong>
             </div>
@@ -299,9 +310,9 @@ export function DailyBudgetPaceCard({
       {!isCollapsed && (
         <>
           {/* 4-Column Dynamic Rollover Metrics Strip (2 cols on mobile with small currency & floored ints) */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 lg:divide-x divide-slate-200/80 dark:divide-slate-800/80 border-y border-slate-200/80 dark:border-slate-800/80 py-3 min-w-0">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-y-2.5 lg:gap-y-0 lg:gap-x-3 border-y border-slate-200/80 dark:border-slate-800/80 py-3 min-w-0">
             {/* 1. Today's Limit */}
-            <div className="min-w-0 pr-2.5 pb-3 sm:pr-4 lg:pb-0 space-y-1">
+            <div className="min-w-0 pr-2.5 pb-3 border-b border-slate-200/70 dark:border-slate-800/70 sm:pr-4 lg:border-b-0 lg:pb-0 lg:pr-3 space-y-1 flex flex-col justify-center">
               <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
                 {pace.isCycleClosed ? 'Final Day Limit' : "Today's Usage Limit"}
               </div>
@@ -349,7 +360,7 @@ export function DailyBudgetPaceCard({
             </div>
 
             {/* 2. Current Today Usage */}
-            <div className="min-w-0 pl-2.5 pb-3 border-l border-slate-200/70 dark:border-slate-800/70 sm:pl-4 lg:border-l-0 lg:pb-0 lg:px-4 space-y-1">
+            <div className="min-w-0 pl-2.5 pb-3 border-b border-l border-slate-200/70 dark:border-slate-800/70 sm:pl-4 lg:border-b-0 lg:pb-0 lg:px-3 space-y-1 flex flex-col justify-center">
               <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
                 {pace.isCycleClosed ? 'Final Day Spend' : 'Used Today'}
               </div>
@@ -365,12 +376,18 @@ export function DailyBudgetPaceCard({
             </div>
 
             {/* 3. Remaining Today or Over Amount */}
-            <div className="min-w-0 pr-2.5 pt-3 border-t border-slate-200/70 dark:border-slate-800/70 sm:pr-4 lg:border-t-0 lg:pt-0 lg:px-4 space-y-1">
-              <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
+            <div
+              className={`min-w-0 px-2.5 py-2 sm:px-3.5 sm:py-2.5 lg:px-4 lg:py-2.5 rounded-2xl space-y-1 flex flex-col justify-center ${
+                isOverToday
+                  ? 'bg-red-500/[0.08] dark:bg-red-500/[0.11]'
+                  : 'bg-emerald-500/[0.08] dark:bg-emerald-500/[0.11]'
+              }`}
+            >
+              <div className="text-[11px] sm:text-xs font-semibold text-slate-700 dark:text-slate-200">
                 {isOverToday ? 'Over Daily Limit' : 'Remaining Today'}
               </div>
               <div
-                className={`font-mono sm:text-xl xl:text-2xl font-bold tabular-nums break-words ${
+                className={`font-mono sm:text-2xl xl:text-[26px] font-bold tabular-nums break-words ${
                   isOverToday
                     ? 'text-red-600 dark:text-red-400'
                     : 'text-emerald-600 dark:text-emerald-400'
@@ -380,6 +397,7 @@ export function DailyBudgetPaceCard({
                   amount={isOverToday ? pace.todayOverAmount : pace.todayRemaining}
                   preferences={preferences}
                   prefix={isOverToday ? '+' : ''}
+                  mobileIntClass="text-lg"
                 />
               </div>
               <div className="text-[10px] sm:text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
@@ -392,7 +410,7 @@ export function DailyBudgetPaceCard({
             </div>
 
             {/* 4. Future Days Adjustment */}
-            <div className="min-w-0 pl-2.5 pt-3 border-t border-l border-slate-200/70 dark:border-slate-800/70 sm:pl-4 lg:border-t-0 lg:border-l-0 lg:pt-0 lg:pl-4 space-y-1">
+            <div className="min-w-0 pl-3 py-2 sm:pl-4 lg:py-0 lg:pl-2 space-y-1 flex flex-col justify-center">
               <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
                 {pace.isCycleClosed
                   ? 'Safe Pool Closing'

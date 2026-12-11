@@ -474,7 +474,18 @@ apiRouter.patch('/cycles/:id', async (req: AuthRequest, res) => {
 apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
   try {
     const cycleId = Number(req.params.id);
-    const { endDate, createNextCycle, nextTitle, rolloverBalance } = req.body || {};
+    if (!Number.isInteger(cycleId) || cycleId <= 0) {
+      return res.status(400).json({ error: 'Invalid cycle ID' });
+    }
+    const {
+      endDate,
+      createNextCycle,
+      nextTitle,
+      rolloverBalance,
+      closingAction,
+      savingAmount,
+      savingTypeId,
+    } = req.body || {};
     const userId = getWorkspaceUserId(req);
 
     const existing = await db
@@ -487,6 +498,71 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
     }
 
     const closeDate = String(endDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+
+    const resolvedAction: 'CARRY_FORWARD' | 'SAVING' | 'NONE' =
+      closingAction === 'SAVING' || closingAction === 'CARRY_FORWARD' || closingAction === 'NONE'
+        ? closingAction
+        : typeof rolloverBalance === 'number' && rolloverBalance > 0
+          ? 'CARRY_FORWARD'
+          : 'NONE';
+
+    const userTypes = await db
+      .select()
+      .from(customTypes)
+      .where(eq(customTypes.userId, userId))
+      .orderBy(asc(customTypes.sortOrder), asc(customTypes.id));
+
+    if (resolvedAction === 'SAVING') {
+      const requestedAmt =
+        typeof savingAmount === 'number' && Number.isFinite(savingAmount)
+          ? savingAmount
+          : typeof rolloverBalance === 'number' && Number.isFinite(rolloverBalance)
+            ? rolloverBalance
+            : 0;
+      const roundedSaving = Math.round(requestedAmt * 100) / 100;
+
+      if (roundedSaving > 0) {
+        let targetSavingType =
+          savingTypeId !== undefined && savingTypeId !== null
+            ? userTypes.find((t) => t.id === Number(savingTypeId) && t.kind === 'SAVINGS')
+            : undefined;
+
+        if (!targetSavingType) {
+          targetSavingType =
+            userTypes.find((t) => t.kind === 'SAVINGS' && t.name.toLowerCase().includes('saving')) ||
+            userTypes.find((t) => t.kind === 'SAVINGS');
+        }
+
+        if (!targetSavingType) {
+          const [createdType] = await db
+            .insert(customTypes)
+            .values({
+              userId,
+              name: 'Savings',
+              kind: 'SAVINGS',
+              icon: 'PiggyBank',
+              color: '#0ea5e9',
+              budgetBucket: 'SAVINGS_DEBT',
+              sortOrder: userTypes.length + 1,
+              isActive: true,
+            })
+            .returning();
+          targetSavingType = createdType;
+        }
+
+        await db.insert(cycleEntries).values({
+          userId,
+          cycleId,
+          typeId: targetSavingType.id,
+          entryKind: 'SAVINGS',
+          date: closeDate,
+          name: 'Cycle Closing Savings',
+          value: roundedSaving,
+          note: `Saved remaining balance on close of ${existing[0].title}`,
+        });
+      }
+    }
+
     const [updated] = await db
       .update(billingCycles)
       .set({
@@ -518,11 +594,11 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
         .returning();
       createdNext = nextCycle;
 
-      if (typeof rolloverBalance === 'number' && rolloverBalance > 0) {
-        const userTypes = await db
-          .select()
-          .from(customTypes)
-          .where(eq(customTypes.userId, userId));
+      if (
+        resolvedAction === 'CARRY_FORWARD' &&
+        typeof rolloverBalance === 'number' &&
+        rolloverBalance > 0
+      ) {
         const incomeType =
           userTypes.find((t) => t.kind === 'INCOME' && t.name === 'Others') ||
           userTypes.find((t) => t.kind === 'INCOME');
