@@ -42,6 +42,7 @@ import {
   OverallAnalyticsPayload,
   UserPreferences,
 } from '../shared/types';
+import { CardInfoButton } from './CardInfoButton';
 import { useConfirm } from './ConfirmDialog';
 
 interface DynamicChartCardProps {
@@ -272,10 +273,15 @@ export function DynamicChartCard({
       className={`${spanClass} rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 flex flex-col gap-4`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
+        <div className="min-w-0 flex items-center gap-1.5">
           <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
             {widget.title}
           </h3>
+          <CardInfoButton
+            infoKey={isBuilderCard ? undefined : datasetKey}
+            title={widget.title}
+            builderConfig={widget.config}
+          />
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">

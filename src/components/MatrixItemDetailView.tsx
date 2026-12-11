@@ -366,7 +366,7 @@ export function MatrixItemDetailView({
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
               transition={{ duration: 0.18, ease: FINPULSE_EASE }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+              className="w-full max-w-sm max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 shadow-xl"
             >
               <h3 className="font-display text-base font-semibold">
                 {item.name} ·{" "}
@@ -388,7 +388,7 @@ export function MatrixItemDetailView({
                   );
                   setEditor(null);
                 }}
-                className="space-y-3"
+                className="space-y-3 min-w-0"
               >
                 <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
                   <input
@@ -400,7 +400,7 @@ export function MatrixItemDetailView({
                   />
                   <span>Mark as Paid</span>
                 </label>
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     Actual Paid Amount ({preferences.currencySymbol})
                   </label>
@@ -412,7 +412,7 @@ export function MatrixItemDetailView({
                     onChange={(e) =>
                       setEditor({ ...editor, actualStr: e.target.value })
                     }
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
                   />
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2">

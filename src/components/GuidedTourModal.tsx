@@ -7,6 +7,7 @@ import {
   CalendarCheck2,
   Compass,
   Filter,
+  Gauge,
   HelpCircle,
   LayoutDashboard,
   ListChecks,
@@ -56,6 +57,10 @@ const TOUR_STEPS: TourStep[] = [
         label: 'Live Visual Highlights',
         detail: 'Each step automatically switches screens and highlights the key button or section.',
       },
+      {
+        label: 'Clickable (i) Info on Any Card',
+        detail: 'See a small "i" button on any card or graph? Tap it anytime to read what the card measures, how it is calculated, and tips.',
+      },
     ],
     icon: Compass,
   },
@@ -84,13 +89,37 @@ const TOUR_STEPS: TourStep[] = [
     icon: Menu,
   },
   {
+    id: 'daily-budget-limit',
+    tab: 'overview',
+    tabLabel: 'Daily Smart Budget',
+    targetSelector: '[data-tour="daily-budget-card"]',
+    title: 'Daily Smart Budget Limit (Live Rollover)',
+    summary:
+      'Your real-time daily spending guardrail updates every day based on 98% of your cycle income (keeping a 2% safety buffer) and how much you actually spend:',
+    highlights: [
+      {
+        label: '98% Safe Budget & Rollover',
+        detail: 'Leftover allowance from today automatically carries forward to boost tomorrow. Overspending today trims future daily limits so you stay within your cycle income.',
+      },
+      {
+        label: '95% & 100% Income Alerts',
+        detail: 'FinPulse highlights warning and danger banners when cycle spending approaches 95% or reaches 100% of total income.',
+      },
+      {
+        label: 'Compact Mode & Info (i)',
+        detail: 'When tucked/hidden (default on Ledger), your Remaining Today amount stays highlighted right in the bar. Tap (i) for exact calculation details.',
+      },
+    ],
+    icon: Gauge,
+  },
+  {
     id: 'overview-controls',
     tab: 'overview',
     tabLabel: 'Overview',
     targetSelector: '[data-tour="overview-toolbar"], [data-tour="create-first-cycle"]',
-    title: 'Overview Buttons: Create Card & Layout',
+    title: 'Overview Buttons: Create Card, Layout & Card Info',
     summary:
-      'Your Overview tab aggregates all cycles, obligations, and goals. Use the highlighted toolbar buttons to shape your dashboard:',
+      'Your Overview tab aggregates all cycles, obligations, and goals. Use the highlighted toolbar buttons and card info icons to shape your dashboard:',
     highlights: [
       {
         label: 'Create First Cycle',
@@ -99,6 +128,10 @@ const TOUR_STEPS: TourStep[] = [
       {
         label: 'Customize Layout & Create Card',
         detail: 'Reorder/resize widgets, switch chart types inline, or click Create Card to build custom KPI/chart cards without SQL.',
+      },
+      {
+        label: 'Small (i) Info Icon on Every Card',
+        detail: 'Tap the small (i) button on any KPI tile, table, or chart card anywhere in the app to inspect its meaning and formula.',
       },
     ],
     icon: LayoutDashboard,
@@ -176,13 +209,17 @@ const TOUR_STEPS: TourStep[] = [
     tab: 'ledger',
     tabLabel: 'Ledger · Pace',
     targetSelector: '[data-tour="ledger-pace-section"]',
-    title: 'Ledger Summary, Good Days & Pace Mode',
+    title: 'Ledger Daily Pace, Summary & Good Days',
     summary:
-      'At the top of each Ledger, FinPulse turns your entries into live discipline and budget-pace metrics:',
+      'At the top of each Ledger, FinPulse highlights what you can still spend today alongside live discipline and budget-pace cards:',
     highlights: [
       {
+        label: 'Daily Smart Budget (Starts Hidden on Ledger)',
+        detail: 'Starts collapsed to save space while highlighting your Remaining Today amount—click Show anytime to view the full daily rollover bar and 95% income alerts.',
+      },
+      {
         label: 'Cycle Summary & Good Days',
-        detail: 'View Total Income, Total Expense, Remaining balance, Total Days, Expense Days, and Good Days (zero-spend days).',
+        detail: 'View Total Income, Total Expense, Remaining balance, Total Days, Expense Days, and Good Days (zero-spend days). Tap (i) on any card to check its formula.',
       },
       {
         label: 'Pace: With Savings / Consumption Only',
@@ -196,7 +233,7 @@ const TOUR_STEPS: TourStep[] = [
     tab: 'ledger',
     tabLabel: 'Ledger · Graphs',
     targetSelector: '[data-tour="ledger-graphs-section"]',
-    title: 'Ledger Graphs & Collapsible Chart Switchers',
+    title: 'Ledger Graphs, Collapsible Cards & Card Info',
     summary:
       'Each Ledger includes Type-wise Pivot, Type-wise Share, Type-wise Expenses, and Date-wise Expenses cards right below the summary:',
     highlights: [
@@ -205,8 +242,8 @@ const TOUR_STEPS: TourStep[] = [
         detail: 'Graphs start collapsed for a clean view—click any card title bar (or the eye icon) to show or hide its table/chart.',
       },
       {
-        label: 'Switch Graph Styles Inline',
-        detail: 'Once expanded, use the small Donut, Bar, Line, or Area buttons inside the card header to change visualization types.',
+        label: 'Switch Graph Styles & Tap (i)',
+        detail: 'Once expanded, switch Donut, Bar, Line, or Area styles inline, or tap any card’s (i) icon for a quick explanation.',
       },
     ],
     icon: PieChart,
@@ -261,8 +298,8 @@ const TOUR_STEPS: TourStep[] = [
       'Every row tracks an obligation alongside monthly Paid/Unpaid status cells and live column/row totals:',
     highlights: [
       {
-        label: 'Tap Paid / Unpaid & ✎ Partial Edit',
-        detail: 'Click a month cell to toggle Paid instantly, or click the pencil icon (✎) to enter an actual partial or variable payment without changing the planned baseline.',
+        label: 'Tap Paid / Unpaid, ✎ Adjust & Skip Month',
+        detail: 'Click a month cell to toggle Paid instantly, or click the pencil (✎) icon to log partial payments or remove that item for that specific month (click + anytime to add it back).',
       },
       {
         label: 'Item History, Sorting & Archive',
@@ -505,7 +542,7 @@ export function GuidedTourModal({
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 10, scale: 0.98 }}
               transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-              className="w-full max-w-lg pointer-events-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] shadow-2xl overflow-hidden"
+              className="w-full max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto pointer-events-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] shadow-2xl"
             >
               {/* Progress bar */}
               <div className="h-1 w-full bg-slate-100 dark:bg-slate-800">

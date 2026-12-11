@@ -430,7 +430,7 @@ export function SheetImporterModal({
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.96, y: 8 }}
         transition={{ duration: 0.2, ease: FINPULSE_EASE }}
-        className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+        className="w-full max-w-2xl max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 shadow-xl"
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -546,15 +546,15 @@ export function SheetImporterModal({
               <span className="text-xs font-medium">
                 Detected {previewEntries.length} ledger transactions
               </span>
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  <Calendar className="w-3.5 h-3.5" />
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0 max-w-full">
+                <label className="inline-flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 max-w-full min-w-0">
+                  <Calendar className="w-3.5 h-3.5 shrink-0" />
                   <span>Date Order:</span>
                   <select
                     value={dateOrder}
                     onChange={(e) => setDateOrder(e.target.value as DateOrderMode)}
                     aria-label="Spreadsheet date order"
-                    className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-200"
+                    className="max-w-full min-w-0 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-200"
                   >
                     <option value="AUTO">Auto ({inferredOrder})</option>
                     <option value="DMY">DD/MM/YYYY (Day First)</option>
@@ -565,7 +565,7 @@ export function SheetImporterModal({
                   value={cycleId}
                   onChange={(e) => setCycleId(Number(e.target.value))}
                   aria-label="Target billing cycle"
-                  className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
+                  className="w-full sm:w-auto max-w-full min-w-0 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
                 >
                   {cycles.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -586,19 +586,19 @@ export function SheetImporterModal({
               </div>
             )}
 
-            <div className="max-h-60 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+            <div className="max-h-60 overflow-y-auto overflow-x-hidden rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
               {previewEntries.slice(0, 100).map((r, i) => (
                 <div
                   key={i}
-                  className="px-3 py-2 flex items-center justify-between gap-2.5"
+                  className="px-3 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 min-w-0"
                 >
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2 w-full sm:w-auto min-w-0 max-w-full">
                     <input
                       type="date"
                       value={r.date}
                       onChange={(e) => handleRowDateChange(i, e.target.value)}
                       aria-label={`Date for ${r.name}`}
-                      className={`px-2 py-1 rounded-md border text-[11px] font-mono bg-slate-50 dark:bg-slate-900 ${
+                      className={`w-full sm:w-36 max-w-full min-w-0 px-2.5 py-1.5 sm:px-2 sm:py-1 rounded-md border text-[11px] sm:font-mono bg-slate-50 dark:bg-slate-900 ${
                         r.dateUnrecognized
                           ? 'border-amber-500 text-amber-700 dark:text-amber-300'
                           : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'

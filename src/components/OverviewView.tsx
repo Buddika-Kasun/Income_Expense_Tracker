@@ -33,6 +33,7 @@ import {
   UserPreferences,
 } from "../shared/types";
 import { CardBuilderModal } from "./CardBuilderModal";
+import { CardInfoButton } from "./CardInfoButton";
 import { useConfirm } from "./ConfirmDialog";
 import { DailyBudgetPaceCard } from "./DailyBudgetPaceCard";
 import { DynamicChartCard } from "./DynamicChartCard";
@@ -337,6 +338,7 @@ export function OverviewView({
         analytics={analytics}
         preferences={preferences}
         context="overview"
+        dataTour="daily-budget-card"
         onOpenQuickEntry={cycles.length > 0 ? onOpenQuickEntry : undefined}
         onInspectLedger={onInspectLedger}
       />
@@ -433,9 +435,17 @@ export function OverviewView({
                 className={`${spanClass} rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 flex flex-col justify-between gap-2.5`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                    {widget.title}
-                  </span>
+                  <div className="flex items-center gap-1 min-w-0">
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+                      {widget.title}
+                    </span>
+                    <CardInfoButton
+                      infoKey={String(widget.config?.metric || widget.widgetKey)}
+                      title={widget.title}
+                      builderConfig={widget.config}
+                      iconClassName="w-3 h-3"
+                    />
+                  </div>
 
                   {editMode && (
                     <div className="flex items-center gap-1">
@@ -527,11 +537,14 @@ export function OverviewView({
       {/* Overall Category Leaderboard & Smart Insights */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         <div className="xl:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-display text-sm font-semibold">
-              Overall Category Leaderboard (All Cycles)
-            </h3>
-            <span className="text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h3 className="font-display text-sm font-semibold">
+                Overall Category Leaderboard (All Cycles)
+              </h3>
+              <CardInfoButton infoKey="overall_leaderboard" />
+            </div>
+            <span className="text-xs text-slate-500 dark:text-slate-400 shrink-0">
               {overall.overallCategoryPivot.length} categories
             </span>
           </div>
@@ -618,11 +631,14 @@ export function OverviewView({
         </div>
 
         <div className="xl:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-display text-sm font-semibold">
-              Smart Suggestions
-            </h3>
-            <span className="text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h3 className="font-display text-sm font-semibold">
+                Smart Suggestions
+              </h3>
+              <CardInfoButton infoKey="smart_suggestions" />
+            </div>
+            <span className="text-xs text-slate-500 dark:text-slate-400 shrink-0">
               {analytics.insights.length} active insights
             </span>
           </div>

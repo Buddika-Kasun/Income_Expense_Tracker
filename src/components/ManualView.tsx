@@ -83,36 +83,39 @@ const MANUAL_SECTIONS: ManualSection[] = [
   {
     id: 'ledger-intro-filters-graphs',
     number: '03',
-    title: 'Ledger Page Intro: Pace, Filtrations & Interactive Graphs',
+    title: 'Ledger Page Intro: Daily Smart Budget, Pace & Graphs',
     targetTab: 'ledger',
     targetLabel: 'Open Ledger',
     summary:
-      'The Ledger page combines cycle-level KPIs, collapsible charts, and multi-layered table filtrations in one place:',
+      'The Ledger page combines daily budget guardrails, cycle-level KPIs, collapsible charts, and multi-layered table filtrations in one place:',
     steps: [
+      'Daily Smart Budget Limit (Live Rollover): Uses 98% of cycle income as a safe pool—leftover today rolls forward to boost tomorrow, overspending trims future daily limits, and warnings appear at 95% and 100% of total income. Starts hidden on Ledger while highlighting your Remaining Today amount (click Show to expand).',
+      'Clickable Card Info (i): Every KPI card, chart, and table across FinPulse includes a small (i) icon—tap it anytime to view what the card shows and how it is calculated.',
       'Cycle Summary & Good Days: Tracks Total Income, Total Expense, Remaining Balance, Total Days, Expense Days, Good Days (zero-outflow days), Spent Days %, and Salary Usage %.',
-      'Pre-built Cards Library & Create Card: Open Pre-built Cards to add daily budget cards (Daily Spend Allowance, Already Spent Per Day, Daily Budget Margin) or click Create Card to build your own. Pre-built cards can be edited or removed back to the library, while your custom cards can be deleted permanently.',
+      'Pre-built Cards Library & Create Card: Open Pre-built Cards to add daily budget cards or click Create Card to build your own custom cards.',
       'Pace Mode Toggle (Pace: With Savings vs. Consumption Only): Switch whether savings transfers count toward your budget-pace percentage.',
       'Collapsible Graphs & Tables: Type wise Expenses, Type wise Share, and Date wise Expenses cards start collapsed for a clean layout—click any card header (or eye icon) to expand or hide it.',
       'Inline Graph Type Switchers: Inside expanded chart headers, click the Donut, Bar, Line, or Area icon buttons to switch chart visualizations immediately.',
       'Search & Filtrations: Above the transactions table, combine the Search box (description, note, category), Nature tabs (All, Income, Expense, Savings), and the All Categories dropdown.',
       'Column Sorting: Click the small sort arrows in any table column header (Date, Description, Type, Note, Amount, or Type/Date pivots) to sort ascending or descending.',
     ],
-    keywords: 'ledger intro pace good days daily spend allowance prebuilt card builder graphs charts donut bar line area collapse eye filter search nature category sort arrows',
+    keywords: 'ledger intro daily smart budget remaining today rollover 98% 95% card info icon pace good days daily spend allowance prebuilt card builder graphs charts donut bar line area collapse eye filter search nature category sort arrows',
   },
   {
     id: 'overview-builder',
     number: '04',
-    title: 'Overview Dashboard & Visual Card Builder',
+    title: 'Overview Dashboard, Daily Budget & Visual Card Builder',
     targetTab: 'overview',
     targetLabel: 'Open Overview',
     summary:
-      'The Overview tab summarizes lifetime and cross-cycle totals—Overall Income, Outflow, Core Consumption, Savings & Rate, Net Balance, and Good-Day Discipline.',
+      'The Overview tab features your live Daily Smart Budget Limit card at the top followed by cross-cycle totals—Overall Income, Outflow, Core Consumption, Savings & Rate, Net Balance, and Good-Day Discipline.',
     steps: [
+      'Tap the small (i) icon on any Overview card, leaderboard, or chart to see its exact formula and usage tips.',
       'Click Customize Layout to rearrange cards with left/right arrows, resize any widget between 1 and 4 columns, hide cards, or Reset Layout.',
       'Switch chart styles directly on any chart card between Bar, Stacked Bar, Line, Area, and Donut views.',
       'Click Create Card to build custom KPI or chart cards from Ledger Entries, Billing Cycles, To-Do Matrix, or Financial Plans using safe visual filters and aggregations.',
     ],
-    keywords: 'overview dashboard widgets chart bar donut line area card builder layout',
+    keywords: 'overview dashboard daily smart budget card info icon widgets chart bar donut line area card builder layout',
   },
   {
     id: 'todo-matrix',
@@ -444,14 +447,14 @@ export function ManualView({
             </p>
           </div>
 
-          <div className="relative w-full sm:w-72">
+          <div className="relative w-full sm:w-72 min-w-0">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search manual (e.g. rollover, matrix)..."
-              className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+              className="w-full min-w-0 max-w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
             />
           </div>
         </div>
@@ -520,27 +523,27 @@ export function ManualView({
       >
         <form
           onSubmit={handleFeedbackSubmit}
-          className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4"
+          className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 min-w-0 overflow-hidden"
         >
           <div>
             <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
               Submit User Feedback
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="text-xs text-slate-500 dark:text-slate-400 break-words">
               Sending as <span className="font-mono">{user.email}</span>. All submissions are
               reviewed in the Admin Portal.
             </p>
           </div>
 
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 min-w-0">
             <label className="block text-xs font-medium text-slate-500">Feedback Type</label>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 min-w-0">
               {CATEGORY_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
                   onClick={() => setCategory(opt.value)}
-                  className={`px-2.5 py-2 rounded-lg border text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                  className={`px-2 py-2 rounded-lg border text-xs font-medium text-center cursor-pointer transition-colors sm:whitespace-nowrap ${
                     category === opt.value
                       ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
                       : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -552,11 +555,11 @@ export function ManualView({
             </div>
           </div>
 
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 min-w-0">
             <label className="block text-xs font-medium text-slate-500">
               Experience Rating ({rating} / 5)
             </label>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {[1, 2, 3, 4, 5].map((starVal) => (
                 <button
                   key={starVal}
@@ -577,7 +580,7 @@ export function ManualView({
             </div>
           </div>
 
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
             <label className="block text-xs font-medium text-slate-500">Subject</label>
             <input
               type="text"
@@ -586,11 +589,11 @@ export function ManualView({
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
               placeholder="Short summary (e.g., Add export for To-Do Matrix)"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+              className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
             />
           </div>
 
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
             <label className="block text-xs font-medium text-slate-500">Details / Message</label>
             <textarea
               required
@@ -599,7 +602,7 @@ export function ManualView({
               value={message}
               onChange={(e) => setMessage(e.target.value)}
               placeholder="Describe your suggestion, issue, or how FinPulse can work better for you..."
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40 resize-y"
+              className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40 resize-y"
             />
           </div>
 

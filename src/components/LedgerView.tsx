@@ -61,6 +61,7 @@ import {
   UserPreferences,
   WidgetPage,
 } from "../shared/types";
+import { CardInfoButton } from "./CardInfoButton";
 import { useConfirm } from "./ConfirmDialog";
 import { DailyBudgetPaceCard } from "./DailyBudgetPaceCard";
 import { ScopedCardsSection } from "./ScopedCardsSection";
@@ -100,6 +101,9 @@ interface LedgerViewProps {
       createNextCycle: boolean;
       nextTitle: string;
       rolloverBalance: number;
+      closingAction?: "CARRY_FORWARD" | "SAVING" | "NONE";
+      savingAmount?: number;
+      savingTypeId?: number;
     },
   ) => Promise<void>;
   onSaveEntry: (
@@ -150,6 +154,7 @@ interface LedgerViewProps {
 /** All analytics cards start hidden until the user clicks a title bar. */
 const ALL_ANALYTICS_KEYS = [
   // "summary",
+  "dailyPace",
   "typePivot",
   "typePie",
   "typeBar",
@@ -282,11 +287,18 @@ export function LedgerView({
   const [closeDate, setCloseDate] = useState("2026-12-23");
   const [createNext, setCreateNext] = useState(true);
   const [nextTitle, setNextTitle] = useState("2026-Dec-23 to 2027-Jan-");
-  const [carryRollover, setCarryRollover] = useState(true);
+  const [closeBalanceAction, setCloseBalanceAction] = useState<
+    "CARRY_FORWARD" | "SAVING" | "NONE"
+  >("CARRY_FORWARD");
+  const [closeSavingTypeId, setCloseSavingTypeId] = useState<number>(0);
   const [closeSubmitting, setCloseSubmitting] = useState(false);
   const [closeModalError, setCloseModalError] = useState<string | null>(null);
 
   const typeMap = useMemo(() => new Map(types.map((t) => [t.id, t])), [types]);
+  const savingsTypes = useMemo(
+    () => types.filter((t) => t.kind === "SAVINGS"),
+    [types],
+  );
 
   const cycleEntries = useMemo(() => {
     if (!activeCycle) return [];
@@ -638,13 +650,13 @@ export function LedgerView({
 
       {/* Cycle Selector & Actions Header — unchanged */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div data-tour="ledger-cycle-bar" className="flex flex-wrap items-center gap-2">
+        <div data-tour="ledger-cycle-bar" className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
           {cycles.length > 0 && (
             <select
               value={activeCycle?.id || ""}
               onChange={(e) => onSelectCycle(Number(e.target.value))}
               aria-label="Select billing cycle"
-              className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-sm font-medium"
+              className="w-full sm:w-auto max-w-full min-w-0 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-sm font-medium"
             >
               {cycles.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -678,7 +690,22 @@ export function LedgerView({
               type="button"
               onClick={() => {
                 setCloseModalError(null);
-                setCloseDate(activeCycle.expectedEnd);
+                const initialCloseDate =
+                  activeCycle.expectedEnd || new Date().toISOString().slice(0, 10);
+                setCloseDate(initialCloseDate);
+                setNextTitle(buildCycleTitle(initialCloseDate, ""));
+                setCloseBalanceAction(
+                  totals.remaining > 0
+                    ? createNext
+                      ? "CARRY_FORWARD"
+                      : "SAVING"
+                    : "NONE",
+                );
+                const defaultSav =
+                  savingsTypes.find((t) =>
+                    t.name.toLowerCase().includes("saving"),
+                  ) || savingsTypes[0];
+                setCloseSavingTypeId(defaultSav?.id || 0);
                 setCloseModalOpen(true);
               }}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 text-xs font-medium cursor-pointer whitespace-nowrap"
@@ -817,6 +844,18 @@ export function LedgerView({
             </div>
           </div>
 
+          {analytics && (
+            <DailyBudgetPaceCard
+              analytics={analytics}
+              preferences={preferences}
+              context="ledger"
+              dataTour="daily-budget-card"
+              onOpenQuickEntry={openAddEntry}
+              isCollapsed={isHidden("dailyPace")}
+              onToggleCollapse={() => toggleAnalytics("dailyPace")}
+            />
+          )}
+
           {/* Top Row: Cycle Summary + KPI tiles */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <motion.div
@@ -827,20 +866,14 @@ export function LedgerView({
               className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden"
             >
               {/* Entire header is clickable to toggle */}
-              <button
-                type="button"
-                // onClick={() => toggleAnalytics("summary")}
-                // title={
-                //   isHidden("summary")
-                //     ? "Show Cycle Summary"
-                //     : "Hide Cycle Summary"
-                // }
-                className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 text-left transition-colors"
-              >
-                <span className="font-display text-xs font-semibold">
-                  Cycle Summary
-                </span>
-                <div className="flex items-center gap-2">
+              <div className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 text-left transition-colors">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="font-display text-xs font-semibold">
+                    Cycle Summary
+                  </span>
+                  <CardInfoButton infoKey="cycle_summary" iconClassName="w-3 h-3" />
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
                   <span className="font-mono text-[11px] text-slate-500">
                     {activeCycle.status === "CLOSED" && activeCycle.endDate
                       ? formatDisplayDate(
@@ -852,15 +885,8 @@ export function LedgerView({
                           preferences.dateFormat,
                         )}
                   </span>
-                  {/* <span className="p-1 rounded-md text-slate-500">
-                    {isHidden("summary") ? (
-                      <EyeOff className="w-3.5 h-3.5" />
-                    ) : (
-                      <Eye className="w-3.5 h-3.5" />
-                    )}
-                  </span> */}
                 </div>
-              </button>
+              </div>
               {!isHidden("summary") && (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
                   <div className="px-4 py-2.5 flex items-center justify-between">
@@ -905,9 +931,12 @@ export function LedgerView({
                 whileHover={CARD_HOVER}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
               >
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  No of Days
-                </span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    No of Days
+                  </span>
+                  <CardInfoButton infoKey="ledger_no_of_days" iconClassName="w-3 h-3" />
+                </div>
                 <span className="font-mono text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">
                   {summary.totalDays}
                 </span>
@@ -920,9 +949,12 @@ export function LedgerView({
                 whileHover={CARD_HOVER}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
               >
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  No of Expenses Days
-                </span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    No of Expenses Days
+                  </span>
+                  <CardInfoButton infoKey="ledger_expense_days" iconClassName="w-3 h-3" />
+                </div>
                 <span className="font-mono text-2xl font-bold tabular-nums text-rose-600 dark:text-rose-400 mt-1">
                   {summary.expenseDays}
                 </span>
@@ -935,9 +967,12 @@ export function LedgerView({
                 whileHover={CARD_HOVER}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
               >
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Good Days
-                </span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Good Days
+                  </span>
+                  <CardInfoButton infoKey="ledger_good_days" iconClassName="w-3 h-3" />
+                </div>
                 <span className="font-mono text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
                   {summary.goodDays}
                 </span>
@@ -950,9 +985,12 @@ export function LedgerView({
                 whileHover={CARD_HOVER}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
               >
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Spent Days
-                </span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Spent Days
+                  </span>
+                  <CardInfoButton infoKey="ledger_spent_days" iconClassName="w-3 h-3" />
+                </div>
                 <div className="flex items-baseline justify-between gap-2 mt-1">
                   <span className="font-mono text-base font-semibold tabular-nums text-slate-700 dark:text-slate-300">
                     {summary.totalDays}/{summary.expectedCycleDays}
@@ -970,11 +1008,14 @@ export function LedgerView({
                 whileHover={CARD_HOVER}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
               >
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  {preferences.includeSavingsInPace
-                    ? "Salary Usage"
-                    : "Consumption Usage"}
-                </span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    {preferences.includeSavingsInPace
+                      ? "Salary Usage"
+                      : "Consumption Usage"}
+                  </span>
+                  <CardInfoButton infoKey="ledger_salary_usage" iconClassName="w-3 h-3" />
+                </div>
                 <span className="font-mono text-2xl font-bold tabular-nums text-sky-600 dark:text-sky-400 mt-1">
                   {activeUsagePct}%
                 </span>
@@ -987,19 +1028,22 @@ export function LedgerView({
                 whileHover={CARD_HOVER}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
               >
-                <span
-                  className={`text-xs font-semibold ${
-                    summary.budgetStatus === "OVER_BUDGET"
-                      ? "text-red-600 dark:text-red-400"
-                      : "text-emerald-600 dark:text-emerald-400"
-                  }`}
-                >
-                  {summary.budgetStatus === "OVER_BUDGET"
-                    ? "Over Budget"
-                    : summary.budgetStatus === "UNDER_BUDGET"
-                      ? "Under Budget"
-                      : "On Track"}
-                </span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span
+                    className={`text-xs font-semibold ${
+                      summary.budgetStatus === "OVER_BUDGET"
+                        ? "text-red-600 dark:text-red-400"
+                        : "text-emerald-600 dark:text-emerald-400"
+                    }`}
+                  >
+                    {summary.budgetStatus === "OVER_BUDGET"
+                      ? "Over Budget"
+                      : summary.budgetStatus === "UNDER_BUDGET"
+                        ? "Under Budget"
+                        : "On Track"}
+                  </span>
+                  <CardInfoButton infoKey="ledger_budget_status" iconClassName="w-3 h-3" />
+                </div>
                 <div className="flex items-baseline justify-between gap-2 mt-1">
                   <span className="font-mono text-sm font-semibold tabular-nums">
                     {Math.abs(summary.variancePct)}%
@@ -1020,17 +1064,6 @@ export function LedgerView({
               </motion.div>
             </div>
           </div>
-
-          {analytics && (
-            <DailyBudgetPaceCard
-              analytics={analytics}
-              preferences={preferences}
-              context="ledger"
-              onOpenQuickEntry={openAddEntry}
-              isCollapsed={isHidden("dailyPace")}
-              onToggleCollapse={() => toggleAnalytics("dailyPace")}
-            />
-          )}
           </div>
 
           {/* Pre-built Library & Custom Ledger Cards */}
@@ -1059,9 +1092,16 @@ export function LedgerView({
             {/* Type-wise Pivot Table */}
             <div className="xl:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden flex flex-col justify-between">
               <div>
-                <button
-                  type="button"
+                <div
+                  role="button"
+                  tabIndex={0}
                   onClick={() => toggleAnalytics("typePivot")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      toggleAnalytics("typePivot");
+                    }
+                  }}
                   title={
                     isHidden("typePivot")
                       ? "Show Type Pivot"
@@ -1069,10 +1109,13 @@ export function LedgerView({
                   }
                   className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 cursor-pointer text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
                 >
-                  <span className="font-display text-xs font-semibold">
-                    Type wise Expenses
-                  </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-display text-xs font-semibold truncate">
+                      Type wise Expenses
+                    </span>
+                    <CardInfoButton infoKey="ledger_type_pivot" iconClassName="w-3 h-3" />
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
                     <span className="text-[11px] text-slate-500">
                       Sum of Value
                     </span>
@@ -1084,7 +1127,7 @@ export function LedgerView({
                       )}
                     </span>
                   </div>
-                </button>
+                </div>
                 {!isHidden("typePivot") && (
                   <div className="max-h-[260px] overflow-y-auto">
                     <table className="w-full text-left border-collapse text-xs">
@@ -1154,16 +1197,26 @@ export function LedgerView({
 
             {/* Type-wise Pie/Donut */}
             <div className="xl:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex flex-col">
-              <button
-                type="button"
+              <div
+                role="button"
+                tabIndex={0}
                 onClick={() => toggleAnalytics("typePie")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    toggleAnalytics("typePie");
+                  }
+                }}
                 title={isHidden("typePie") ? "Show chart" : "Hide chart"}
                 className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 rounded-t-xl cursor-pointer text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
               >
-                <h3 className="font-display text-sm font-semibold">
-                  Type wise Share
-                </h3>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <h3 className="font-display text-sm font-semibold truncate">
+                    Type wise Share
+                  </h3>
+                  <CardInfoButton infoKey="ledger_type_share" iconClassName="w-3.5 h-3.5" />
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
                   {!isHidden("typePie") && (
                     <div
                       className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80"
@@ -1209,7 +1262,7 @@ export function LedgerView({
                     )}
                   </span>
                 </div>
-              </button>
+              </div>
               {!isHidden("typePie") && (
                 <div className="p-4">
                   <div className="h-[240px] w-full">
@@ -1289,16 +1342,26 @@ export function LedgerView({
 
             {/* Type-wise Bar/Line/Area */}
             <div className="xl:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex flex-col">
-              <button
-                type="button"
+              <div
+                role="button"
+                tabIndex={0}
                 onClick={() => toggleAnalytics("typeBar")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    toggleAnalytics("typeBar");
+                  }
+                }}
                 title={isHidden("typeBar") ? "Show chart" : "Hide chart"}
                 className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 rounded-t-xl cursor-pointer text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
               >
-                <h3 className="font-display text-sm font-semibold">
-                  Type wise Expenses
-                </h3>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <h3 className="font-display text-sm font-semibold truncate">
+                    Type wise Expenses
+                  </h3>
+                  <CardInfoButton infoKey="ledger_type_bar" iconClassName="w-3.5 h-3.5" />
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
                   {!isHidden("typeBar") && (
                     <div
                       className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80"
@@ -1340,7 +1403,7 @@ export function LedgerView({
                     )}
                   </span>
                 </div>
-              </button>
+              </div>
               {!isHidden("typeBar") && (
                 <div className="p-4">
                   <div className="h-[240px] w-full">
@@ -1455,9 +1518,16 @@ export function LedgerView({
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             <div className="xl:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden flex flex-col justify-between">
               <div>
-                <button
-                  type="button"
+                <div
+                  role="button"
+                  tabIndex={0}
                   onClick={() => toggleAnalytics("datePivot")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      toggleAnalytics("datePivot");
+                    }
+                  }}
                   title={
                     isHidden("datePivot")
                       ? "Show Date Pivot"
@@ -1465,10 +1535,13 @@ export function LedgerView({
                   }
                   className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 cursor-pointer text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
                 >
-                  <span className="font-display text-xs font-semibold">
-                    Date wise Expenses
-                  </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-display text-xs font-semibold truncate">
+                      Date wise Expenses
+                    </span>
+                    <CardInfoButton infoKey="ledger_date_pivot" iconClassName="w-3 h-3" />
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
                     <span className="text-[11px] text-slate-500">
                       SUM of Value
                     </span>
@@ -1480,7 +1553,7 @@ export function LedgerView({
                       )}
                     </span>
                   </div>
-                </button>
+                </div>
                 {!isHidden("datePivot") && (
                   <div className="max-h-[240px] overflow-y-auto">
                     <table className="w-full text-left border-collapse text-xs">
@@ -1544,16 +1617,26 @@ export function LedgerView({
             </div>
 
             <div className="xl:col-span-9 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex flex-col">
-              <button
-                type="button"
+              <div
+                role="button"
+                tabIndex={0}
                 onClick={() => toggleAnalytics("dateChart")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    toggleAnalytics("dateChart");
+                  }
+                }}
                 title={isHidden("dateChart") ? "Show chart" : "Hide chart"}
                 className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 rounded-t-xl cursor-pointer text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
               >
-                <h3 className="font-display text-sm font-semibold">
-                  Date wise Expenses
-                </h3>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <h3 className="font-display text-sm font-semibold truncate">
+                    Date wise Expenses
+                  </h3>
+                  <CardInfoButton infoKey="ledger_date_chart" iconClassName="w-3.5 h-3.5" />
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
                   {!isHidden("dateChart") && (
                     <div
                       className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80"
@@ -1595,7 +1678,7 @@ export function LedgerView({
                     )}
                   </span>
                 </div>
-              </button>
+              </div>
 
               {!isHidden("dateChart") && (
                 <div className="p-4">
@@ -1708,20 +1791,20 @@ export function LedgerView({
       )}
 
       {/* Filter Bar — unchanged */}
-      <div data-tour="ledger-filter-bar" className="flex flex-wrap items-center justify-between gap-3 pt-2">
-        <div className="relative flex-1 min-w-[220px] max-w-md">
+      <div data-tour="ledger-filter-bar" className="flex flex-wrap items-center justify-between gap-3 pt-2 min-w-0">
+        <div className="relative w-full sm:flex-1 sm:min-w-[220px] max-w-md min-w-0">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search ledger entries..."
-            className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+            className="w-full min-w-0 max-w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+          <div className="inline-flex flex-wrap items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800 max-w-full">
             {(["ALL", "INCOME", "EXPENSE", "SAVINGS"] as const).map((k) => (
               <button
                 key={k}
@@ -1742,7 +1825,7 @@ export function LedgerView({
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value)}
             aria-label="Filter by custom type"
-            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs"
+            className="max-w-full min-w-0 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs"
           >
             <option value="ALL">All Categories</option>
             {types.map((t) => (
@@ -2060,13 +2143,13 @@ export function LedgerView({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
             transition={{ duration: 0.18, ease: FINPULSE_EASE }}
-            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
               {editingEntry ? "Edit Ledger Entry" : "Add Ledger Entry"}
             </h3>
-            <form onSubmit={handleSaveEntrySubmit} className="space-y-3.5">
-              <div className="grid md:grid-cols-2 gap-3">
+            <form onSubmit={handleSaveEntrySubmit} className="space-y-3.5 min-w-0">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
                 <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     Date
@@ -2076,7 +2159,7 @@ export function LedgerView({
                     required
                     value={formDate}
                     onChange={(e) => setFormDate(e.target.value)}
-                    className="w-full min-w-0 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                   />
                 </div>
                 <div className="space-y-1 min-w-0">
@@ -2091,12 +2174,12 @@ export function LedgerView({
                     value={formValue}
                     onChange={(e) => setFormValue(e.target.value)}
                     placeholder="0.00"
-                    className="w-full min-w-0 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
                   />
                 </div>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Title / Item
                 </label>
@@ -2106,18 +2189,18 @@ export function LedgerView({
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
                   placeholder="e.g., Grocery Run, Salary, Savings Transfer"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Type & Nature
                 </label>
                 <select
                   value={formTypeId}
                   onChange={(e) => setFormTypeId(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 >
                   {types.map((t) => (
                     <option key={t.id} value={t.id}>
@@ -2127,7 +2210,7 @@ export function LedgerView({
                 </select>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Note (Optional)
                 </label>
@@ -2136,11 +2219,11 @@ export function LedgerView({
                   value={formNote}
                   onChange={(e) => setFormNote(e.target.value)}
                   placeholder="Extra context or receipt reference"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setEntryModalOpen(false)}
@@ -2181,7 +2264,7 @@ export function LedgerView({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
             transition={{ duration: 0.18, ease: FINPULSE_EASE }}
-            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
               {cycleModalMode === "edit"
@@ -2232,9 +2315,9 @@ export function LedgerView({
                   setCycleSubmitting(false);
                 }
               }}
-              className="space-y-3.5"
+              className="space-y-3.5 min-w-0"
             >
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Cycle Name
                 </label>
@@ -2244,15 +2327,15 @@ export function LedgerView({
                   value={cycleTitle}
                   onChange={(e) => setCycleTitle(e.target.value)}
                   placeholder="e.g., 2026-Nov-23 to 2026-Dec-"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Status
                 </label>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
                   {(["RUNNING", "CLOSED"] as const).map((st) => (
                     <button
                       key={st}
@@ -2273,7 +2356,7 @@ export function LedgerView({
                           }
                         }
                       }}
-                      className={`py-2 rounded-lg border text-xs font-medium cursor-pointer ${
+                      className={`py-2 px-2.5 rounded-lg border text-xs font-medium cursor-pointer text-center ${
                         cycleStatus === st
                           ? "border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
                           : "border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400"
@@ -2287,8 +2370,8 @@ export function LedgerView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     Start Date
                   </label>
@@ -2309,12 +2392,12 @@ export function LedgerView({
                         ),
                       );
                     }}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                   />
                 </div>
 
                 {cycleStatus === "CLOSED" ? (
-                  <div className="space-y-1">
+                  <div className="space-y-1 min-w-0">
                     <label className="block text-xs font-medium text-slate-500">
                       End Date
                     </label>
@@ -2327,12 +2410,12 @@ export function LedgerView({
                         setCycleEnd(v);
                         setCycleTitle(buildCycleTitle(cycleStart, v));
                       }}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                      className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                     />
                   </div>
                 ) : (
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-1">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
                       <label className="block text-xs font-medium text-slate-500">
                         Expected Target End (Optional)
                       </label>
@@ -2360,7 +2443,7 @@ export function LedgerView({
                           setCycleTitle(buildCycleTitle(cycleStart, ""));
                         }
                       }}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                      className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                     />
                   </div>
                 )}
@@ -2385,7 +2468,7 @@ export function LedgerView({
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-2 pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                 <div>
                   {cycleModalMode === "edit" && activeCycle && (
                     <button
@@ -2399,7 +2482,7 @@ export function LedgerView({
                     </button>
                   )}
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 ml-auto">
                   <button
                     type="button"
                     disabled={cycleSubmitting || deletingCycle}
@@ -2449,7 +2532,7 @@ export function LedgerView({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
             transition={{ duration: 0.18, ease: FINPULSE_EASE }}
-            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
               Close Cycle & Rollover
@@ -2468,14 +2551,29 @@ export function LedgerView({
                 setCloseSubmitting(true);
                 setCloseModalError(null);
                 try {
+                  const effectiveAction =
+                    totals.remaining <= 0
+                      ? "NONE"
+                      : closeBalanceAction === "CARRY_FORWARD" && !createNext
+                        ? "NONE"
+                        : closeBalanceAction;
                   await onCloseCycle(activeCycle.id, {
                     endDate: closeDate,
                     createNextCycle: createNext,
                     nextTitle,
                     rolloverBalance:
-                      carryRollover && totals.remaining > 0
+                      effectiveAction === "CARRY_FORWARD" && totals.remaining > 0
                         ? totals.remaining
                         : 0,
+                    closingAction: effectiveAction,
+                    savingAmount:
+                      effectiveAction === "SAVING" && totals.remaining > 0
+                        ? totals.remaining
+                        : 0,
+                    savingTypeId:
+                      effectiveAction === "SAVING" && closeSavingTypeId > 0
+                        ? closeSavingTypeId
+                        : undefined,
                   });
                   setCloseModalOpen(false);
                 } catch (err: unknown) {
@@ -2488,9 +2586,9 @@ export function LedgerView({
                   setCloseSubmitting(false);
                 }
               }}
-              className="space-y-3.5"
+              className="space-y-3.5 min-w-0"
             >
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Closing Date
                 </label>
@@ -2498,8 +2596,12 @@ export function LedgerView({
                   type="date"
                   required
                   value={closeDate}
-                  onChange={(e) => setCloseDate(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCloseDate(val);
+                    if (val) setNextTitle(buildCycleTitle(val, ""));
+                  }}
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
@@ -2507,42 +2609,157 @@ export function LedgerView({
                 <input
                   type="checkbox"
                   checked={createNext}
-                  onChange={(e) => setCreateNext(e.target.checked)}
-                  className="rounded"
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setCreateNext(checked);
+                    if (!checked && closeBalanceAction === "CARRY_FORWARD") {
+                      setCloseBalanceAction("SAVING");
+                    }
+                  }}
+                  className="rounded shrink-0"
                 />
                 <span>Start next RUNNING pay cycle immediately</span>
               </label>
 
               {createNext && (
-                <>
-                  <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-500">
-                      Next Cycle Title
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={nextTitle}
-                      onChange={(e) => setNextTitle(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-                    />
+                <div className="space-y-1 min-w-0">
+                  <label className="block text-xs font-medium text-slate-500">
+                    Next Cycle Title
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={nextTitle}
+                    onChange={(e) => setNextTitle(e.target.value)}
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  />
+                </div>
+              )}
+
+              {totals.remaining > 0 && (
+                <div className="space-y-2 pt-1 min-w-0">
+                  <div className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Remaining Balance Action (
+                    <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                      {formatCurrency(totals.remaining, preferences)}
+                    </span>
+                    )
                   </div>
-                  {totals.remaining > 0 && (
-                    <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+
+                  <div className="space-y-2 min-w-0">
+                    {/* Option 1: Carry Forward */}
+                    <label
+                      className={`flex items-start gap-2.5 p-2.5 rounded-lg border transition-colors ${
+                        !createNext
+                          ? "opacity-50 cursor-not-allowed border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30"
+                          : closeBalanceAction === "CARRY_FORWARD"
+                            ? "border-emerald-500 bg-emerald-500/8 dark:bg-emerald-500/10 cursor-pointer"
+                            : "border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/50 cursor-pointer"
+                      }`}
+                    >
                       <input
-                        type="checkbox"
-                        checked={carryRollover}
-                        onChange={(e) => setCarryRollover(e.target.checked)}
-                        className="rounded"
+                        type="radio"
+                        name="close-balance-action"
+                        value="CARRY_FORWARD"
+                        disabled={!createNext}
+                        checked={closeBalanceAction === "CARRY_FORWARD"}
+                        onChange={() => setCloseBalanceAction("CARRY_FORWARD")}
+                        className="mt-0.5 shrink-0 accent-emerald-500"
                       />
-                      <span>
-                        Carry forward remaining{" "}
-                        {formatCurrency(totals.remaining, preferences)} as
-                        opening rollover
-                      </span>
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                          Carry forward to next cycle
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                          {createNext
+                            ? `Adds ${formatCurrency(totals.remaining, preferences)} as opening rollover income in the next cycle.`
+                            : "Enable 'Start next RUNNING pay cycle' above to carry forward."}
+                        </div>
+                      </div>
                     </label>
-                  )}
-                </>
+
+                    {/* Option 2: Add Last Record as Saving */}
+                    <label
+                      className={`flex items-start gap-2.5 p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                        closeBalanceAction === "SAVING"
+                          ? "border-sky-500 bg-sky-500/8 dark:bg-sky-500/10"
+                          : "border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/50"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="close-balance-action"
+                        value="SAVING"
+                        checked={closeBalanceAction === "SAVING"}
+                        onChange={() => setCloseBalanceAction("SAVING")}
+                        className="mt-0.5 shrink-0 accent-sky-500"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                            Add last record as Saving
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                            Records {formatCurrency(totals.remaining, preferences)} as a closing Savings entry on{" "}
+                            <span className="font-mono">
+                              {formatDisplayDate(closeDate, preferences.dateFormat)}
+                            </span>{" "}
+                            inside this cycle.
+                          </div>
+                        </div>
+
+                        {closeBalanceAction === "SAVING" &&
+                          savingsTypes.length > 0 && (
+                            <div
+                              className="pt-1 min-w-0"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <select
+                                value={closeSavingTypeId || savingsTypes[0].id}
+                                onChange={(e) =>
+                                  setCloseSavingTypeId(Number(e.target.value))
+                                }
+                                aria-label="Savings category"
+                                className="w-full min-w-0 max-w-full px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                              >
+                                {savingsTypes.map((st) => (
+                                  <option key={st.id} value={st.id}>
+                                    Category: {st.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                      </div>
+                    </label>
+
+                    {/* Option 3: Keep in closed cycle without rollover or saving */}
+                    <label
+                      className={`flex items-start gap-2.5 p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                        closeBalanceAction === "NONE"
+                          ? "border-slate-400 dark:border-slate-600 bg-slate-50 dark:bg-slate-800/50"
+                          : "border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/50"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="close-balance-action"
+                        value="NONE"
+                        checked={closeBalanceAction === "NONE"}
+                        onChange={() => setCloseBalanceAction("NONE")}
+                        className="mt-0.5 shrink-0 accent-slate-500"
+                      />
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                          No rollover or saving
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                          Close the cycle as-is without moving the remaining balance.
+                        </div>
+                      </div>
+                    </label>
+                  </div>
+                </div>
               )}
 
               {closeModalError && (
@@ -2551,7 +2768,7 @@ export function LedgerView({
                 </div>
               )}
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
                 <button
                   type="button"
                   disabled={closeSubmitting}

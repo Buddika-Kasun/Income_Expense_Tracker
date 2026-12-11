@@ -1345,14 +1345,14 @@ export function AdminView({ preferences }: AdminViewProps) {
 
           {/* Search Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="relative flex-1 min-w-[220px] max-w-md no-print">
+            <div className="relative w-full sm:flex-1 sm:min-w-[220px] max-w-md min-w-0 no-print">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Filter users by name or Gmail..."
-                className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                className="w-full min-w-0 max-w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
               />
             </div>
             <span className="text-xs text-slate-500 dark:text-slate-400">
@@ -1601,15 +1601,15 @@ export function AdminView({ preferences }: AdminViewProps) {
 
           {/* Search & Filters */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
-              <div className="relative flex-1 min-w-[200px] max-w-sm">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:flex-1 sm:min-w-[260px] min-w-0">
+              <div className="relative w-full sm:flex-1 sm:min-w-[200px] max-w-sm min-w-0">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={feedbackSearch}
                   onChange={(e) => setFeedbackSearch(e.target.value)}
                   placeholder="Search user, subject, or message..."
-                  className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  className="w-full min-w-0 max-w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 />
               </div>
               <select
@@ -1618,7 +1618,7 @@ export function AdminView({ preferences }: AdminViewProps) {
                   setFeedbackCategoryFilter(e.target.value as 'ALL' | FeedbackCategory)
                 }
                 aria-label="Filter by category"
-                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs"
+                className="w-full sm:w-auto min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs"
               >
                 <option value="ALL">All Categories</option>
                 <option value="FEATURE">Feature Request</option>
@@ -1632,7 +1632,7 @@ export function AdminView({ preferences }: AdminViewProps) {
                   setFeedbackStatusFilter(e.target.value as 'ALL' | FeedbackStatus)
                 }
                 aria-label="Filter by status"
-                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs"
+                className="w-full sm:w-auto min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs"
               >
                 <option value="ALL">All Statuses</option>
                 <option value="NEW">New</option>
@@ -1933,7 +1933,7 @@ export function AdminView({ preferences }: AdminViewProps) {
       {/* Feedback Inspection & Reply Modal */}
       {selectedFeedback && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
-          <div className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 shadow-xl">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -1955,7 +1955,7 @@ export function AdminView({ preferences }: AdminViewProps) {
                 type="button"
                 onClick={() => setSelectedFeedback(null)}
                 aria-label="Close modal"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1965,13 +1965,13 @@ export function AdminView({ preferences }: AdminViewProps) {
               {selectedFeedback.message}
             </div>
 
-            <form onSubmit={handleSaveFeedback} className="space-y-3.5">
-              <div className="space-y-1">
+            <form onSubmit={handleSaveFeedback} className="space-y-3.5 min-w-0">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">Status</label>
                 <select
                   value={editStatus}
                   onChange={(e) => setEditStatus(e.target.value as FeedbackStatus)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 >
                   <option value="NEW">New</option>
                   <option value="REVIEWED">Reviewed</option>
@@ -1980,7 +1980,7 @@ export function AdminView({ preferences }: AdminViewProps) {
                 </select>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Admin / Developer Reply Note (visible to the user)
                 </label>
@@ -1990,11 +1990,11 @@ export function AdminView({ preferences }: AdminViewProps) {
                   value={editAdminNote}
                   onChange={(e) => setEditAdminNote(e.target.value)}
                   placeholder="Write a status note or reply for the user..."
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm resize-y"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm resize-y"
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-2 pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => handleDeleteFeedback(selectedFeedback.id, selectedFeedback.subject)}
@@ -2004,7 +2004,7 @@ export function AdminView({ preferences }: AdminViewProps) {
                   <span>Delete</span>
                 </button>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setSelectedFeedback(null)}
