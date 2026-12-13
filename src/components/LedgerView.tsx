@@ -1011,7 +1011,7 @@ export function LedgerView({
                 <div className="flex items-center justify-between gap-1.5">
                   <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     {preferences.includeSavingsInPace
-                      ? "Salary Usage"
+                      ? "Total Usage"
                       : "Consumption Usage"}
                   </span>
                   <CardInfoButton infoKey="ledger_salary_usage" iconClassName="w-3 h-3" />

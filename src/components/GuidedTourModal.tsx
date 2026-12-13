@@ -223,7 +223,7 @@ const TOUR_STEPS: TourStep[] = [
       },
       {
         label: 'Pace: With Savings / Consumption Only',
-        detail: 'Use the toggle to include or exclude Savings transfers when comparing Salary Usage % against Spent Days %.',
+        detail: 'Use the toggle to include or exclude Savings transfers when comparing Total Usage % against Spent Days %.',
       },
     ],
     icon: CalendarCheck2,
@@ -323,7 +323,7 @@ const TOUR_STEPS: TourStep[] = [
       },
       {
         label: 'Theme, Accent Color & Pace Engine',
-        detail: 'Switch Dark/Light/System mode, pick an accent color, restore default Overview widgets, or toggle whether Savings count toward Salary Usage %.',
+        detail: 'Switch Dark/Light/System mode, pick an accent color, restore default Overview widgets, or toggle whether Savings count toward Total Usage %.',
       },
     ],
     icon: SlidersHorizontal,

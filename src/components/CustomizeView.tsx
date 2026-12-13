@@ -303,7 +303,7 @@ export function CustomizeView({
               <div>
                 <div className="text-xs font-semibold">Include Savings in Cycle Pace</div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">
-                  When enabled, fixed savings transfers count toward Salary Usage %. Turn off for
+                  When enabled, fixed savings transfers count toward Total Usage %. Turn off for
                   Consumption-Only pace tracking.
                 </div>
               </div>

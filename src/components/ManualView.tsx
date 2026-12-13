@@ -91,7 +91,7 @@ const MANUAL_SECTIONS: ManualSection[] = [
     steps: [
       'Daily Smart Budget Limit (Live Rollover): Uses 98% of cycle income as a safe pool—leftover today rolls forward to boost tomorrow, overspending trims future daily limits, and warnings appear at 95% and 100% of total income. Starts hidden on Ledger while highlighting your Remaining Today amount (click Show to expand).',
       'Clickable Card Info (i): Every KPI card, chart, and table across FinPulse includes a small (i) icon—tap it anytime to view what the card shows and how it is calculated.',
-      'Cycle Summary & Good Days: Tracks Total Income, Total Expense, Remaining Balance, Total Days, Expense Days, Good Days (zero-outflow days), Spent Days %, and Salary Usage %.',
+      'Cycle Summary & Good Days: Tracks Total Income, Total Expense, Remaining Balance, Total Days, Expense Days, Good Days (zero-outflow days), Spent Days %, and Total Usage %.',
       'Pre-built Cards Library & Create Card: Open Pre-built Cards to add daily budget cards or click Create Card to build your own custom cards.',
       'Pace Mode Toggle (Pace: With Savings vs. Consumption Only): Switch whether savings transfers count toward your budget-pace percentage.',
       'Collapsible Graphs & Tables: Type wise Expenses, Type wise Share, and Date wise Expenses cards start collapsed for a clean layout—click any card header (or eye icon) to expand or hide it.',
