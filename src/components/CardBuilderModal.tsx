@@ -73,6 +73,11 @@ export function CardBuilderModal({
     initialWidget?.chartType || 'bar'
   );
   const [colSpan, setColSpan] = useState<number>(initialWidget?.colSpan || 1);
+  const [valueColor, setValueColor] = useState<string>(
+    typeof initialWidget?.config?.valueColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(initialWidget.config.valueColor)
+      ? initialWidget.config.valueColor
+      : '#ffffff'
+  );
   const [saving, setSaving] = useState(false);
 
   const schemaSpec = useMemo(
@@ -87,6 +92,7 @@ export function CardBuilderModal({
     if (isEditingPredefined && initialWidget) {
       return {
         ...initialWidget.config,
+        valueColor: kind === 'KPI' ? valueColor : undefined,
         note: note.trim() || undefined,
       };
     }
@@ -105,12 +111,14 @@ export function CardBuilderModal({
           : aggregation === 'PCT_OF_INCOME'
             ? 'percent'
             : currentFieldSpec.defaultFormat,
+      valueColor: kind === 'KPI' ? valueColor : undefined,
       note: note.trim() || undefined,
     };
   }, [
     isEditingPredefined,
     initialWidget,
     note,
+    valueColor,
     table,
     currentFieldSpec,
     aggregation,
@@ -437,6 +445,51 @@ export function CardBuilderModal({
             </div>
           </div>
 
+          {kind === 'KPI' && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-medium text-slate-500">
+                  Value Text Color (Default White)
+                </label>
+                <span className="text-[11px] font-mono text-slate-400">
+                  {valueColor.toLowerCase() === '#ffffff' ? 'Default White (#ffffff)' : valueColor}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {[
+                  { color: '#ffffff', label: 'Default White' },
+                  { color: '#10b981', label: 'Emerald' },
+                  { color: '#38bdf8', label: 'Sky' },
+                  { color: '#f59e0b', label: 'Amber' },
+                  { color: '#ec4899', label: 'Pink' },
+                  { color: '#a855f7', label: 'Purple' },
+                  { color: '#ef4444', label: 'Red' },
+                ].map((sw) => (
+                  <button
+                    key={sw.color}
+                    type="button"
+                    title={sw.label}
+                    aria-label={`Select value color ${sw.label}`}
+                    onClick={() => setValueColor(sw.color)}
+                    className={`w-7 h-7 rounded-full border-2 cursor-pointer transition-transform ${
+                      valueColor.toLowerCase() === sw.color.toLowerCase()
+                        ? 'border-emerald-500 scale-110 ring-2 ring-emerald-500/30'
+                        : 'border-slate-300 dark:border-slate-600'
+                    }`}
+                    style={{ backgroundColor: sw.color }}
+                  />
+                ))}
+                <input
+                  type="color"
+                  value={valueColor}
+                  onChange={(e) => setValueColor(e.target.value)}
+                  aria-label="Custom card value color"
+                  className="w-8 h-8 rounded cursor-pointer bg-transparent"
+                />
+              </div>
+            </div>
+          )}
+
           {/* Live Preview Box */}
           {!isEditingPredefined && (
             <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-2">
@@ -446,7 +499,18 @@ export function CardBuilderModal({
                   <div className="text-xs font-medium text-slate-600 dark:text-slate-300">
                     {autoTitle}
                   </div>
-                  <div className="font-mono text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
+                  <div
+                    className={`font-mono text-2xl font-bold tabular-nums mt-1 ${
+                      valueColor.toLowerCase() === '#ffffff'
+                        ? 'text-slate-900 dark:text-white'
+                        : ''
+                    }`}
+                    style={
+                      valueColor.toLowerCase() === '#ffffff'
+                        ? undefined
+                        : { color: valueColor }
+                    }
+                  >
                     {kpiPreview.formattedValue}
                   </div>
                   <div className="text-xs text-slate-500 mt-0.5">

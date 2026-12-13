@@ -39,6 +39,7 @@ import {
 import {
   formatCurrency,
   formatDisplayDate,
+  getTodayIsoInTimezone,
   getTypeIcon,
 } from "../lib/formatters";
 import { SortButton, useTableSort } from "../lib/tableSort";
@@ -57,6 +58,7 @@ import {
   MatrixPayload,
   OverallAnalyticsPayload,
   SafeCardConfig,
+  TodoItemRecord,
   TypeNature,
   UserPreferences,
   WidgetPage,
@@ -65,6 +67,13 @@ import { CardInfoButton } from "./CardInfoButton";
 import { useConfirm } from "./ConfirmDialog";
 import { DailyBudgetPaceCard } from "./DailyBudgetPaceCard";
 import { ScopedCardsSection } from "./ScopedCardsSection";
+import {
+  CreateTodoPayload,
+  CreateTodoResult,
+  PayTodoPayload,
+  TodoSection,
+  UpdateTodoPayload,
+} from "./TodoSection";
 
 interface LedgerViewProps {
   cycles: BillingCycleItem[];
@@ -149,6 +158,13 @@ interface LedgerViewProps {
   latestImportBatch?: ImportBatchItem | null;
   onUndoImport?: (batchId: number) => Promise<void>;
   undoingImport?: boolean;
+  todos: TodoItemRecord[];
+  todayIso?: string;
+  disableCloseConfirm?: boolean;
+  onCreateTodo: (payload: CreateTodoPayload) => Promise<CreateTodoResult | void>;
+  onUpdateTodo: (todoId: number, payload: UpdateTodoPayload) => Promise<void>;
+  onPayTodo: (todoId: number, payload: PayTodoPayload) => Promise<void>;
+  onDeleteTodo: (todoId: number) => Promise<void>;
 }
 
 /** All analytics cards start hidden until the user clicks a title bar. */
@@ -210,12 +226,33 @@ export function LedgerView({
   latestImportBatch,
   onUndoImport,
   undoingImport,
+  todos,
+  todayIso,
+  disableCloseConfirm = false,
+  onCreateTodo,
+  onUpdateTodo,
+  onPayTodo,
+  onDeleteTodo,
 }: LedgerViewProps) {
   const activeCycle =
     cycles.find((c) => c.id === selectedCycleId) ||
     cycles.find((c) => c.status === "RUNNING") ||
     cycles[0] ||
     null;
+
+  const runningCycle = useMemo(
+    () => cycles.find((c) => c.status === "RUNNING") || null,
+    [cycles],
+  );
+
+  const hasOtherRunningCycle = useMemo(
+    () =>
+      Boolean(
+        activeCycle &&
+          cycles.some((c) => c.status === "RUNNING" && c.id !== activeCycle.id),
+      ),
+    [cycles, activeCycle],
+  );
 
   const [search, setSearch] = useState("");
 
@@ -259,9 +296,11 @@ export function LedgerView({
 
   const [entryModalOpen, setEntryModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<CycleEntryItem | null>(null);
-  const [formDate, setFormDate] = useState(() =>
-    new Date().toISOString().slice(0, 10),
-  );
+  const resolvedTodayIso =
+    todayIso ||
+    analytics?.dailyBudgetPace?.todayIso ||
+    getTodayIsoInTimezone(preferences.timezone);
+  const [formDate, setFormDate] = useState(() => resolvedTodayIso);
   const [formName, setFormName] = useState("");
   const [formValue, setFormValue] = useState("");
   const [formTypeId, setFormTypeId] = useState<number>(types[0]?.id || 0);
@@ -273,9 +312,11 @@ export function LedgerView({
     "create" | "edit" | null
   >(null);
   const [cycleTitle, setCycleTitle] = useState("");
-  const [cycleStart, setCycleStart] = useState("2026-12-01");
+  const [cycleStart, setCycleStart] = useState(() => resolvedTodayIso);
   const [cycleEnd, setCycleEnd] = useState("");
-  const [cycleExpectedEnd, setCycleExpectedEnd] = useState("2027-01-01");
+  const [cycleExpectedEnd, setCycleExpectedEnd] = useState(() =>
+    addOneMonthSameDay(resolvedTodayIso),
+  );
   const [expectedEndManual, setExpectedEndManual] = useState(false);
   const [cycleStatus, setCycleStatus] = useState<CycleStatus>("RUNNING");
   const [cycleSubmitting, setCycleSubmitting] = useState(false);
@@ -284,9 +325,9 @@ export function LedgerView({
   const [deletingCycle, setDeletingCycle] = useState(false);
 
   const [closeModalOpen, setCloseModalOpen] = useState(false);
-  const [closeDate, setCloseDate] = useState("2026-12-23");
+  const [closeDate, setCloseDate] = useState(() => resolvedTodayIso);
   const [createNext, setCreateNext] = useState(true);
-  const [nextTitle, setNextTitle] = useState("2026-Dec-23 to 2027-Jan-");
+  const [nextTitle, setNextTitle] = useState("");
   const [closeBalanceAction, setCloseBalanceAction] = useState<
     "CARRY_FORWARD" | "SAVING" | "NONE"
   >("CARRY_FORWARD");
@@ -304,6 +345,11 @@ export function LedgerView({
     if (!activeCycle) return [];
     return entries.filter((e) => e.cycleId === activeCycle.id);
   }, [entries, activeCycle]);
+
+  const cycleTodos = useMemo(() => {
+    if (!activeCycle) return [];
+    return todos.filter((t) => t.cycleId === activeCycle.id);
+  }, [todos, activeCycle]);
 
   const filteredEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -452,7 +498,7 @@ export function LedgerView({
 
   const openAddEntry = () => {
     setEditingEntry(null);
-    setFormDate(new Date().toISOString().slice(0, 10));
+    setFormDate(resolvedTodayIso);
     setFormName("");
     setFormValue("");
     const defaultExpense = types.find((t) => t.kind === "EXPENSE") || types[0];
@@ -471,8 +517,21 @@ export function LedgerView({
     setEntryModalOpen(true);
   };
 
+  useEffect(() => {
+    if (!runningCycle) {
+      setCycleActionError(null);
+    }
+  }, [runningCycle]);
+
   const openCreateCycleModal = () => {
-    const today = new Date().toISOString().slice(0, 10);
+    if (runningCycle) {
+      setCycleActionError(
+        `Cannot create a new cycle until your current running cycle ("${runningCycle.title}") is closed.`,
+      );
+      return;
+    }
+    setCycleActionError(null);
+    const today = resolvedTodayIso;
     const nextMonth = addOneMonthSameDay(today);
     setCycleModalError(null);
     setCycleModalMode("create");
@@ -517,11 +576,12 @@ export function LedgerView({
   const handleConfirmDeleteCycle = async (closeEditModalOnSuccess = false) => {
     if (!activeCycle || deletingCycle || cycleSubmitting) return;
     const entryCount = cycleEntries.length;
+    const todoCount = cycleTodos.length;
     const ok = await confirm({
       title: "Delete Pay Cycle?",
       description:
-        entryCount > 0
-          ? `Are you sure you want to permanently delete "${activeCycle.title}" and all ${entryCount} ledger ${entryCount === 1 ? "entry" : "entries"} inside it? This action cannot be undone.`
+        entryCount > 0 || todoCount > 0
+          ? `Are you sure you want to permanently delete "${activeCycle.title}", ${entryCount} ledger ${entryCount === 1 ? "entry" : "entries"}, and ${todoCount} scheduled To-Do ${todoCount === 1 ? "item" : "items"} in it? This action cannot be undone.`
           : `Are you sure you want to permanently delete "${activeCycle.title}"? This action cannot be undone.`,
       confirmText: "Delete Cycle",
     });
@@ -679,19 +739,32 @@ export function LedgerView({
 
           <button
             type="button"
+            data-coach="new-cycle-btn"
+            aria-disabled={Boolean(runningCycle)}
+            title={
+              runningCycle
+                ? `Cannot create a new cycle until "${runningCycle.title}" is closed.`
+                : "Create a new pay cycle"
+            }
             onClick={openCreateCycleModal}
-            className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
+              runningCycle
+                ? "border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900/60 text-slate-400 dark:text-slate-500 opacity-75 cursor-not-allowed"
+                : "border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            }`}
           >
-            + New Cycle
+            {runningCycle && <Lock className="w-3 h-3 shrink-0" />}
+            <span>+ New Cycle</span>
           </button>
 
           {activeCycle && activeCycle.status === "RUNNING" && (
             <button
               type="button"
+              data-coach="close-cycle-btn"
               onClick={() => {
                 setCloseModalError(null);
                 const initialCloseDate =
-                  activeCycle.expectedEnd || new Date().toISOString().slice(0, 10);
+                  activeCycle.expectedEnd || resolvedTodayIso;
                 setCloseDate(initialCloseDate);
                 setNextTitle(buildCycleTitle(initialCloseDate, ""));
                 setCloseBalanceAction(
@@ -768,6 +841,7 @@ export function LedgerView({
           {activeCycle && (
             <button
               type="button"
+              data-coach="add-entry-btn"
               onClick={openAddEntry}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold hover:opacity-95 cursor-pointer whitespace-nowrap"
             >
@@ -779,15 +853,35 @@ export function LedgerView({
       </div>
 
       {cycleActionError && (
-        <div className="p-3 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2 no-print">
-          <span>{cycleActionError}</span>
-          <button
-            type="button"
-            onClick={() => setCycleActionError(null)}
-            className="underline font-semibold cursor-pointer"
-          >
-            Dismiss
-          </button>
+        <div
+          role="alert"
+          className="p-3 rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2 no-print"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>{cycleActionError}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {runningCycle && activeCycle?.id !== runningCycle.id && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectCycle(runningCycle.id);
+                  setCycleActionError(null);
+                }}
+                className="px-2.5 py-1 rounded-md bg-amber-600 text-white font-semibold cursor-pointer whitespace-nowrap"
+              >
+                Switch to Running Cycle
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setCycleActionError(null)}
+              className="underline font-semibold cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 
@@ -844,7 +938,7 @@ export function LedgerView({
             </div>
           </div>
 
-          {analytics && (
+          {activeCycle.status === "RUNNING" && analytics && (
             <DailyBudgetPaceCard
               analytics={analytics}
               preferences={preferences}
@@ -881,7 +975,7 @@ export function LedgerView({
                           preferences.dateFormat,
                         )
                       : formatDisplayDate(
-                          new Date().toISOString().slice(0, 10),
+                          resolvedTodayIso,
                           preferences.dateFormat,
                         )}
                   </span>
@@ -1790,6 +1884,31 @@ export function LedgerView({
         </div>
       )}
 
+      {/* Cycle Scheduled To-Do Items (Synced with Ledger & Freeze Budget) */}
+      {activeCycle && (
+        <TodoSection
+          todos={cycleTodos}
+          types={types}
+          preferences={preferences}
+          todayIso={resolvedTodayIso}
+          defaultPlannedDate={
+            resolvedTodayIso >= activeCycle.startDate
+              ? resolvedTodayIso
+              : activeCycle.startDate
+          }
+          title={`Scheduled To-Do (${activeCycle.title})`}
+          subtitle="Pay/Unpay syncs automatically with this Ledger. Frozen items reserve money away from your daily budget limit."
+          emptyMessage="No scheduled To-Do items assigned to this pay cycle yet."
+          collapsible={true}
+          defaultCollapsed={false}
+          suppressOverdueWarnings={activeCycle.status === "CLOSED"}
+          onCreateTodo={onCreateTodo}
+          onUpdateTodo={onUpdateTodo}
+          onPayTodo={onPayTodo}
+          onDeleteTodo={onDeleteTodo}
+        />
+      )}
+
       {/* Filter Bar — unchanged */}
       <div data-tour="ledger-filter-bar" className="flex flex-wrap items-center justify-between gap-3 pt-2 min-w-0">
         <div className="relative w-full sm:flex-1 sm:min-w-[220px] max-w-md min-w-0">
@@ -2139,6 +2258,7 @@ export function LedgerView({
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
         >
           <motion.div
+            data-coach="entry-modal"
             initial={{ opacity: 0, scale: 0.95, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
@@ -2149,7 +2269,7 @@ export function LedgerView({
               {editingEntry ? "Edit Ledger Entry" : "Add Ledger Entry"}
             </h3>
             <form onSubmit={handleSaveEntrySubmit} className="space-y-3.5 min-w-0">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+              <div data-coach="entry-date-amount" className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
                 <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     Date
@@ -2179,35 +2299,37 @@ export function LedgerView({
                 </div>
               </div>
 
-              <div className="space-y-1 min-w-0">
-                <label className="block text-xs font-medium text-slate-500">
-                  Title / Item
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={formName}
-                  onChange={(e) => setFormName(e.target.value)}
-                  placeholder="e.g., Grocery Run, Salary, Savings Transfer"
-                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-                />
-              </div>
+              <div data-coach="entry-title-type" className="space-y-3.5 min-w-0">
+                <div className="space-y-1 min-w-0">
+                  <label className="block text-xs font-medium text-slate-500">
+                    Title / Item
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={formName}
+                    onChange={(e) => setFormName(e.target.value)}
+                    placeholder="e.g., Grocery Run, Salary, Savings Transfer"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  />
+                </div>
 
-              <div className="space-y-1 min-w-0">
-                <label className="block text-xs font-medium text-slate-500">
-                  Type & Nature
-                </label>
-                <select
-                  value={formTypeId}
-                  onChange={(e) => setFormTypeId(Number(e.target.value))}
-                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-                >
-                  {types.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name} ({t.kind})
-                    </option>
-                  ))}
-                </select>
+                <div className="space-y-1 min-w-0">
+                  <label className="block text-xs font-medium text-slate-500">
+                    Type & Nature
+                  </label>
+                  <select
+                    value={formTypeId}
+                    onChange={(e) => setFormTypeId(Number(e.target.value))}
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  >
+                    {types.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.kind})
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="space-y-1 min-w-0">
@@ -2233,6 +2355,7 @@ export function LedgerView({
                 </button>
                 <button
                   type="submit"
+                  data-coach="entry-submit-btn"
                   disabled={submitting}
                   className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
                 >
@@ -2260,6 +2383,7 @@ export function LedgerView({
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
         >
           <motion.div
+            data-coach="cycle-modal"
             initial={{ opacity: 0, scale: 0.95, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
@@ -2317,61 +2441,79 @@ export function LedgerView({
               }}
               className="space-y-3.5 min-w-0"
             >
-              <div className="space-y-1 min-w-0">
+              <div data-coach="cycle-name" className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
-                  Cycle Name
+                  Cycle Name (Optional to customize)
                 </label>
                 <input
                   type="text"
                   required
                   value={cycleTitle}
                   onChange={(e) => setCycleTitle(e.target.value)}
-                  placeholder="e.g., 2026-Nov-23 to 2026-Dec-"
+                  placeholder="e.g., 2026-Nov-23 to Current"
                   className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
-              <div className="space-y-1 min-w-0">
+              <div data-coach="cycle-status" className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Status
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
-                  {(["RUNNING", "CLOSED"] as const).map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => {
-                        setCycleStatus(st);
-                        if (st === "CLOSED") {
-                          // Populate cycleEnd from expectedEnd if empty so the title can pick it up
-                          const endValue = cycleEnd || cycleExpectedEnd;
-                          if (!cycleEnd && cycleExpectedEnd)
-                            setCycleEnd(cycleExpectedEnd);
-                          setCycleTitle(buildCycleTitle(cycleStart, endValue));
-                        } else {
-                          // Switching back to RUNNING — title reverts to "to Current"
-                          setCycleTitle(buildCycleTitle(cycleStart, ""));
-                          if (!expectedEndManual && cycleStart) {
-                            setCycleExpectedEnd(addOneMonthSameDay(cycleStart));
-                          }
+                  {(["RUNNING", "CLOSED"] as const).map((st) => {
+                    const blockedByOtherRunning =
+                      cycleModalMode === "edit" &&
+                      st === "RUNNING" &&
+                      hasOtherRunningCycle;
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        disabled={blockedByOtherRunning}
+                        title={
+                          blockedByOtherRunning
+                            ? "Close the current running cycle before setting this cycle to Running."
+                            : undefined
                         }
-                      }}
-                      className={`py-2 px-2.5 rounded-lg border text-xs font-medium cursor-pointer text-center ${
-                        cycleStatus === st
-                          ? "border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                          : "border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400"
-                      }`}
-                    >
-                      {st === "RUNNING"
-                        ? "Running (Uses Current Date)"
-                        : "Closed (Fixed End Date)"}
-                    </button>
-                  ))}
+                        onClick={() => {
+                          if (blockedByOtherRunning) return;
+                          setCycleStatus(st);
+                          if (st === "CLOSED") {
+                            const endValue = cycleEnd || cycleExpectedEnd;
+                            if (!cycleEnd && cycleExpectedEnd)
+                              setCycleEnd(cycleExpectedEnd);
+                            setCycleTitle(buildCycleTitle(cycleStart, endValue));
+                          } else {
+                            setCycleTitle(buildCycleTitle(cycleStart, ""));
+                            if (!expectedEndManual && cycleStart) {
+                              setCycleExpectedEnd(addOneMonthSameDay(cycleStart));
+                            }
+                          }
+                        }}
+                        className={`py-2 px-2.5 rounded-lg border text-xs font-medium text-center ${
+                          blockedByOtherRunning
+                            ? "opacity-45 cursor-not-allowed border-slate-200 dark:border-slate-800 text-slate-400"
+                            : cycleStatus === st
+                              ? "border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 cursor-pointer"
+                              : "border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 cursor-pointer"
+                        }`}
+                      >
+                        {st === "RUNNING"
+                          ? "Running (Uses Current Date)"
+                          : "Closed (Fixed End Date)"}
+                      </button>
+                    );
+                  })}
                 </div>
+                {cycleModalMode === "edit" && hasOtherRunningCycle && (
+                  <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                    Only one cycle can be Running at a time. Close the active running cycle first to reopen this one.
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
-                <div className="space-y-1 min-w-0">
+                <div data-coach="cycle-start-date" className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     Start Date
                   </label>
@@ -2397,7 +2539,7 @@ export function LedgerView({
                 </div>
 
                 {cycleStatus === "CLOSED" ? (
-                  <div className="space-y-1 min-w-0">
+                  <div data-coach="cycle-end-date" className="space-y-1 min-w-0">
                     <label className="block text-xs font-medium text-slate-500">
                       End Date
                     </label>
@@ -2414,7 +2556,7 @@ export function LedgerView({
                     />
                   </div>
                 ) : (
-                  <div className="space-y-1 min-w-0">
+                  <div data-coach="cycle-end-date" className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center justify-between gap-1">
                       <label className="block text-xs font-medium text-slate-500">
                         Expected Target End (Optional)
@@ -2493,6 +2635,7 @@ export function LedgerView({
                   </button>
                   <button
                     type="submit"
+                    data-coach="cycle-submit-btn"
                     disabled={cycleSubmitting || deletingCycle}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                   >
@@ -2528,6 +2671,7 @@ export function LedgerView({
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs"
         >
           <motion.div
+            data-coach="close-modal"
             initial={{ opacity: 0, scale: 0.95, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
@@ -2547,7 +2691,7 @@ export function LedgerView({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (closeSubmitting) return;
+                if (closeSubmitting || disableCloseConfirm) return;
                 setCloseSubmitting(true);
                 setCloseModalError(null);
                 try {
@@ -2605,6 +2749,7 @@ export function LedgerView({
                 />
               </div>
 
+              <div data-coach="close-cycle-actions" className="space-y-3 min-w-0">
               <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                 <input
                   type="checkbox"
@@ -2761,6 +2906,7 @@ export function LedgerView({
                   </div>
                 </div>
               )}
+              </div>
 
               {closeModalError && (
                 <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
@@ -2768,9 +2914,16 @@ export function LedgerView({
                 </div>
               )}
 
+              {disableCloseConfirm && (
+                <div className="p-2.5 rounded-lg border border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 text-[11px] text-amber-800 dark:text-amber-200">
+                  Preview mode: Confirm Close is temporarily disabled so you do not close your brand-new cycle. Click <strong>Cancel</strong> to continue.
+                </div>
+              )}
+
               <div className="flex flex-wrap justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  data-coach="close-cancel-btn"
                   disabled={closeSubmitting}
                   onClick={() => setCloseModalOpen(false)}
                   className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer disabled:opacity-50"
@@ -2779,8 +2932,14 @@ export function LedgerView({
                 </button>
                 <button
                   type="submit"
-                  disabled={closeSubmitting}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                  data-coach="close-confirm-btn"
+                  disabled={closeSubmitting || disableCloseConfirm}
+                  title={
+                    disableCloseConfirm
+                      ? "Disabled during first-time setup preview — click Cancel instead"
+                      : undefined
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   {closeSubmitting && (
                     <span className="w-3 h-3 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />

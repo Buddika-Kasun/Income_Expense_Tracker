@@ -9,6 +9,7 @@ import {
   Flame,
   Gauge,
   Plus,
+  Snowflake,
 } from 'lucide-react';
 import { formatCurrency, formatDisplayDate } from '../lib/formatters';
 import { CARD_HOVER, FINPULSE_EASE } from '../lib/motion';
@@ -220,6 +221,23 @@ export function DailyBudgetPaceCard({
             <span>
               {preferences.includeSavingsInPace ? 'With Savings' : 'Consumption Only'}
             </span>
+            {pace.frozenBudgetTotal > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1 font-mono tabular-nums text-sky-600 dark:text-sky-400 font-medium">
+                  <Snowflake className="w-3 h-3 shrink-0" />
+                  <span>
+                    Frozen{' '}
+                    <span className="sm:hidden">
+                      {formatMobileFloorCurrency(pace.frozenBudgetTotal, preferences)}
+                    </span>
+                    <span className="hidden sm:inline">
+                      {formatCurrency(pace.frozenBudgetTotal, preferences)}
+                    </span>
+                  </span>
+                </span>
+              </>
+            )}
           </div>
 
           {isCollapsed && (
@@ -606,14 +624,34 @@ export function DailyBudgetPaceCard({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 min-w-0">
-                <span>
-                  98% Safe Cap:{' '}
-                  <span className="sm:hidden">
-                    {formatMobileFloorCurrency(pace.safeBudgetCap, preferences)}
+                <span className="flex flex-wrap items-center gap-x-1.5">
+                  <span>
+                    98% Safe Cap:{' '}
+                    <span className="sm:hidden">
+                      {formatMobileFloorCurrency(pace.safeBudgetCap, preferences)}
+                    </span>
+                    <span className="hidden sm:inline">
+                      {formatCurrency(pace.safeBudgetCap, preferences)}
+                    </span>
                   </span>
-                  <span className="hidden sm:inline">
-                    {formatCurrency(pace.safeBudgetCap, preferences)}
-                  </span>
+                  {pace.frozenBudgetTotal > 0 && (
+                    <span className="text-sky-600 dark:text-sky-400">
+                      · Frozen -
+                      <span className="sm:hidden">
+                        {formatMobileFloorCurrency(pace.frozenBudgetTotal, preferences)}
+                      </span>
+                      <span className="hidden sm:inline">
+                        {formatCurrency(pace.frozenBudgetTotal, preferences)}
+                      </span>
+                      {' '}= Daily Pool{' '}
+                      <span className="sm:hidden">
+                        {formatMobileFloorCurrency(pace.discretionarySafeCap, preferences)}
+                      </span>
+                      <span className="hidden sm:inline">
+                        {formatCurrency(pace.discretionarySafeCap, preferences)}
+                      </span>
+                    </span>
+                  )}
                 </span>
                 <span
                   className={

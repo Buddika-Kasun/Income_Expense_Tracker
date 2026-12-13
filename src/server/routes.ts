@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { Router } from 'express';
 import { db } from '../db/index.ts';
 import {
@@ -10,6 +10,8 @@ import {
   fixedCheckoffs,
   fixedMatrixItems,
   importBatches,
+  todoItems,
+  todoSchedules,
   userFeedbacks,
   userPreferences,
   users,
@@ -35,10 +37,19 @@ import {
   FinancialPlanItem,
   MatrixPayload,
   MatrixRowItem,
+  TodoFrequency,
+  TodoItemRecord,
+  TodoScheduleItem,
+  TodoScheduleType,
   UserFeedbackItem,
   UserPreferences,
 } from '../shared/types.ts';
-import { addOneMonthSameDay, computeCycleAnalytics, computeOverallAnalytics } from './analytics.ts';
+import {
+  addOneMonthSameDay,
+  computeCycleAnalytics,
+  computeOverallAnalytics,
+  getTodayIsoInTimezone,
+} from './analytics.ts';
 import {
   AuthRequest,
   getEnvRoleAllowlists,
@@ -157,6 +168,8 @@ async function getUserPrefs(userId: number): Promise<UserPreferences> {
       decimalPlaces: 2,
       dateFormat: 'yyyy-MMM-dd',
       matrixDateFormat: 'MMM -yyyy',
+      country: 'Sri Lanka',
+      timezone: 'Asia/Colombo',
       includeSavingsInPace: true,
       hasCompletedTour: false,
       activeMonths: ['Oct -2026', 'Nov -2026', 'Dec -2026'],
@@ -173,10 +186,237 @@ async function getUserPrefs(userId: number): Promise<UserPreferences> {
     decimalPlaces: p.decimalPlaces,
     dateFormat: p.dateFormat as UserPreferences['dateFormat'],
     matrixDateFormat: p.matrixDateFormat as UserPreferences['matrixDateFormat'],
+    country: p.country || 'Sri Lanka',
+    timezone: p.timezone || 'Asia/Colombo',
     includeSavingsInPace: p.includeSavingsInPace,
     hasCompletedTour: p.hasCompletedTour,
     activeMonths: Array.isArray(p.activeMonths) ? p.activeMonths : ['Oct -2026', 'Nov -2026', 'Dec -2026'],
   };
+}
+
+function isValidTimeZone(tz: string): boolean {
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidIsoDate(val: unknown): val is string {
+  return typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim());
+}
+
+function addDaysIso(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + days));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+function addMonthsClampedIso(startIso: string, monthsToAdd: number): string {
+  const [y, m, d] = startIso.split('-').map(Number);
+  const totalMonths = (m || 1) - 1 + monthsToAdd;
+  const targetYear = y + Math.floor(totalMonths / 12);
+  const targetMonth = ((totalMonths % 12) + 12) % 12;
+  const daysInTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(d || 1, daysInTargetMonth);
+  return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
+function resolveCycleWindowEnd(c: typeof billingCycles.$inferSelect): string {
+  if (c.status === 'CLOSED' && c.endDate) return c.endDate;
+  if (c.expectedEnd && c.expectedEnd >= c.startDate) return c.expectedEnd;
+  return addOneMonthSameDay(c.startDate);
+}
+
+function findCoveringCycle(
+  cycles: Array<typeof billingCycles.$inferSelect>,
+  dateIso: string
+): typeof billingCycles.$inferSelect | null {
+  const matching = cycles.filter((c) => {
+    const end = resolveCycleWindowEnd(c);
+    return dateIso >= c.startDate && dateIso <= end;
+  });
+  if (matching.length === 0) return null;
+  matching.sort((a, b) => {
+    // Prefer RUNNING cycles, then latest startDate, then latest id
+    if (a.status !== b.status) {
+      return a.status === 'RUNNING' ? -1 : 1;
+    }
+    if (a.startDate !== b.startDate) {
+      return b.startDate.localeCompare(a.startDate);
+    }
+    return b.id - a.id;
+  });
+  return matching[0];
+}
+
+function computeNextRepeatDate(
+  startDate: string,
+  stepIndex: number,
+  frequency: TodoFrequency,
+  customIntervalDays: number | null
+): string {
+  if (stepIndex <= 0) return startDate;
+  switch (frequency) {
+    case 'DAILY':
+      return addDaysIso(startDate, stepIndex);
+    case 'WEEKLY':
+      return addDaysIso(startDate, stepIndex * 7);
+    case 'MONTHLY':
+      return addMonthsClampedIso(startDate, stepIndex);
+    case 'CUSTOM': {
+      const interval = Math.max(1, customIntervalDays || 1);
+      return addDaysIso(startDate, stepIndex * interval);
+    }
+  }
+}
+
+async function syncRecurringTodosForUserCycles(userId: number): Promise<number> {
+  const [cycles, schedules, items] = await Promise.all([
+    db.select().from(billingCycles).where(eq(billingCycles.userId, userId)),
+    db.select().from(todoSchedules).where(eq(todoSchedules.userId, userId)),
+    db.select().from(todoItems).where(eq(todoItems.userId, userId)),
+  ]);
+
+  if (cycles.length === 0) return 0;
+
+  let maxCycleEnd = '';
+  for (const c of cycles) {
+    const end = resolveCycleWindowEnd(c);
+    if (!maxCycleEnd || end > maxCycleEnd) {
+      maxCycleEnd = end;
+    }
+  }
+  if (!maxCycleEnd) return 0;
+
+  const existingBySchedule = new Map<number, Set<string>>();
+  for (const item of items) {
+    if (item.scheduleId !== null) {
+      const set = existingBySchedule.get(item.scheduleId) || new Set<string>();
+      set.add(item.plannedDate);
+      existingBySchedule.set(item.scheduleId, set);
+    }
+  }
+
+  const toInsert: Array<typeof todoItems.$inferInsert> = [];
+
+  for (const sched of schedules) {
+    if (!sched.isActive || sched.scheduleType !== 'REPEAT') continue;
+    const freq = sched.frequency as TodoFrequency | null;
+    if (!freq || !['DAILY', 'WEEKLY', 'MONTHLY', 'CUSTOM'].includes(freq)) continue;
+
+    const existingDates = existingBySchedule.get(sched.id) || new Set<string>();
+    const excludedDates = new Set<string>(
+      Array.isArray(sched.excludedDates) ? sched.excludedDates : []
+    );
+    const hardLimit =
+      sched.repeatEndDate && sched.repeatEndDate < maxCycleEnd
+        ? sched.repeatEndDate
+        : maxCycleEnd;
+
+    for (let step = 0; step < 500; step++) {
+      const occDate = computeNextRepeatDate(
+        sched.startDate,
+        step,
+        freq,
+        sched.customIntervalDays
+      );
+      if (occDate > hardLimit) break;
+      if (excludedDates.has(occDate) || existingDates.has(occDate)) continue;
+
+      const covering = findCoveringCycle(cycles, occDate);
+      if (!covering) continue; // Only create occurrence if a billing cycle covers it
+
+      existingDates.add(occDate);
+      toInsert.push({
+        userId,
+        scheduleId: sched.id,
+        cycleId: covering.id,
+        typeId: sched.typeId,
+        name: sched.name,
+        description: sched.description,
+        plannedDate: occDate,
+        plannedAmount: sched.plannedAmount,
+        actualDate: null,
+        actualAmount: null,
+        isPaid: false,
+        isFrozen: sched.isFrozen,
+        ledgerEntryId: null,
+      });
+    }
+  }
+
+  if (toInsert.length > 0) {
+    await db.insert(todoItems).values(toInsert);
+  }
+  return toInsert.length;
+}
+
+async function loadTodosForUser(userId: number): Promise<{
+  todos: TodoItemRecord[];
+  todoSchedules: TodoScheduleItem[];
+}> {
+  const [itemRows, schedRows] = await Promise.all([
+    db
+      .select()
+      .from(todoItems)
+      .where(eq(todoItems.userId, userId))
+      .orderBy(asc(todoItems.plannedDate), asc(todoItems.id)),
+    db
+      .select()
+      .from(todoSchedules)
+      .where(eq(todoSchedules.userId, userId))
+      .orderBy(desc(todoSchedules.createdAt), desc(todoSchedules.id)),
+  ]);
+
+  const schedMap = new Map(schedRows.map((s) => [s.id, s]));
+
+  const todos: TodoItemRecord[] = itemRows.map((r) => {
+    const sched = r.scheduleId ? schedMap.get(r.scheduleId) : undefined;
+    return {
+      id: r.id,
+      userId: r.userId,
+      scheduleId: r.scheduleId,
+      cycleId: r.cycleId,
+      typeId: r.typeId,
+      name: r.name,
+      description: r.description,
+      plannedDate: r.plannedDate,
+      plannedAmount: r.plannedAmount,
+      actualDate: r.actualDate,
+      actualAmount: r.actualAmount,
+      isPaid: r.isPaid,
+      isFrozen: r.isFrozen,
+      ledgerEntryId: r.ledgerEntryId,
+      scheduleType: (sched?.scheduleType === 'REPEAT' ? 'REPEAT' : 'ONCE') as TodoScheduleType,
+      frequency: (sched?.frequency as TodoFrequency | null) ?? null,
+      customIntervalDays: sched?.customIntervalDays ?? null,
+      repeatEndDate: sched?.repeatEndDate ?? null,
+    };
+  });
+
+  const schedules: TodoScheduleItem[] = schedRows.map((s) => ({
+    id: s.id,
+    userId: s.userId,
+    typeId: s.typeId,
+    name: s.name,
+    description: s.description,
+    plannedAmount: s.plannedAmount,
+    isFrozen: s.isFrozen,
+    startDate: s.startDate,
+    scheduleType: (s.scheduleType === 'REPEAT' ? 'REPEAT' : 'ONCE') as TodoScheduleType,
+    frequency: (s.frequency as TodoFrequency | null) ?? null,
+    customIntervalDays: s.customIntervalDays ?? null,
+    repeatEndDate: s.repeatEndDate ?? null,
+    excludedDates: Array.isArray(s.excludedDates) ? s.excludedDates : [],
+    isActive: s.isActive,
+  }));
+
+  return { todos, todoSchedules: schedules };
 }
 
 // Bootstrap / Me
@@ -186,7 +426,9 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
     const workspaceUserId = getWorkspaceUserId(req);
     const cycleIdParam = req.query.cycleId ? Number(req.query.cycleId) : null;
 
-    const [prefs, types, cycles, entries, widgets, plans, recentImportBatches] = await Promise.all([
+    await syncRecurringTodosForUserCycles(workspaceUserId);
+
+    const [prefs, types, cycles, entries, widgets, plans, recentImportBatches, todoData] = await Promise.all([
       getUserPrefs(workspaceUserId),
       db
         .select()
@@ -219,6 +461,7 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
         .where(eq(importBatches.userId, workspaceUserId))
         .orderBy(desc(importBatches.createdAt), desc(importBatches.id))
         .limit(12),
+      loadTodosForUser(workspaceUserId),
     ]);
 
     const matrix = await loadMatrixForUser(workspaceUserId, prefs.activeMonths);
@@ -299,8 +542,24 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
           types: typedTypes,
           preferences: prefs,
           matrix,
+          todos: todoData.todos,
         })
       : null;
+
+    const latestRunningCycle = typedCycles.find((c) => c.status === 'RUNNING') || null;
+    const runningAnalytics = !latestRunningCycle
+      ? null
+      : selectedCycle && selectedCycle.id === latestRunningCycle.id
+        ? analytics
+        : computeCycleAnalytics({
+            cycle: latestRunningCycle,
+            allCycles: typedCycles,
+            allEntries: typedEntries,
+            types: typedTypes,
+            preferences: prefs,
+            matrix,
+            todos: todoData.todos,
+          });
 
     const overall = computeOverallAnalytics({
       allCycles: typedCycles,
@@ -308,6 +567,7 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
       types: typedTypes,
       matrix,
       plans: typedPlans,
+      timezone: prefs.timezone,
     });
 
     res.json({
@@ -318,9 +578,12 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
       cycles: typedCycles,
       entries: typedEntries,
       matrix,
+      todos: todoData.todos,
+      todoSchedules: todoData.todoSchedules,
       widgets: normalizedWidgets,
       plans: typedPlans,
       analytics,
+      runningAnalytics,
       overall,
       importBatches: recentImportBatches.map((b) => ({
         id: b.id,
@@ -357,6 +620,19 @@ apiRouter.get('/cycles', async (req: AuthRequest, res) => {
 
 apiRouter.post('/cycles', async (req: AuthRequest, res) => {
   try {
+    const userId = getWorkspaceUserId(req);
+    const existingRunning = await db
+      .select({ id: billingCycles.id, title: billingCycles.title })
+      .from(billingCycles)
+      .where(and(eq(billingCycles.userId, userId), eq(billingCycles.status, 'RUNNING')))
+      .limit(1);
+
+    if (existingRunning[0]) {
+      return res.status(409).json({
+        error: `Cannot create a new cycle until the current running cycle ("${existingRunning[0].title}") is closed.`,
+      });
+    }
+
     const { title, startDate, endDate, expectedEnd, status } = req.body || {};
     if (!startDate || typeof startDate !== 'string') {
       return res.status(400).json({ error: 'Start date is required.' });
@@ -391,7 +667,7 @@ apiRouter.post('/cycles', async (req: AuthRequest, res) => {
     const [created] = await db
       .insert(billingCycles)
       .values({
-        userId: getWorkspaceUserId(req),
+        userId,
         title: cleanTitle,
         startDate: cleanStart,
         expectedEnd: cleanExpectedEnd,
@@ -399,6 +675,7 @@ apiRouter.post('/cycles', async (req: AuthRequest, res) => {
         endDate: cleanEnd,
       })
       .returning();
+    await syncRecurringTodosForUserCycles(userId);
     res.status(201).json(created);
   } catch (error) {
     console.error('Create cycle error:', error);
@@ -422,6 +699,24 @@ apiRouter.patch('/cycles/:id', async (req: AuthRequest, res) => {
 
     const nextStatus =
       status === 'CLOSED' ? 'CLOSED' : status === 'RUNNING' ? 'RUNNING' : existing.status;
+    if (nextStatus === 'RUNNING') {
+      const otherRunning = await db
+        .select({ id: billingCycles.id, title: billingCycles.title })
+        .from(billingCycles)
+        .where(
+          and(
+            eq(billingCycles.userId, userId),
+            eq(billingCycles.status, 'RUNNING'),
+            ne(billingCycles.id, cycleId),
+          ),
+        )
+        .limit(1);
+      if (otherRunning[0]) {
+        return res.status(409).json({
+          error: `Only one running cycle is allowed. Close "${otherRunning[0].title}" before setting another cycle to Running.`,
+        });
+      }
+    }
     const nextStart =
       typeof startDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(startDate)
         ? startDate.slice(0, 10)
@@ -464,6 +759,7 @@ apiRouter.patch('/cycles/:id', async (req: AuthRequest, res) => {
       .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, userId)))
       .returning();
 
+    await syncRecurringTodosForUserCycles(userId);
     res.json(updated);
   } catch (error) {
     console.error('Update cycle error:', error);
@@ -497,7 +793,8 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
       return res.status(404).json({ error: 'Billing cycle not found' });
     }
 
-    const closeDate = String(endDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const prefs = await getUserPrefs(userId);
+    const closeDate = String(endDate || getTodayIsoInTimezone(prefs.timezone)).slice(0, 10);
 
     const resolvedAction: 'CARRY_FORWARD' | 'SAVING' | 'NONE' =
       closingAction === 'SAVING' || closingAction === 'CARRY_FORWARD' || closingAction === 'NONE'
@@ -574,6 +871,16 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
 
     let createdNext = null;
     if (createNextCycle) {
+      const otherRunning = await db
+        .select({ id: billingCycles.id, title: billingCycles.title })
+        .from(billingCycles)
+        .where(and(eq(billingCycles.userId, userId), eq(billingCycles.status, 'RUNNING')))
+        .limit(1);
+      if (otherRunning[0]) {
+        return res.status(409).json({
+          error: `Cannot start next running cycle while "${otherRunning[0].title}" is still running.`,
+        });
+      }
       const nextStart = closeDate;
       const nextExpectedEnd = addOneMonthSameDay(nextStart);
       const title =
@@ -617,6 +924,7 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
       }
     }
 
+    await syncRecurringTodosForUserCycles(userId);
     res.json({ closedCycle: updated, nextCycle: createdNext });
   } catch (error) {
     console.error('Close cycle error:', error);
@@ -630,9 +938,39 @@ apiRouter.delete('/cycles/:id', async (req: AuthRequest, res) => {
     if (!Number.isInteger(cycleId) || cycleId <= 0) {
       return res.status(400).json({ error: 'Invalid cycle ID' });
     }
+    const userId = getWorkspaceUserId(req);
+
+    // Ensure the cycle exists and belongs to the user before cleanup
+    const [existingCycle] = await db
+      .select({ id: billingCycles.id })
+      .from(billingCycles)
+      .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, userId)));
+    if (!existingCycle) return res.status(404).json({ error: 'Cycle not found' });
+
+    // Remove scheduled To-Do items belonging to this cycle (without excluding dates on repeat rules,
+    // so re-creating a cycle covering those dates automatically re-creates them) and any linked ledger entries
+    const cycleTodoRows = await db
+      .select({ id: todoItems.id, ledgerEntryId: todoItems.ledgerEntryId })
+      .from(todoItems)
+      .where(and(eq(todoItems.cycleId, cycleId), eq(todoItems.userId, userId)));
+
+    const linkedEntryIds = cycleTodoRows
+      .map((r) => r.ledgerEntryId)
+      .filter((id): id is number => typeof id === 'number' && id > 0);
+
+    await db
+      .delete(todoItems)
+      .where(and(eq(todoItems.cycleId, cycleId), eq(todoItems.userId, userId)));
+
+    if (linkedEntryIds.length > 0) {
+      await db
+        .delete(cycleEntries)
+        .where(and(eq(cycleEntries.userId, userId), inArray(cycleEntries.id, linkedEntryIds)));
+    }
+
     const deleted = await db
       .delete(billingCycles)
-      .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, getWorkspaceUserId(req))))
+      .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, userId)))
       .returning();
     if (!deleted[0]) return res.status(404).json({ error: 'Cycle not found' });
     res.json({ ok: true });
@@ -646,11 +984,12 @@ apiRouter.get('/cycles/:id/analytics', async (req: AuthRequest, res) => {
   try {
     const cycleId = Number(req.params.id);
     const userId = getWorkspaceUserId(req);
-    const [prefs, types, cycles, entries] = await Promise.all([
+    const [prefs, types, cycles, entries, todoData] = await Promise.all([
       getUserPrefs(userId),
       db.select().from(customTypes).where(eq(customTypes.userId, userId)),
       db.select().from(billingCycles).where(eq(billingCycles.userId, userId)),
       db.select().from(cycleEntries).where(eq(cycleEntries.userId, userId)),
+      loadTodosForUser(userId),
     ]);
     const matrix = await loadMatrixForUser(userId, prefs.activeMonths);
     const cycle = cycles.find((c) => c.id === cycleId);
@@ -663,6 +1002,7 @@ apiRouter.get('/cycles/:id/analytics', async (req: AuthRequest, res) => {
       types: types as CustomTypeItem[],
       preferences: prefs,
       matrix,
+      todos: todoData.todos,
     });
     res.json(analytics);
   } catch (error) {
@@ -758,6 +1098,17 @@ apiRouter.patch('/entries/:entryId', async (req: AuthRequest, res) => {
       .where(and(eq(cycleEntries.id, entryId), eq(cycleEntries.userId, userId)))
       .returning();
 
+    // Sync back to any linked To-Do item so Ledger edits stay aligned
+    await db
+      .update(todoItems)
+      .set({
+        typeId: updated.typeId,
+        name: updated.name,
+        actualDate: updated.date,
+        actualAmount: updated.value,
+      })
+      .where(and(eq(todoItems.ledgerEntryId, entryId), eq(todoItems.userId, userId)));
+
     res.json(updated);
   } catch (error) {
     console.error('Update entry error:', error);
@@ -768,9 +1119,22 @@ apiRouter.patch('/entries/:entryId', async (req: AuthRequest, res) => {
 apiRouter.delete('/entries/:entryId', async (req: AuthRequest, res) => {
   try {
     const entryId = Number(req.params.entryId);
+    const userId = getWorkspaceUserId(req);
+
+    // If linked to a To-Do item, revert that To-Do item back to unpaid & its original planned date
+    await db
+      .update(todoItems)
+      .set({
+        isPaid: false,
+        actualDate: null,
+        actualAmount: null,
+        ledgerEntryId: null,
+      })
+      .where(and(eq(todoItems.ledgerEntryId, entryId), eq(todoItems.userId, userId)));
+
     const deleted = await db
       .delete(cycleEntries)
-      .where(and(eq(cycleEntries.id, entryId), eq(cycleEntries.userId, getWorkspaceUserId(req))))
+      .where(and(eq(cycleEntries.id, entryId), eq(cycleEntries.userId, userId)))
       .returning();
     if (!deleted[0]) return res.status(404).json({ error: 'Entry not found' });
     res.json({ ok: true });
@@ -782,6 +1146,7 @@ apiRouter.delete('/entries/:entryId', async (req: AuthRequest, res) => {
 
 apiRouter.post('/entries/bulk-delete', async (req: AuthRequest, res) => {
   try {
+    const userId = getWorkspaceUserId(req);
     const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
     const ids: number[] = Array.from(
       new Set<number>(
@@ -793,9 +1158,20 @@ apiRouter.post('/entries/bulk-delete', async (req: AuthRequest, res) => {
     if (ids.length === 0) {
       return res.status(400).json({ error: 'At least one valid entry ID is required.' });
     }
+
+    await db
+      .update(todoItems)
+      .set({
+        isPaid: false,
+        actualDate: null,
+        actualAmount: null,
+        ledgerEntryId: null,
+      })
+      .where(and(eq(todoItems.userId, userId), inArray(todoItems.ledgerEntryId, ids)));
+
     const deleted = await db
       .delete(cycleEntries)
-      .where(and(eq(cycleEntries.userId, getWorkspaceUserId(req)), inArray(cycleEntries.id, ids)))
+      .where(and(eq(cycleEntries.userId, userId), inArray(cycleEntries.id, ids)))
       .returning({ id: cycleEntries.id });
     res.json({ ok: true, deletedCount: deleted.length });
   } catch (error) {
@@ -1490,9 +1866,26 @@ apiRouter.delete('/types/:id', async (req: AuthRequest, res) => {
       .from(fixedMatrixItems)
       .where(and(eq(fixedMatrixItems.typeId, typeId), eq(fixedMatrixItems.userId, userId)));
 
-    if (usedInEntries.length > 0 || usedInMatrix.length > 0) {
+    const usedInTodos = await db
+      .select({ id: todoItems.id })
+      .from(todoItems)
+      .where(and(eq(todoItems.typeId, typeId), eq(todoItems.userId, userId)))
+      .limit(1);
+
+    const usedInSchedules = await db
+      .select({ id: todoSchedules.id })
+      .from(todoSchedules)
+      .where(and(eq(todoSchedules.typeId, typeId), eq(todoSchedules.userId, userId)))
+      .limit(1);
+
+    if (
+      usedInEntries.length > 0 ||
+      usedInMatrix.length > 0 ||
+      usedInTodos.length > 0 ||
+      usedInSchedules.length > 0
+    ) {
       return res.status(409).json({
-        error: 'This type is currently used by ledger entries or matrix items. Reassign or archive it instead.',
+        error: 'This type is currently used by ledger entries, matrix items, or scheduled To-Do items.',
       });
     }
 
@@ -1512,6 +1905,15 @@ apiRouter.patch('/preferences', async (req: AuthRequest, res) => {
     const userId = getWorkspaceUserId(req);
     const current = await getUserPrefs(userId);
     const body = req.body || {};
+
+    const nextCountry =
+      typeof body.country === 'string' && body.country.trim()
+        ? body.country.trim().slice(0, 80)
+        : current.country;
+    const nextTimezone =
+      typeof body.timezone === 'string' && body.timezone.trim() && isValidTimeZone(body.timezone.trim())
+        ? body.timezone.trim().slice(0, 64)
+        : current.timezone;
 
     const [updated] = await db
       .update(userPreferences)
@@ -1539,6 +1941,8 @@ apiRouter.patch('/preferences', async (req: AuthRequest, res) => {
         matrixDateFormat: ['MMM -yyyy', 'MM/yyyy'].includes(body.matrixDateFormat)
           ? body.matrixDateFormat
           : current.matrixDateFormat,
+        country: nextCountry,
+        timezone: nextTimezone,
         includeSavingsInPace:
           typeof body.includeSavingsInPace === 'boolean'
             ? body.includeSavingsInPace
@@ -1653,6 +2057,9 @@ function sanitizeWidgetConfig(raw: unknown): Record<string, unknown> {
   }
   if (typeof obj.valueFormat === 'string' && ALLOWED_FORMATS.has(obj.valueFormat)) {
     safe.valueFormat = obj.valueFormat;
+  }
+  if (typeof obj.valueColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(obj.valueColor)) {
+    safe.valueColor = obj.valueColor;
   }
   if (typeof obj.note === 'string') {
     safe.note = obj.note.trim().slice(0, 160);
@@ -2307,6 +2714,8 @@ apiRouter.post('/dev/test-accounts', requireDev, async (req: AuthRequest, res) =
     await ensureUserWorkspaceSeeded(created.id);
 
     if (seedSample === false) {
+      await db.delete(todoItems).where(eq(todoItems.userId, created.id));
+      await db.delete(todoSchedules).where(eq(todoSchedules.userId, created.id));
       await db.delete(cycleEntries).where(eq(cycleEntries.userId, created.id));
       await db.delete(billingCycles).where(eq(billingCycles.userId, created.id));
       await db.delete(fixedCheckoffs).where(eq(fixedCheckoffs.userId, created.id));
@@ -2515,6 +2924,8 @@ apiRouter.post('/dev/wipe-data', requireDev, async (req: AuthRequest, res) => {
     }
     const targetUserId = resolved.account.id;
 
+    await db.delete(todoItems).where(eq(todoItems.userId, targetUserId));
+    await db.delete(todoSchedules).where(eq(todoSchedules.userId, targetUserId));
     await db.delete(cycleEntries).where(eq(cycleEntries.userId, targetUserId));
     await db.delete(billingCycles).where(eq(billingCycles.userId, targetUserId));
     await db.delete(fixedCheckoffs).where(eq(fixedCheckoffs.userId, targetUserId));
@@ -2758,5 +3169,508 @@ apiRouter.post('/admin/feedbacks/bulk-delete', requireAdmin, async (req: AuthReq
   } catch (error) {
     console.error('Admin bulk delete feedbacks error:', error);
     res.status(500).json({ error: 'Failed to delete selected feedbacks' });
+  }
+});
+
+// Scheduled To-Do Items & Recurring Schedules (Cycle-coupled + Freeze + Ledger Integration)
+apiRouter.get('/todos', async (req: AuthRequest, res) => {
+  try {
+    const userId = getWorkspaceUserId(req);
+    await syncRecurringTodosForUserCycles(userId);
+    const data = await loadTodosForUser(userId);
+    res.json(data);
+  } catch (error) {
+    console.error('Fetch todos error:', error);
+    res.status(500).json({ error: 'Failed to fetch To-Do items' });
+  }
+});
+
+apiRouter.post('/todos', async (req: AuthRequest, res) => {
+  try {
+    const userId = getWorkspaceUserId(req);
+    const {
+      name,
+      description,
+      plannedAmount,
+      typeId,
+      plannedDate,
+      scheduleType,
+      frequency,
+      customIntervalDays,
+      repeatEndDate,
+      isFrozen,
+    } = req.body || {};
+
+    const cleanName = typeof name === 'string' ? name.trim().slice(0, 120) : '';
+    const numAmount = Number(plannedAmount);
+    if (!cleanName || !Number.isFinite(numAmount) || numAmount <= 0) {
+      return res.status(400).json({ error: 'Valid item name and positive amount are required.' });
+    }
+    if (!isValidIsoDate(plannedDate)) {
+      return res.status(400).json({ error: 'Valid expected pay date (YYYY-MM-DD) is required.' });
+    }
+    const cleanPlannedDate = plannedDate.trim();
+    const cleanDesc = typeof description === 'string' ? description.trim().slice(0, 400) : '';
+    const cleanFrozen = typeof isFrozen === 'boolean' ? isFrozen : true;
+
+    const [typeRow] = await db
+      .select()
+      .from(customTypes)
+      .where(and(eq(customTypes.id, Number(typeId)), eq(customTypes.userId, userId)));
+    if (!typeRow) {
+      return res.status(400).json({ error: 'Selected category was not found.' });
+    }
+
+    const mode: TodoScheduleType = scheduleType === 'REPEAT' ? 'REPEAT' : 'ONCE';
+    const userCycles = await db
+      .select()
+      .from(billingCycles)
+      .where(eq(billingCycles.userId, userId));
+
+    if (mode === 'ONCE') {
+      const covering = findCoveringCycle(userCycles, cleanPlannedDate);
+      if (!covering) {
+        return res.status(400).json({
+          error: 'No pay cycle covers that expected date yet. Create a cycle covering that date first.',
+        });
+      }
+
+      const [created] = await db
+        .insert(todoItems)
+        .values({
+          userId,
+          scheduleId: null,
+          cycleId: covering.id,
+          typeId: typeRow.id,
+          name: cleanName,
+          description: cleanDesc,
+          plannedDate: cleanPlannedDate,
+          plannedAmount: Math.round(numAmount * 100) / 100,
+          actualDate: null,
+          actualAmount: null,
+          isPaid: false,
+          isFrozen: cleanFrozen,
+          ledgerEntryId: null,
+        })
+        .returning();
+
+      return res.status(201).json({ item: created, createdCount: 1 });
+    }
+
+    // REPEAT schedule
+    const validFreqs = new Set<TodoFrequency>(['DAILY', 'WEEKLY', 'MONTHLY', 'CUSTOM']);
+    if (!validFreqs.has(frequency)) {
+      return res.status(400).json({ error: 'Select a valid repeat frequency.' });
+    }
+    const freq = frequency as TodoFrequency;
+    const intervalNum =
+      freq === 'CUSTOM' ? Math.floor(Number(customIntervalDays)) : null;
+    if (freq === 'CUSTOM' && (!intervalNum || !Number.isFinite(intervalNum) || intervalNum < 1 || intervalNum > 3650)) {
+      return res.status(400).json({ error: 'Custom repeat days must be between 1 and 3650.' });
+    }
+
+    let cleanEndDate: string | null = null;
+    if (repeatEndDate !== undefined && repeatEndDate !== null && String(repeatEndDate).trim() !== '') {
+      if (!isValidIsoDate(repeatEndDate)) {
+        return res.status(400).json({ error: 'Repeat end date must be a valid date.' });
+      }
+      cleanEndDate = String(repeatEndDate).trim();
+      if (cleanEndDate < cleanPlannedDate) {
+        return res.status(400).json({ error: 'Repeat end date cannot be before the expected pay date.' });
+      }
+    }
+
+    const [schedule] = await db
+      .insert(todoSchedules)
+      .values({
+        userId,
+        typeId: typeRow.id,
+        name: cleanName,
+        description: cleanDesc,
+        plannedAmount: Math.round(numAmount * 100) / 100,
+        isFrozen: cleanFrozen,
+        startDate: cleanPlannedDate,
+        scheduleType: 'REPEAT',
+        frequency: freq,
+        customIntervalDays: intervalNum,
+        repeatEndDate: cleanEndDate,
+        excludedDates: [],
+        isActive: true,
+      })
+      .returning();
+
+    const createdCount = await syncRecurringTodosForUserCycles(userId);
+    res.status(201).json({ schedule, createdCount });
+  } catch (error) {
+    console.error('Create todo error:', error);
+    res.status(500).json({ error: 'Failed to create To-Do item' });
+  }
+});
+
+apiRouter.patch('/todos/:id', async (req: AuthRequest, res) => {
+  try {
+    const todoId = Number(req.params.id);
+    if (!Number.isInteger(todoId) || todoId <= 0) {
+      return res.status(400).json({ error: 'Invalid To-Do item ID' });
+    }
+    const userId = getWorkspaceUserId(req);
+
+    const [existing] = await db
+      .select()
+      .from(todoItems)
+      .where(and(eq(todoItems.id, todoId), eq(todoItems.userId, userId)));
+    if (!existing) {
+      return res.status(404).json({ error: 'To-Do item not found' });
+    }
+
+    const {
+      name,
+      description,
+      typeId,
+      plannedDate,
+      plannedAmount,
+      actualDate,
+      actualAmount,
+      isFrozen,
+    } = req.body || {};
+
+    let nextTypeId = existing.typeId;
+    let nextKind: string | null = null;
+    if (typeId !== undefined) {
+      const [typeRow] = await db
+        .select()
+        .from(customTypes)
+        .where(and(eq(customTypes.id, Number(typeId)), eq(customTypes.userId, userId)));
+      if (!typeRow) return res.status(400).json({ error: 'Selected category not found' });
+      nextTypeId = typeRow.id;
+      nextKind = typeRow.kind;
+    } else {
+      const [typeRow] = await db
+        .select()
+        .from(customTypes)
+        .where(and(eq(customTypes.id, existing.typeId), eq(customTypes.userId, userId)));
+      nextKind = typeRow?.kind || 'EXPENSE';
+    }
+
+    const nextName =
+      typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : existing.name;
+    const nextDescription =
+      typeof description === 'string' ? description.trim().slice(0, 400) : existing.description;
+
+    const nextPlannedDate =
+      plannedDate !== undefined && isValidIsoDate(plannedDate)
+        ? plannedDate.trim()
+        : existing.plannedDate;
+
+    const nextPlannedAmount =
+      plannedAmount !== undefined
+        ? Math.round(Number(plannedAmount) * 100) / 100
+        : existing.plannedAmount;
+    if (!Number.isFinite(nextPlannedAmount) || nextPlannedAmount <= 0) {
+      return res.status(400).json({ error: 'Amount must be a positive number.' });
+    }
+
+    let nextActualDate = existing.actualDate;
+    if (actualDate !== undefined) {
+      if (actualDate === null || actualDate === '') {
+        nextActualDate = existing.isPaid ? existing.actualDate : null;
+      } else if (isValidIsoDate(actualDate)) {
+        nextActualDate = actualDate.trim();
+      } else {
+        return res.status(400).json({ error: 'Invalid actual payment date.' });
+      }
+    }
+
+    let nextActualAmount = existing.actualAmount;
+    if (actualAmount !== undefined) {
+      if (actualAmount === null || actualAmount === '') {
+        nextActualAmount = null;
+      } else {
+        const parsedActual = Math.round(Number(actualAmount) * 100) / 100;
+        if (!Number.isFinite(parsedActual) || parsedActual <= 0) {
+          return res.status(400).json({ error: 'Paid amount must be a positive number.' });
+        }
+        nextActualAmount = parsedActual;
+      }
+    }
+
+    const nextFrozen = typeof isFrozen === 'boolean' ? isFrozen : existing.isFrozen;
+
+    let nextCycleId = existing.cycleId;
+    if (nextPlannedDate !== existing.plannedDate) {
+      const userCycles = await db
+        .select()
+        .from(billingCycles)
+        .where(eq(billingCycles.userId, userId));
+      const cov = findCoveringCycle(userCycles, nextPlannedDate);
+      if (!cov) {
+        return res.status(400).json({
+          error: 'No pay cycle covers that expected date. Create a cycle covering that date first.',
+        });
+      }
+      nextCycleId = cov.id;
+    }
+
+    // Update ONLY this single occurrence — never modifies todoSchedules or sibling items
+    const [updated] = await db
+      .update(todoItems)
+      .set({
+        typeId: nextTypeId,
+        name: nextName,
+        description: nextDescription,
+        plannedDate: nextPlannedDate,
+        plannedAmount: nextPlannedAmount,
+        actualDate: nextActualDate,
+        actualAmount: nextActualAmount,
+        isFrozen: nextFrozen,
+        cycleId: nextCycleId,
+      })
+      .where(and(eq(todoItems.id, todoId), eq(todoItems.userId, userId)))
+      .returning();
+
+    // Keep linked ledger entry synchronized if paid
+    if (updated.isPaid && updated.ledgerEntryId) {
+      const entryAmount = updated.actualAmount ?? updated.plannedAmount;
+      const entryDate = updated.actualDate || updated.plannedDate;
+      const noteText = updated.description ? `[To-Do] ${updated.description}` : '[To-Do]';
+      await db
+        .update(cycleEntries)
+        .set({
+          typeId: updated.typeId,
+          entryKind: nextKind || 'EXPENSE',
+          name: updated.name,
+          date: entryDate,
+          value: entryAmount,
+          note: noteText,
+        })
+        .where(and(eq(cycleEntries.id, updated.ledgerEntryId), eq(cycleEntries.userId, userId)));
+    }
+
+    res.json(updated);
+  } catch (error) {
+    console.error('Update todo error:', error);
+    res.status(500).json({ error: 'Failed to update To-Do item' });
+  }
+});
+
+apiRouter.patch('/todos/:id/pay', async (req: AuthRequest, res) => {
+  try {
+    const todoId = Number(req.params.id);
+    if (!Number.isInteger(todoId) || todoId <= 0) {
+      return res.status(400).json({ error: 'Invalid To-Do item ID' });
+    }
+    const userId = getWorkspaceUserId(req);
+    const { isPaid, actualDate, actualAmount } = req.body || {};
+    const payFlag = Boolean(isPaid);
+
+    const [existing] = await db
+      .select()
+      .from(todoItems)
+      .where(and(eq(todoItems.id, todoId), eq(todoItems.userId, userId)));
+    if (!existing) {
+      return res.status(404).json({ error: 'To-Do item not found' });
+    }
+
+    if (!payFlag) {
+      // Unpay: delete linked ledger entry and revert display back to plannedDate / plannedAmount
+      if (existing.ledgerEntryId) {
+        await db
+          .delete(cycleEntries)
+          .where(and(eq(cycleEntries.id, existing.ledgerEntryId), eq(cycleEntries.userId, userId)));
+      }
+      const [updated] = await db
+        .update(todoItems)
+        .set({
+          isPaid: false,
+          actualDate: null,
+          actualAmount: null,
+          ledgerEntryId: null,
+        })
+        .where(and(eq(todoItems.id, todoId), eq(todoItems.userId, userId)))
+        .returning();
+      return res.json(updated);
+    }
+
+    // Pay: record actual payment date & amount and sync into Ledger
+    const prefs = await getUserPrefs(userId);
+    const resolvedActualDate = isValidIsoDate(actualDate)
+      ? actualDate.trim()
+      : getTodayIsoInTimezone(prefs.timezone);
+    const resolvedActualAmount =
+      actualAmount !== undefined && actualAmount !== null && actualAmount !== ''
+        ? Math.round(Number(actualAmount) * 100) / 100
+        : existing.plannedAmount;
+
+    if (!Number.isFinite(resolvedActualAmount) || resolvedActualAmount <= 0) {
+      return res.status(400).json({ error: 'Paid amount must be a positive number.' });
+    }
+
+    const [userCycles, [typeRow]] = await Promise.all([
+      db.select().from(billingCycles).where(eq(billingCycles.userId, userId)),
+      db
+        .select()
+        .from(customTypes)
+        .where(and(eq(customTypes.id, existing.typeId), eq(customTypes.userId, userId))),
+    ]);
+
+    if (!typeRow) {
+      return res.status(400).json({ error: 'Associated category not found.' });
+    }
+
+    const targetCycle =
+      findCoveringCycle(userCycles, resolvedActualDate) ||
+      (existing.cycleId ? userCycles.find((c) => c.id === existing.cycleId) : null) ||
+      userCycles.find((c) => c.status === 'RUNNING') ||
+      userCycles[0];
+
+    if (!targetCycle) {
+      return res.status(400).json({
+        error: 'Create a pay cycle first before marking a scheduled To-Do item paid.',
+      });
+    }
+
+    const noteText = existing.description ? `[To-Do] ${existing.description}` : '[To-Do]';
+    let ledgerEntryId = existing.ledgerEntryId;
+
+    if (ledgerEntryId) {
+      const [updatedEntry] = await db
+        .update(cycleEntries)
+        .set({
+          cycleId: targetCycle.id,
+          typeId: typeRow.id,
+          entryKind: typeRow.kind,
+          date: resolvedActualDate,
+          name: existing.name,
+          value: resolvedActualAmount,
+          note: noteText,
+        })
+        .where(and(eq(cycleEntries.id, ledgerEntryId), eq(cycleEntries.userId, userId)))
+        .returning({ id: cycleEntries.id });
+      if (!updatedEntry) ledgerEntryId = null;
+    }
+
+    if (!ledgerEntryId) {
+      const [insertedEntry] = await db
+        .insert(cycleEntries)
+        .values({
+          userId,
+          cycleId: targetCycle.id,
+          typeId: typeRow.id,
+          entryKind: typeRow.kind,
+          date: resolvedActualDate,
+          name: existing.name,
+          value: resolvedActualAmount,
+          note: noteText,
+        })
+        .returning({ id: cycleEntries.id });
+      ledgerEntryId = insertedEntry.id;
+    }
+
+    const [updated] = await db
+      .update(todoItems)
+      .set({
+        isPaid: true,
+        actualDate: resolvedActualDate,
+        actualAmount: resolvedActualAmount,
+        ledgerEntryId,
+        cycleId: existing.cycleId ?? targetCycle.id,
+      })
+      .where(and(eq(todoItems.id, todoId), eq(todoItems.userId, userId)))
+      .returning();
+
+    res.json(updated);
+  } catch (error) {
+    console.error('Pay/unpay todo error:', error);
+    res.status(500).json({ error: 'Failed to update To-Do payment status' });
+  }
+});
+
+apiRouter.delete('/todos/:id', async (req: AuthRequest, res) => {
+  try {
+    const todoId = Number(req.params.id);
+    if (!Number.isInteger(todoId) || todoId <= 0) {
+      return res.status(400).json({ error: 'Invalid To-Do item ID' });
+    }
+    const userId = getWorkspaceUserId(req);
+
+    const [existing] = await db
+      .select()
+      .from(todoItems)
+      .where(and(eq(todoItems.id, todoId), eq(todoItems.userId, userId)));
+    if (!existing) {
+      return res.status(404).json({ error: 'To-Do item not found' });
+    }
+
+    if (existing.ledgerEntryId) {
+      await db
+        .delete(cycleEntries)
+        .where(and(eq(cycleEntries.id, existing.ledgerEntryId), eq(cycleEntries.userId, userId)));
+    }
+
+    if (existing.scheduleId) {
+      const [sched] = await db
+        .select()
+        .from(todoSchedules)
+        .where(and(eq(todoSchedules.id, existing.scheduleId), eq(todoSchedules.userId, userId)));
+      if (sched) {
+        const currentExcluded = Array.isArray(sched.excludedDates) ? sched.excludedDates : [];
+        if (!currentExcluded.includes(existing.plannedDate)) {
+          await db
+            .update(todoSchedules)
+            .set({ excludedDates: [...currentExcluded, existing.plannedDate] })
+            .where(and(eq(todoSchedules.id, sched.id), eq(todoSchedules.userId, userId)));
+        }
+      }
+    }
+
+    await db
+      .delete(todoItems)
+      .where(and(eq(todoItems.id, todoId), eq(todoItems.userId, userId)));
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Delete todo error:', error);
+    res.status(500).json({ error: 'Failed to delete To-Do item' });
+  }
+});
+
+apiRouter.delete('/todo-schedules/:id', async (req: AuthRequest, res) => {
+  try {
+    const scheduleId = Number(req.params.id);
+    if (!Number.isInteger(scheduleId) || scheduleId <= 0) {
+      return res.status(400).json({ error: 'Invalid schedule ID' });
+    }
+    const userId = getWorkspaceUserId(req);
+    const deleteUnpaid = req.query.deleteUnpaid === 'true';
+
+    const [existing] = await db
+      .select()
+      .from(todoSchedules)
+      .where(and(eq(todoSchedules.id, scheduleId), eq(todoSchedules.userId, userId)));
+    if (!existing) {
+      return res.status(404).json({ error: 'Schedule not found' });
+    }
+
+    if (deleteUnpaid) {
+      await db
+        .delete(todoItems)
+        .where(
+          and(
+            eq(todoItems.scheduleId, scheduleId),
+            eq(todoItems.userId, userId),
+            eq(todoItems.isPaid, false),
+          ),
+        );
+    }
+
+    await db
+      .update(todoSchedules)
+      .set({ isActive: false })
+      .where(and(eq(todoSchedules.id, scheduleId), eq(todoSchedules.userId, userId)));
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Stop schedule error:', error);
+    res.status(500).json({ error: 'Failed to stop repeating schedule' });
   }
 });

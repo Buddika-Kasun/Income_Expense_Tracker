@@ -40,16 +40,24 @@ import { DevView } from "./components/DevView";
 import { GuidedTourModal, TourTargetTab } from "./components/GuidedTourModal";
 import { LedgerView } from "./components/LedgerView";
 import { ManualView } from "./components/ManualView";
-import { MatrixView } from "./components/MatrixView";
+import { CoachStepId, OnboardingCoach } from "./components/OnboardingCoach";
 import { OverviewView } from "./components/OverviewView";
 import { SheetImporterModal } from "./components/SheetImporterModal";
+import {
+  CreateTodoPayload,
+  CreateTodoResult,
+  PayTodoPayload,
+  UpdateTodoPayload,
+} from "./components/TodoSection";
+import { TodoDetailTarget } from "./components/TodoItemDetailView";
+import { TodoWorkspaceView } from "./components/TodoWorkspaceView";
 import {
   apiRequest,
   setAuthTokenProvider,
   setDevTestAccountId,
 } from "./lib/api";
 import { auth, googleAuthProvider } from "./lib/firebase";
-import { formatCurrency } from "./lib/formatters";
+import { formatCurrency, getTodayIsoInTimezone } from "./lib/formatters";
 import {
   BudgetBucket,
   ChartVariant,
@@ -65,7 +73,6 @@ import {
   WidgetPage,
   WorkspaceBootstrap,
 } from "./shared/types";
-import { MatrixItemDetailView } from "./components/MatrixItemDetailView";
 import { usePullToRefresh } from "./lib/usePullToRefresh";
 import { PullToRefreshSpinner } from "./components/PullToRefreshSpinner";
 import { ConfirmProvider } from "./components/ConfirmDialog";
@@ -104,8 +111,8 @@ const BASE_NAV_ITEMS: NavItem[] = [
   { id: "ledger", label: "Ledger", mobileLabel: "Ledger", icon: BookOpen },
   {
     id: "matrix",
-    label: "To-Do Matrix",
-    mobileLabel: "Matrix",
+    label: "To-Do",
+    mobileLabel: "To-Do",
     icon: CalendarCheck2,
   },
   {
@@ -144,7 +151,7 @@ export default function App() {
 
   const [quickEntryOpen, setQuickEntryOpen] = useState(false);
   const [qeDate, setQeDate] = useState(() =>
-    new Date().toISOString().slice(0, 10),
+    getTodayIsoInTimezone(workspace?.preferences.timezone),
   );
   const [qeName, setQeName] = useState("");
   const [qeValue, setQeValue] = useState("");
@@ -172,11 +179,18 @@ export default function App() {
   const [matrixDetailItemId, setMatrixDetailItemId] = useState<number | null>(
     null,
   );
+  const [todoDetailTarget, setTodoDetailTarget] =
+    useState<TodoDetailTarget | null>(null);
 
   // Guided Tour state (auto-launches once for first-time users, replayable anytime from Help & Manual)
   const [tourOpen, setTourOpen] = useState(false);
   const [tourAutoTriggered, setTourAutoTriggered] = useState(false);
   const [tourIsFirstTime, setTourIsFirstTime] = useState(false);
+
+  // Interactive New-User Setup Coach state
+  const [setupCoachOpen, setSetupCoachOpen] = useState(false);
+  const [coachStepId, setCoachStepId] = useState<CoachStepId>("click-nav-ledger");
+  const [setupCoachMandatory, setSetupCoachMandatory] = useState(false);
 
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -325,6 +339,7 @@ export default function App() {
   useEffect(() => {
     if (activeTab !== "matrix") {
       setMatrixDetailItemId(null);
+      setTodoDetailTarget(null);
     }
   }, [activeTab]);
 
@@ -338,15 +353,17 @@ export default function App() {
     }
   }, [firebaseUser, selectedCycleId, loadWorkspace]);
 
-  // Trigger optional onboarding tour automatically on first login
+  // Trigger optional onboarding tour automatically on first login,
+  // or resume interactive setup coach if tour finished with 0 cycles
   useEffect(() => {
     if (!workspace || workspace.activeTestAccount || tourAutoTriggered) return;
+    setTourAutoTriggered(true);
     if (workspace.preferences.hasCompletedTour === false) {
-      setTourAutoTriggered(true);
       setTourIsFirstTime(true);
       setTourOpen(true);
-    } else {
-      setTourAutoTriggered(true);
+    } else if (workspace.cycles.length === 0) {
+      setSetupCoachMandatory(true);
+      setSetupCoachOpen(true);
     }
   }, [workspace, tourAutoTriggered]);
 
@@ -370,6 +387,7 @@ export default function App() {
     setProfileMenuOpen(false);
     setDevTestAccountId(null);
     setTourOpen(false);
+    setSetupCoachOpen(false);
     setTourAutoTriggered(false);
     await signOut(auth);
     setSelectedCycleId(null);
@@ -380,6 +398,7 @@ export default function App() {
     navigateToOverview = false,
   ) => {
     setMatrixDetailItemId(null);
+    setTodoDetailTarget(null);
     setDevTestAccountId(testUserId);
     if (selectedCycleId !== null) {
       skipNextCycleEffectRef.current = true;
@@ -393,6 +412,7 @@ export default function App() {
 
   const handleExitTestAccount = async () => {
     setMatrixDetailItemId(null);
+    setTodoDetailTarget(null);
     setDevTestAccountId(null);
     if (selectedCycleId !== null) {
       skipNextCycleEffectRef.current = true;
@@ -678,6 +698,62 @@ export default function App() {
     await loadWorkspace(selectedCycleId);
   };
 
+  const handleCreateTodo = async (
+    payload: CreateTodoPayload,
+  ): Promise<CreateTodoResult> => {
+    const res = await apiRequest<CreateTodoResult>("/api/todos", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    await loadWorkspace(selectedCycleId);
+    return res;
+  };
+
+  const handleUpdateTodo = async (
+    todoId: number,
+    payload: UpdateTodoPayload,
+  ) => {
+    await apiRequest(`/api/todos/${todoId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const handlePayTodo = async (todoId: number, payload: PayTodoPayload) => {
+    await apiRequest(`/api/todos/${todoId}/pay`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const handleDeleteTodo = async (todoId: number) => {
+    await apiRequest(`/api/todos/${todoId}`, { method: "DELETE" });
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const handleStopTodoSchedule = async (
+    scheduleId: number,
+    deleteUnpaid: boolean,
+  ) => {
+    await apiRequest(
+      `/api/todo-schedules/${scheduleId}?deleteUnpaid=${deleteUnpaid ? "true" : "false"}`,
+      { method: "DELETE" },
+    );
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const resolvedTodayIso = useMemo(() => {
+    if (workspace?.analytics?.dailyBudgetPace?.todayIso) {
+      return workspace.analytics.dailyBudgetPace.todayIso;
+    }
+    return getTodayIsoInTimezone(workspace?.preferences.timezone);
+  }, [
+    workspace?.analytics?.dailyBudgetPace?.todayIso,
+    workspace?.preferences.timezone,
+  ]);
+
   const handleCreateType = async (payload: {
     kind: TypeNature;
     name: string;
@@ -817,6 +893,11 @@ export default function App() {
           // Non-blocking: tour still dismisses cleanly
         }
       }
+      // Force first-cycle & first-entry interactive coach if account has no cycles yet
+      if (workspace && !workspace.activeTestAccount && workspace.cycles.length === 0) {
+        setSetupCoachMandatory(true);
+        setSetupCoachOpen(true);
+      }
     },
     [workspace],
   );
@@ -824,6 +905,12 @@ export default function App() {
   const handleStartManualTour = useCallback(() => {
     setTourIsFirstTime(false);
     setTourOpen(true);
+  }, []);
+
+  const handleStartSetupCoach = useCallback(() => {
+    setTourOpen(false);
+    setSetupCoachMandatory(false);
+    setSetupCoachOpen(true);
   }, []);
 
   if (!authReady) {
@@ -891,6 +978,13 @@ export default function App() {
                 <motion.button
                   key={item.id}
                   type="button"
+                  data-coach={
+                    item.id === "ledger"
+                      ? "nav-ledger"
+                      : item.id === "matrix"
+                        ? "nav-todo"
+                        : undefined
+                  }
                   initial={{ opacity: 0, x: -22 }}
                   animate={{ opacity: 1, x: 0 }}
                   transition={{
@@ -901,7 +995,10 @@ export default function App() {
                   whileHover={{ x: 3 }}
                   whileTap={{ scale: 0.98 }}
                   onClick={() => {
-                    if (item.id === "matrix") setMatrixDetailItemId(null);
+                    if (item.id === "matrix") {
+                      setMatrixDetailItemId(null);
+                      setTodoDetailTarget(null);
+                    }
                     setActiveTab(item.id);
                   }}
                   className={`relative w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
@@ -987,7 +1084,7 @@ export default function App() {
                 transition={LOGO_PULSE_TRANSITION}
                 className="w-7 h-7 rounded object-contain shrink-0 will-change-transform"
               />
-              <span className="-ml-1 font-display text-[15px] font-bold tracking-tight whitespace-nowrap">
+              <span className="-ml-0.5 font-display text-[15px] font-bold tracking-tight whitespace-nowrap">
                 FinPulse
               </span>
             </motion.div>
@@ -1004,7 +1101,10 @@ export default function App() {
                 data-tour="quick-entry"
                 whileHover={{ scale: 1.03 }}
                 whileTap={{ scale: 0.96 }}
-                onClick={() => setQuickEntryOpen(true)}
+                onClick={() => {
+                  setQeDate(resolvedTodayIso);
+                  setQuickEntryOpen(true);
+                }}
                 className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-emerald-500 text-slate-950 text-[11px] sm:text-xs font-semibold hover:opacity-95 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -1184,12 +1284,20 @@ export default function App() {
           )}
 
           {(() => {
-            const pace = workspace?.analytics?.dailyBudgetPace;
+            const warnAnalytics = workspace?.runningAnalytics;
+            const pace = warnAnalytics?.dailyBudgetPace;
             const warnLevel = pace?.incomeWarningLevel;
-            if (!workspace?.analytics || !pace || !warnLevel || warnLevel === "NONE") {
+            if (
+              !warnAnalytics ||
+              warnAnalytics.cycle.status === "CLOSED" ||
+              !pace ||
+              pace.isCycleClosed ||
+              !warnLevel ||
+              warnLevel === "NONE"
+            ) {
               return null;
             }
-            const warnKey = `${workspace.analytics.cycle.id}:${warnLevel}`;
+            const warnKey = `${warnAnalytics.cycle.id}:${warnLevel}`;
             if (dismissedIncomeWarnKey === warnKey) return null;
             const isExceeded = warnLevel === "EXCEEDED";
             return (
@@ -1207,21 +1315,21 @@ export default function App() {
                     {isExceeded ? (
                       <>
                         <strong>Income Ceiling Exceeded:</strong>{" "}
-                        {workspace.analytics.cycle.title} has used{" "}
+                        {warnAnalytics.cycle.title} has used{" "}
                         <strong className="font-mono tabular-nums">
                           {pace.cycleIncomeUsedPct}%
                         </strong>{" "}
                         of total income (
                         <span className="font-mono tabular-nums">
                           {formatCurrency(
-                            workspace.analytics.summary.totalOutflow,
+                            warnAnalytics.summary.totalOutflow,
                             workspace.preferences,
                           )}
                         </span>{" "}
                         /{" "}
                         <span className="font-mono tabular-nums">
                           {formatCurrency(
-                            workspace.analytics.summary.totalIncome,
+                            warnAnalytics.summary.totalIncome,
                             workspace.preferences,
                           )}
                         </span>
@@ -1230,14 +1338,14 @@ export default function App() {
                     ) : (
                       <>
                         <strong>95% Total Income Warning:</strong>{" "}
-                        {workspace.analytics.cycle.title} has reached{" "}
+                        {warnAnalytics.cycle.title} has reached{" "}
                         <strong className="font-mono tabular-nums">
                           {pace.cycleIncomeUsedPct}%
                         </strong>{" "}
                         of total income —{" "}
                         <span className="font-mono tabular-nums font-semibold">
                           {formatCurrency(
-                            Math.max(0, workspace.analytics.summary.remainingBalance),
+                            Math.max(0, warnAnalytics.summary.remainingBalance),
                             workspace.preferences,
                           )}
                         </span>{" "}
@@ -1341,6 +1449,7 @@ export default function App() {
                 {activeTab === "overview" && (
                   <OverviewView
                     analytics={workspace.analytics}
+                    runningAnalytics={workspace.runningAnalytics}
                     overall={workspace.overall}
                     cycles={workspace.cycles}
                     entries={workspace.entries}
@@ -1395,67 +1504,51 @@ export default function App() {
                     latestImportBatch={latestLedgerImportBatch}
                     onUndoImport={handleUndoImportBatch}
                     undoingImport={undoingBatchId !== null}
+                    todos={workspace.todos || []}
+                    todayIso={resolvedTodayIso}
+                    disableCloseConfirm={
+                      setupCoachOpen &&
+                      (coachStepId === "inspect-close-options" ||
+                        coachStepId === "force-cancel-close")
+                    }
+                    onCreateTodo={handleCreateTodo}
+                    onUpdateTodo={handleUpdateTodo}
+                    onPayTodo={handlePayTodo}
+                    onDeleteTodo={handleDeleteTodo}
                   />
                 )}
 
-                {activeTab === "matrix" &&
-                  (matrixDetailItemId !== null ? (
-                    (() => {
-                      const item = workspace.matrix.items.find(
-                        (i) => i.id === matrixDetailItemId,
-                      );
-                      if (!item) {
-                        // Item was deleted — fall back to the matrix list
-                        return (
-                          <MatrixView
-                            matrix={workspace.matrix}
-                            types={workspace.types}
-                            preferences={workspace.preferences}
-                            onToggleCheckoff={handleToggleCheckoff}
-                            onAddMonth={handleAddMonth}
-                            onRemoveMonth={handleRemoveMonth}
-                            onCreateItem={handleCreateMatrixItem}
-                            onUpdateItem={handleUpdateMatrixItem}
-                            onDeleteItem={handleDeleteMatrixItem}
-                            onBulkDeleteItems={handleBulkDeleteMatrixItems}
-                            onOpenImporter={() => setImporterOpen(true)}
-                            onOpenItemDetail={(id) => setMatrixDetailItemId(id)}
-                            latestImportBatch={latestMatrixImportBatch}
-                            onUndoImport={handleUndoImportBatch}
-                            undoingImport={undoingBatchId !== null}
-                          />
-                        );
-                      }
-                      return (
-                        <MatrixItemDetailView
-                          item={item}
-                          allMonths={workspace.matrix.activeMonths}
-                          types={workspace.types}
-                          preferences={workspace.preferences}
-                          onBack={() => setMatrixDetailItemId(null)}
-                          onToggleCheckoff={handleToggleCheckoff}
-                        />
-                      );
-                    })()
-                  ) : (
-                    <MatrixView
-                      matrix={workspace.matrix}
-                      types={workspace.types}
-                      preferences={workspace.preferences}
-                      onToggleCheckoff={handleToggleCheckoff}
-                      onAddMonth={handleAddMonth}
-                      onRemoveMonth={handleRemoveMonth}
-                      onCreateItem={handleCreateMatrixItem}
-                      onUpdateItem={handleUpdateMatrixItem}
-                      onDeleteItem={handleDeleteMatrixItem}
-                      onBulkDeleteItems={handleBulkDeleteMatrixItems}
-                      onOpenImporter={() => setImporterOpen(true)}
-                      onOpenItemDetail={(id) => setMatrixDetailItemId(id)}
-                      latestImportBatch={latestMatrixImportBatch}
-                      onUndoImport={handleUndoImportBatch}
-                      undoingImport={undoingBatchId !== null}
-                    />
-                  ))}
+                {activeTab === "matrix" && (
+                  <TodoWorkspaceView
+                    todos={workspace.todos || []}
+                    todoSchedules={workspace.todoSchedules || []}
+                    cycles={workspace.cycles}
+                    todayIso={resolvedTodayIso}
+                    types={workspace.types}
+                    preferences={workspace.preferences}
+                    todoDetailTarget={todoDetailTarget}
+                    onSelectTodoDetail={setTodoDetailTarget}
+                    onCreateTodo={handleCreateTodo}
+                    onUpdateTodo={handleUpdateTodo}
+                    onPayTodo={handlePayTodo}
+                    onDeleteTodo={handleDeleteTodo}
+                    onStopTodoSchedule={handleStopTodoSchedule}
+                    matrix={workspace.matrix}
+                    matrixDetailItemId={matrixDetailItemId}
+                    onSelectMatrixDetailItem={(id) => setMatrixDetailItemId(id)}
+                    onToggleCheckoff={handleToggleCheckoff}
+                    onAddMonth={handleAddMonth}
+                    onRemoveMonth={handleRemoveMonth}
+                    onCreateMatrixItem={handleCreateMatrixItem}
+                    onUpdateMatrixItem={handleUpdateMatrixItem}
+                    onDeleteMatrixItem={handleDeleteMatrixItem}
+                    onBulkDeleteMatrixItems={handleBulkDeleteMatrixItems}
+                    onOpenImporter={() => setImporterOpen(true)}
+                    latestImportBatch={latestMatrixImportBatch}
+                    onUndoImport={handleUndoImportBatch}
+                    undoingImport={undoingBatchId !== null}
+                  />
+                )}
 
                 {activeTab === "analytics" && (
                   <AnalyticsPlansView
@@ -1470,6 +1563,8 @@ export default function App() {
                     plans={workspace.plans}
                     widgets={workspace.widgets}
                     preferences={workspace.preferences}
+                    user={workspace.user}
+                    todayIso={resolvedTodayIso}
                     isDark={resolvedDark}
                     onAddWidget={handleAddWidget}
                     onPatchWidget={handlePatchWidget}
@@ -1503,6 +1598,7 @@ export default function App() {
                     user={workspace.user}
                     preferences={workspace.preferences}
                     onStartTour={handleStartManualTour}
+                    onStartSetupCoach={handleStartSetupCoach}
                     onNavigateTab={(tab) => setActiveTab(tab)}
                   />
                 )}
@@ -1544,6 +1640,13 @@ export default function App() {
             <motion.button
               key={item.id}
               type="button"
+              data-coach={
+                item.id === "ledger"
+                  ? "nav-ledger"
+                  : item.id === "matrix"
+                    ? "nav-todo"
+                    : undefined
+              }
               initial={{ opacity: 0, x: -12 }}
               animate={{ opacity: 1, x: 0 }}
               transition={{
@@ -1553,7 +1656,10 @@ export default function App() {
               }}
               whileTap={{ scale: 0.9 }}
               onClick={() => {
-                if (item.id === "matrix") setMatrixDetailItemId(null);
+                if (item.id === "matrix") {
+                  setMatrixDetailItemId(null);
+                  setTodoDetailTarget(null);
+                }
                 setActiveTab(item.id);
               }}
               className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer min-w-0 ${
@@ -1819,8 +1925,26 @@ export default function App() {
         <GuidedTourModal
           open={tourOpen}
           isFirstTime={tourIsFirstTime}
+          hasCycles={workspace.cycles.length > 0}
           onNavigateTab={handleTourNavigate}
           onClose={handleCloseTour}
+        />
+      )}
+
+      {workspace && (
+        <OnboardingCoach
+          open={setupCoachOpen}
+          activeTab={activeTab}
+          cyclesCount={workspace.cycles.length}
+          entriesCount={workspace.entries.length}
+          todosCount={(workspace.todos || []).length}
+          schedulesCount={(workspace.todoSchedules || []).length}
+          requireMandatoryFirstEntry={setupCoachMandatory}
+          onStepChange={setCoachStepId}
+          onFinish={() => {
+            setSetupCoachOpen(false);
+            setSetupCoachMandatory(false);
+          }}
         />
       )}
 
