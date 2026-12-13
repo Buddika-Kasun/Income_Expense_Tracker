@@ -69,6 +69,7 @@ import {
   SafeCardConfig,
   ThemeMode,
   TypeNature,
+  UpdateTodoSchedulePayload,
   UserPreferences,
   WidgetPage,
   WorkspaceBootstrap,
@@ -730,6 +731,17 @@ export default function App() {
 
   const handleDeleteTodo = async (todoId: number) => {
     await apiRequest(`/api/todos/${todoId}`, { method: "DELETE" });
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const handleUpdateTodoSchedule = async (
+    scheduleId: number,
+    payload: UpdateTodoSchedulePayload,
+  ) => {
+    await apiRequest(`/api/todo-schedules/${scheduleId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
     await loadWorkspace(selectedCycleId);
   };
 
@@ -1532,6 +1544,7 @@ export default function App() {
                     onUpdateTodo={handleUpdateTodo}
                     onPayTodo={handlePayTodo}
                     onDeleteTodo={handleDeleteTodo}
+                    onUpdateTodoSchedule={handleUpdateTodoSchedule}
                     onStopTodoSchedule={handleStopTodoSchedule}
                     matrix={workspace.matrix}
                     matrixDetailItemId={matrixDetailItemId}

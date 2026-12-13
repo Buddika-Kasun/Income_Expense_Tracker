@@ -17,6 +17,7 @@ import {
   Settings2,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -419,6 +420,13 @@ export function LedgerView({
   const confirm = useConfirm();
   const [selectedEntryIds, setSelectedEntryIds] = useState<number[]>([]);
   const [bulkDeletingEntries, setBulkDeletingEntries] = useState(false);
+  const [highlightedEntryId, setHighlightedEntryId] = useState<number | null>(
+    null,
+  );
+  const [pendingScrollEntryId, setPendingScrollEntryId] = useState<
+    number | null
+  >(null);
+  const [todoNavNotice, setTodoNavNotice] = useState<string | null>(null);
 
   const visibleEntryIds = useMemo(
     () => filteredEntries.map((e) => e.id),
@@ -452,6 +460,62 @@ export function LedgerView({
     } else {
       setSelectedEntryIds(visibleEntryIds);
     }
+  };
+
+  useEffect(() => {
+    if (pendingScrollEntryId === null) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const candidates = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          `[data-ledger-entry-id="${pendingScrollEntryId}"]`,
+        ),
+      );
+      const visibleTarget = candidates.find((el) => {
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      });
+      if (visibleTarget) {
+        visibleTarget.scrollIntoView({ behavior: "smooth", block: "center" });
+        setPendingScrollEntryId(null);
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [pendingScrollEntryId, activeCycle?.id, sortedEntries]);
+
+  useEffect(() => {
+    if (highlightedEntryId === null) return;
+    const timer = window.setTimeout(() => {
+      setHighlightedEntryId(null);
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [highlightedEntryId]);
+
+  const handleSelectLedgerTodoItem = (item: TodoItemRecord) => {
+    if (item.isPaid && item.ledgerEntryId !== null) {
+      const linked = entries.find((e) => e.id === item.ledgerEntryId);
+      if (linked) {
+        setTodoNavNotice(null);
+        setSearch("");
+        setKindFilter("ALL");
+        setTypeFilter("ALL");
+        if (linked.cycleId !== activeCycle?.id) {
+          onSelectCycle(linked.cycleId);
+        }
+        setHighlightedEntryId(linked.id);
+        setPendingScrollEntryId(linked.id);
+        return;
+      }
+    }
+
+    setHighlightedEntryId(null);
+    setPendingScrollEntryId(null);
+    setTodoNavNotice(
+      `"${item.name}" is unpaid and has not been posted to the main Ledger table yet. Click Pay on the To-Do item above to record it in the Ledger.`,
+    );
+    window.requestAnimationFrame(() => {
+      const el = document.getElementById("ledger-main-table-anchor");
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
   };
 
   const handleConfirmDeleteEntry = async (entry: CycleEntryItem) => {
@@ -1906,11 +1970,13 @@ export function LedgerView({
           onUpdateTodo={onUpdateTodo}
           onPayTodo={onPayTodo}
           onDeleteTodo={onDeleteTodo}
+          onSelectItem={handleSelectLedgerTodoItem}
+          itemSelectTitle="Jump to linked record in the main Ledger table"
         />
       )}
 
       {/* Filter Bar — unchanged */}
-      <div data-tour="ledger-filter-bar" className="flex flex-wrap items-center justify-between gap-3 pt-2 min-w-0">
+      <div id="ledger-main-table-anchor" data-tour="ledger-filter-bar" className="flex flex-wrap items-center justify-between gap-3 pt-2 min-w-0">
         <div className="relative w-full sm:flex-1 sm:min-w-[220px] max-w-md min-w-0">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
@@ -1957,6 +2023,19 @@ export function LedgerView({
       </div>
 
       {/* Transactions Table — unchanged */}
+      {todoNavNotice && (
+        <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
+          <span>{todoNavNotice}</span>
+          <button
+            type="button"
+            onClick={() => setTodoNavNotice(null)}
+            aria-label="Dismiss notice"
+            className="p-0.5 rounded hover:bg-amber-200/50 dark:hover:bg-amber-900/40 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
         {filteredEntries.length === 0 ? (
           <div className="p-10 text-center space-y-2">
@@ -2073,13 +2152,17 @@ export function LedgerView({
                     const t = typeMap.get(entry.typeId);
                     const Icon = getTypeIcon(t?.icon || "Tag");
                     const isSelected = selectedEntrySet.has(entry.id);
+                    const isHighlighted = highlightedEntryId === entry.id;
                     return (
                       <tr
                         key={entry.id}
+                        data-ledger-entry-id={entry.id}
                         className={`transition-colors ${
-                          isSelected
-                            ? "bg-emerald-50/60 dark:bg-emerald-950/20"
-                            : "hover:bg-slate-50 dark:hover:bg-slate-800/30"
+                          isHighlighted
+                            ? "bg-emerald-500/15 dark:bg-emerald-500/20 ring-2 ring-inset ring-emerald-500/70"
+                            : isSelected
+                              ? "bg-emerald-50/60 dark:bg-emerald-950/20"
+                              : "hover:bg-slate-50 dark:hover:bg-slate-800/30"
                         }`}
                       >
                         <td className="py-2.5 pl-4 pr-2 no-print">
@@ -2173,11 +2256,17 @@ export function LedgerView({
               {sortedEntries.map((entry, idx) => {
                 const t = typeMap.get(entry.typeId);
                 const isSelected = selectedEntrySet.has(entry.id);
+                const isHighlighted = highlightedEntryId === entry.id;
                 return (
                   <div
                     key={entry.id}
-                    className={`p-4 flex items-center justify-between gap-3 ${
-                      isSelected ? "bg-emerald-50/50 dark:bg-emerald-950/20" : ""
+                    data-ledger-entry-id={entry.id}
+                    className={`p-4 flex items-center justify-between gap-3 transition-colors ${
+                      isHighlighted
+                        ? "bg-emerald-500/15 dark:bg-emerald-500/20 ring-2 ring-inset ring-emerald-500/70"
+                        : isSelected
+                          ? "bg-emerald-50/50 dark:bg-emerald-950/20"
+                          : ""
                     }`}
                   >
                     <div className="flex items-start gap-2.5 min-w-0">

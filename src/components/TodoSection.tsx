@@ -79,6 +79,7 @@ interface TodoSectionProps {
   onPayTodo: (todoId: number, payload: PayTodoPayload) => Promise<void>;
   onDeleteTodo: (todoId: number) => Promise<void>;
   onSelectItem?: (item: TodoItemRecord) => void;
+  itemSelectTitle?: string;
 }
 
 function diffIsoDays(earlierIso: string, laterIso: string): number {
@@ -128,6 +129,7 @@ export function TodoSection({
   onPayTodo,
   onDeleteTodo,
   onSelectItem,
+  itemSelectTitle,
 }: TodoSectionProps) {
   const confirm = useConfirm();
   const typeMap = useMemo(() => new Map(types.map((t) => [t.id, t])), [types]);
@@ -464,6 +466,7 @@ export function TodoSection({
                                 <button
                                   type="button"
                                   onClick={() => onSelectItem(item)}
+                                  title={itemSelectTitle}
                                   className={`group inline-flex items-center gap-1 font-medium text-left cursor-pointer hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors ${
                                     item.isPaid
                                       ? 'text-slate-600 dark:text-slate-300'
@@ -656,6 +659,7 @@ export function TodoSection({
                               <button
                                 type="button"
                                 onClick={() => onSelectItem(item)}
+                                title={itemSelectTitle}
                                 className="inline-flex items-center gap-1 font-medium text-sm text-left text-slate-900 dark:text-slate-100 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
                               >
                                 <span>{item.name}</span>

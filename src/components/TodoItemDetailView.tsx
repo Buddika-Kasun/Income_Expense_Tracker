@@ -42,6 +42,7 @@ interface TodoItemDetailViewProps {
   onUpdateTodo: (todoId: number, payload: UpdateTodoPayload) => Promise<void>;
   onPayTodo: (todoId: number, payload: PayTodoPayload) => Promise<void>;
   onDeleteTodo: (todoId: number) => Promise<void>;
+  onEditSchedule?: (schedule: TodoScheduleItem) => void;
 }
 
 function diffIsoDays(earlierIso: string, laterIso: string): number {
@@ -83,6 +84,7 @@ export function TodoItemDetailView({
   onUpdateTodo,
   onPayTodo,
   onDeleteTodo,
+  onEditSchedule,
 }: TodoItemDetailViewProps) {
   const confirm = useConfirm();
   const [filterMode, setFilterMode] = useState<'ALL' | 'UNTIL_TODAY' | 'UNPAID'>('ALL');
@@ -330,6 +332,18 @@ export function TodoItemDetailView({
               </>
             )}
           </p>
+          {schedule && schedule.isActive && onEditSchedule && (
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => onEditSchedule(schedule)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <Pencil className="w-3 h-3" />
+                <span>Edit Main Schedule</span>
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800">
