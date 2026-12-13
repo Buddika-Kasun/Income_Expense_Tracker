@@ -38,6 +38,8 @@ export const userPreferences = pgTable('user_preferences', {
   decimalPlaces: integer('decimal_places').notNull().default(2),
   dateFormat: text('date_format').notNull().default('yyyy-MMM-dd'),
   matrixDateFormat: text('matrix_date_format').notNull().default('MMM -yyyy'),
+  country: text('country').notNull().default('Sri Lanka'),
+  timezone: text('timezone').notNull().default('Asia/Colombo'),
   includeSavingsInPace: boolean('include_savings_in_pace').notNull().default(true),
   hasCompletedTour: boolean('has_completed_tour').notNull().default(false),
   activeMonths: jsonb('active_months')
@@ -231,6 +233,68 @@ export const importBatches = pgTable(
   (table) => [index('import_batches_user_created_idx').on(table.userId, table.createdAt)]
 );
 
+export const todoSchedules = pgTable(
+  'todo_schedules',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    typeId: integer('type_id')
+      .references(() => customTypes.id, { onDelete: 'restrict' })
+      .notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    plannedAmount: doublePrecision('planned_amount').notNull(),
+    isFrozen: boolean('is_frozen').notNull().default(true),
+    startDate: text('start_date').notNull(), // YYYY-MM-DD
+    scheduleType: text('schedule_type').notNull().default('ONCE'), // 'ONCE' | 'REPEAT'
+    frequency: text('frequency'), // 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'CUSTOM' | null
+    customIntervalDays: integer('custom_interval_days'),
+    repeatEndDate: text('repeat_end_date'), // YYYY-MM-DD or null
+    excludedDates: jsonb('excluded_dates').$type<string[]>().notNull().default([]),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('todo_schedules_user_idx').on(table.userId)]
+);
+
+export const todoItems = pgTable(
+  'todo_items',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    scheduleId: integer('schedule_id').references(() => todoSchedules.id, {
+      onDelete: 'set null',
+    }),
+    cycleId: integer('cycle_id')
+      .references(() => billingCycles.id, { onDelete: 'cascade' })
+      .notNull(),
+    typeId: integer('type_id')
+      .references(() => customTypes.id, { onDelete: 'restrict' })
+      .notNull(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    plannedDate: text('planned_date').notNull(), // YYYY-MM-DD
+    plannedAmount: doublePrecision('planned_amount').notNull(),
+    actualDate: text('actual_date'), // YYYY-MM-DD or null
+    actualAmount: doublePrecision('actual_amount'),
+    isPaid: boolean('is_paid').notNull().default(false),
+    isFrozen: boolean('is_frozen').notNull().default(true),
+    ledgerEntryId: integer('ledger_entry_id').references(() => cycleEntries.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('todo_items_user_date_idx').on(table.userId, table.plannedDate),
+    index('todo_items_cycle_idx').on(table.cycleId),
+    index('todo_items_schedule_date_idx').on(table.scheduleId, table.plannedDate),
+  ]
+);
+
 // Relations
 export const usersRelations = relations(users, ({ one, many }) => ({
   preferences: one(userPreferences, {
@@ -245,6 +309,8 @@ export const usersRelations = relations(users, ({ one, many }) => ({
   financialPlans: many(financialPlans),
   feedbacks: many(userFeedbacks),
   importBatches: many(importBatches),
+  todoSchedules: many(todoSchedules),
+  todoItems: many(todoItems),
 }));
 
 export const userFeedbacksRelations = relations(userFeedbacks, ({ one }) => ({
@@ -261,6 +327,8 @@ export const customTypesRelations = relations(customTypes, ({ one, many }) => ({
   }),
   entries: many(cycleEntries),
   matrixItems: many(fixedMatrixItems),
+  todoSchedules: many(todoSchedules),
+  todoItems: many(todoItems),
 }));
 
 export const billingCyclesRelations = relations(billingCycles, ({ one, many }) => ({
@@ -269,6 +337,7 @@ export const billingCyclesRelations = relations(billingCycles, ({ one, many }) =
     references: [users.id],
   }),
   entries: many(cycleEntries),
+  todoItems: many(todoItems),
 }));
 
 export const cycleEntriesRelations = relations(cycleEntries, ({ one }) => ({
@@ -302,5 +371,40 @@ export const fixedCheckoffsRelations = relations(fixedCheckoffs, ({ one }) => ({
   item: one(fixedMatrixItems, {
     fields: [fixedCheckoffs.itemId],
     references: [fixedMatrixItems.id],
+  }),
+}));
+
+export const todoSchedulesRelations = relations(todoSchedules, ({ one, many }) => ({
+  user: one(users, {
+    fields: [todoSchedules.userId],
+    references: [users.id],
+  }),
+  type: one(customTypes, {
+    fields: [todoSchedules.typeId],
+    references: [customTypes.id],
+  }),
+  items: many(todoItems),
+}));
+
+export const todoItemsRelations = relations(todoItems, ({ one }) => ({
+  user: one(users, {
+    fields: [todoItems.userId],
+    references: [users.id],
+  }),
+  schedule: one(todoSchedules, {
+    fields: [todoItems.scheduleId],
+    references: [todoSchedules.id],
+  }),
+  cycle: one(billingCycles, {
+    fields: [todoItems.cycleId],
+    references: [billingCycles.id],
+  }),
+  type: one(customTypes, {
+    fields: [todoItems.typeId],
+    references: [customTypes.id],
+  }),
+  ledgerEntry: one(cycleEntries, {
+    fields: [todoItems.ledgerEntryId],
+    references: [cycleEntries.id],
   }),
 }));

@@ -15,6 +15,7 @@ import {
   MatrixPayload,
   OverallAnalyticsPayload,
   SmartInsight,
+  TodoItemRecord,
   UserBehaviorInsights,
   UserPreferences,
 } from '../shared/types.ts';
@@ -408,10 +409,29 @@ function resolveExpectedCycleEnd(cycle: BillingCycleItem): string {
     : addOneMonthSameDay(cycle.startDate);
 }
 
-export function getTodayIsoInColombo(): string {
+export function getTodayIsoInTimezone(timezone?: string): string {
+  const tz = timezone && timezone.trim() ? timezone.trim() : 'Asia/Colombo';
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // Fallback to Asia/Colombo if timezone string is invalid
+  }
   const now = new Date();
   const colomboMs = now.getTime() + 5.5 * 3600 * 1000;
   return formatUtcIso(colomboMs);
+}
+
+export function getTodayIsoInColombo(): string {
+  return getTodayIsoInTimezone('Asia/Colombo');
 }
 
 export function computeCycleAnalytics(params: {
@@ -421,11 +441,13 @@ export function computeCycleAnalytics(params: {
   types: CustomTypeItem[];
   preferences: UserPreferences;
   matrix: MatrixPayload;
+  todos?: TodoItemRecord[];
 }): CycleAnalyticsPayload {
-  const { cycle, allCycles, allEntries, types, preferences, matrix } = params;
+  const { cycle, allCycles, allEntries, types, preferences, matrix, todos = [] } = params;
   const typeById = new Map(types.map((t) => [t.id, t]));
 
   const entries = allEntries.filter((e) => e.cycleId === cycle.id);
+  const cycleTodos = todos.filter((t) => t.cycleId === cycle.id);
 
   let totalIncome = 0;
   let totalOutflow = 0;
@@ -464,7 +486,7 @@ export function computeCycleAnalytics(params: {
   const remainingBalance = totalIncome - totalOutflow;
   const savingsRatePct = totalIncome > 0 ? Math.round((totalSavings / totalIncome) * 1000) / 10 : 0;
 
-  const todayIso = getTodayIsoInColombo();
+  const todayIso = getTodayIsoInTimezone(preferences.timezone);
   const effectiveEnd =
     cycle.status === 'CLOSED' && cycle.endDate
       ? cycle.endDate
@@ -516,10 +538,45 @@ export function computeCycleAnalytics(params: {
   const dailyAllowanceRemaining =
     Math.round((safeDailyAllowance - avgDailyOutflow) * 100) / 100;
 
-  // Dynamic Daily Smart Budget Pace (98% safe margin of total income + daily rollover)
+  // Dynamic Daily Smart Budget Pace (98% safe margin of total income minus frozen To-Do reservations + daily rollover)
   const SAFE_INCOME_RATIO = 0.98;
   const WARNING_INCOME_RATIO = 0.95;
   const safeBudgetCap = Math.round(totalIncome * SAFE_INCOME_RATIO * 100) / 100;
+
+  const frozenLedgerEntryIds = new Set<number>();
+  let frozenPaidTotal = 0;
+  let frozenUnpaidTotal = 0;
+  let unpaidTodoTotal = 0;
+
+  for (const t of cycleTodos) {
+    const tType = typeById.get(t.typeId);
+    if (tType?.kind === 'INCOME') continue;
+    const effectiveAmt =
+      t.isPaid && t.actualAmount !== null && t.actualAmount !== undefined
+        ? t.actualAmount
+        : t.plannedAmount;
+    if (!t.isPaid) {
+      unpaidTodoTotal += t.plannedAmount;
+    }
+    if (!t.isFrozen) continue;
+    if (t.isPaid) {
+      frozenPaidTotal += effectiveAmt;
+      if (t.ledgerEntryId) {
+        frozenLedgerEntryIds.add(t.ledgerEntryId);
+      }
+    } else {
+      frozenUnpaidTotal += effectiveAmt;
+    }
+  }
+
+  frozenPaidTotal = Math.round(frozenPaidTotal * 100) / 100;
+  frozenUnpaidTotal = Math.round(frozenUnpaidTotal * 100) / 100;
+  const frozenBudgetTotal = Math.round((frozenPaidTotal + frozenUnpaidTotal) * 100) / 100;
+  const discretionarySafeCap = Math.max(
+    0,
+    Math.round((safeBudgetCap - frozenBudgetTotal) * 100) / 100
+  );
+
   const isCycleClosed = cycle.status === 'CLOSED';
   const focusDateIso = isCycleClosed
     ? cycle.endDate || resolvedExpectedEnd
@@ -534,6 +591,7 @@ export function computeCycleAnalytics(params: {
   for (const e of entries) {
     if (e.entryKind === 'INCOME') continue;
     if (!preferences.includeSavingsInPace && e.entryKind === 'SAVINGS') continue;
+    if (frozenLedgerEntryIds.has(e.id)) continue;
     if (e.date < focusDateIso) {
       spentBeforeFocus += e.value;
     } else if (e.date === focusDateIso) {
@@ -557,10 +615,13 @@ export function computeCycleAnalytics(params: {
 
   const baselineDailyLimit =
     expectedCycleDays > 0
-      ? Math.round((safeBudgetCap / expectedCycleDays) * 100) / 100
+      ? Math.round((discretionarySafeCap / expectedCycleDays) * 100) / 100
       : 0;
 
-  const poolBeforeFocus = Math.max(0, safeBudgetCap - spentBeforeFocus - spentAfterFocus);
+  const poolBeforeFocus = Math.max(
+    0,
+    discretionarySafeCap - spentBeforeFocus - spentAfterFocus
+  );
   const todayLimit =
     totalIncome > 0
       ? Math.round((poolBeforeFocus / remainingDaysIncludingToday) * 100) / 100
@@ -577,7 +638,10 @@ export function computeCycleAnalytics(params: {
         : 0;
   const carryDeltaFromBaseline = Math.round((todayLimit - baselineDailyLimit) * 100) / 100;
 
-  const cycleRemainingSafePool = Math.round((safeBudgetCap - activeSpend) * 100) / 100;
+  const discretionaryActiveSpend =
+    Math.round((spentBeforeFocus + focusDaySpend + spentAfterFocus) * 100) / 100;
+  const cycleRemainingSafePool =
+    Math.round((discretionarySafeCap - discretionaryActiveSpend) * 100) / 100;
   const projectedFutureDailyLimit =
     totalIncome <= 0
       ? 0
@@ -592,10 +656,14 @@ export function computeCycleAnalytics(params: {
   const cycleIncomeUsedPct =
     totalIncome > 0 ? Math.round((totalOutflow / totalIncome) * 1000) / 10 : 0;
   const safeBudgetUsedPct =
-    safeBudgetCap > 0 ? Math.round((activeSpend / safeBudgetCap) * 1000) / 10 : 0;
+    discretionarySafeCap > 0
+      ? Math.round((discretionaryActiveSpend / discretionarySafeCap) * 1000) / 10
+      : safeBudgetCap > 0
+        ? Math.round((frozenBudgetTotal / safeBudgetCap) * 1000) / 10
+        : 0;
 
   const incomeWarningLevel: 'NONE' | 'NEAR_LIMIT' | 'EXCEEDED' =
-    totalIncome <= 0
+    isCycleClosed || totalIncome <= 0
       ? 'NONE'
       : totalOutflow >= totalIncome
         ? 'EXCEEDED'
@@ -608,7 +676,11 @@ export function computeCycleAnalytics(params: {
     safeIncomeRatio: SAFE_INCOME_RATIO,
     warningIncomeRatio: WARNING_INCOME_RATIO,
     safeBudgetCap,
-    cycleActiveSpend: Math.round(activeSpend * 100) / 100,
+    frozenBudgetTotal,
+    frozenPaidTotal,
+    frozenUnpaidTotal,
+    discretionarySafeCap,
+    cycleActiveSpend: discretionaryActiveSpend,
     cycleRemainingSafePool,
     cycleIncomeUsedPct,
     safeBudgetUsedPct,
@@ -643,7 +715,13 @@ export function computeCycleAnalytics(params: {
   const projectedClosingBalance =
     cycle.status === 'CLOSED'
       ? remainingBalance
-      : Math.round((remainingBalance - avgDailyConsumption * remainingDaysInCycle - unpaidMatrixTotal) * 100) / 100;
+      : Math.round(
+          (remainingBalance -
+            avgDailyConsumption * remainingDaysInCycle -
+            unpaidMatrixTotal -
+            unpaidTodoTotal) *
+            100
+        ) / 100;
 
   const sortedCycles = [...allCycles].sort((a, b) => a.startDate.localeCompare(b.startDate));
   const currentIdx = sortedCycles.findIndex((c) => c.id === cycle.id);
@@ -995,7 +1073,7 @@ export function computeCycleAnalytics(params: {
     });
   }
 
-  if (incomeWarningLevel !== 'NONE') {
+  if (!isCycleClosed && incomeWarningLevel !== 'NONE') {
     insights.unshift({
       id: 'income-threshold-warning',
       severity: incomeWarningLevel === 'EXCEEDED' ? 'alert' : 'warning',
@@ -1011,6 +1089,10 @@ export function computeCycleAnalytics(params: {
       metricLabel: `${cycleIncomeUsedPct}% of income`,
     });
   }
+
+  const finalInsights = isCycleClosed
+    ? insights.filter((ins) => ins.severity !== 'warning' && ins.severity !== 'alert')
+    : insights;
 
   return {
     cycle,
@@ -1050,7 +1132,7 @@ export function computeCycleAnalytics(params: {
     dailyVelocity,
     cycleComparisons,
     yoyComparisons,
-    insights,
+    insights: finalInsights,
   };
 }
 
@@ -1060,10 +1142,11 @@ export function computeOverallAnalytics(params: {
   types: CustomTypeItem[];
   matrix: MatrixPayload;
   plans: FinancialPlanItem[];
+  timezone?: string;
 }): OverallAnalyticsPayload {
-  const { allCycles, allEntries, types, matrix, plans } = params;
+  const { allCycles, allEntries, types, matrix, plans, timezone } = params;
   const typeById = new Map(types.map((t) => [t.id, t]));
-  const todayIso = getTodayIsoInColombo();
+  const todayIso = getTodayIsoInTimezone(timezone);
 
   let totalIncome = 0;
   let totalOutflow = 0;
