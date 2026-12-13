@@ -383,6 +383,31 @@ function diffDaysSpan(startStr: string, endStr: string): number {
   return Math.max(1, diff);
 }
 
+export function addOneMonthSameDay(startIso: string): string {
+  const [y, m, d] = startIso.split('-').map(Number);
+  if (!y || !m || !d) return startIso;
+  const targetYear = y + Math.floor(m / 12);
+  const targetMonth = m % 12; // 0-indexed next month
+  const daysInTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(d, daysInTargetMonth);
+  return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
+function resolveExpectedCycleEnd(cycle: BillingCycleItem): string {
+  if (cycle.status === 'RUNNING' && !cycle.endDate) {
+    if (cycle.expectedEnd && cycle.expectedEnd > cycle.startDate) {
+      return cycle.expectedEnd;
+    }
+    return addOneMonthSameDay(cycle.startDate);
+  }
+  if (cycle.expectedEnd && cycle.expectedEnd > cycle.startDate) {
+    return cycle.expectedEnd;
+  }
+  return cycle.endDate && cycle.endDate > cycle.startDate
+    ? cycle.endDate
+    : addOneMonthSameDay(cycle.startDate);
+}
+
 export function getTodayIsoInColombo(): string {
   const now = new Date();
   const colomboMs = now.getTime() + 5.5 * 3600 * 1000;
@@ -447,7 +472,8 @@ export function computeCycleAnalytics(params: {
         ? cycle.startDate
         : todayIso;
 
-  const expectedCycleDays = diffDaysSpan(cycle.startDate, cycle.expectedEnd);
+  const resolvedExpectedEnd = resolveExpectedCycleEnd(cycle);
+  const expectedCycleDays = diffDaysSpan(cycle.startDate, resolvedExpectedEnd);
   const totalDays =
     cycle.status === 'CLOSED' && cycle.endDate
       ? Math.min(expectedCycleDays, diffDaysSpan(cycle.startDate, cycle.endDate))
@@ -490,12 +516,124 @@ export function computeCycleAnalytics(params: {
   const dailyAllowanceRemaining =
     Math.round((safeDailyAllowance - avgDailyOutflow) * 100) / 100;
 
+  // Dynamic Daily Smart Budget Pace (98% safe margin of total income + daily rollover)
+  const SAFE_INCOME_RATIO = 0.98;
+  const WARNING_INCOME_RATIO = 0.95;
+  const safeBudgetCap = Math.round(totalIncome * SAFE_INCOME_RATIO * 100) / 100;
+  const isCycleClosed = cycle.status === 'CLOSED';
+  const focusDateIso = isCycleClosed
+    ? cycle.endDate || resolvedExpectedEnd
+    : todayIso < cycle.startDate
+      ? cycle.startDate
+      : todayIso;
+
+  let spentBeforeFocus = 0;
+  let focusDaySpend = 0;
+  let spentAfterFocus = 0;
+
+  for (const e of entries) {
+    if (e.entryKind === 'INCOME') continue;
+    if (!preferences.includeSavingsInPace && e.entryKind === 'SAVINGS') continue;
+    if (e.date < focusDateIso) {
+      spentBeforeFocus += e.value;
+    } else if (e.date === focusDateIso) {
+      focusDaySpend += e.value;
+    } else {
+      spentAfterFocus += e.value;
+    }
+  }
+
+  const remainingDaysIncludingToday = isCycleClosed
+    ? 1
+    : todayIso < cycle.startDate
+      ? expectedCycleDays
+      : Math.max(1, expectedCycleDays - (totalDays - 1));
+
+  const remainingDaysAfterToday = isCycleClosed
+    ? 0
+    : todayIso < cycle.startDate
+      ? Math.max(0, expectedCycleDays - 1)
+      : Math.max(0, expectedCycleDays - totalDays);
+
+  const baselineDailyLimit =
+    expectedCycleDays > 0
+      ? Math.round((safeBudgetCap / expectedCycleDays) * 100) / 100
+      : 0;
+
+  const poolBeforeFocus = Math.max(0, safeBudgetCap - spentBeforeFocus - spentAfterFocus);
+  const todayLimit =
+    totalIncome > 0
+      ? Math.round((poolBeforeFocus / remainingDaysIncludingToday) * 100) / 100
+      : 0;
+
+  const todaySpend = Math.round(focusDaySpend * 100) / 100;
+  const todayRemaining = Math.max(0, Math.round((todayLimit - todaySpend) * 100) / 100);
+  const todayOverAmount = Math.max(0, Math.round((todaySpend - todayLimit) * 100) / 100);
+  const todayUsagePct =
+    todayLimit > 0
+      ? Math.round((todaySpend / todayLimit) * 1000) / 10
+      : todaySpend > 0
+        ? 100
+        : 0;
+  const carryDeltaFromBaseline = Math.round((todayLimit - baselineDailyLimit) * 100) / 100;
+
+  const cycleRemainingSafePool = Math.round((safeBudgetCap - activeSpend) * 100) / 100;
+  const projectedFutureDailyLimit =
+    totalIncome <= 0
+      ? 0
+      : remainingDaysAfterToday > 0
+        ? Math.round((Math.max(0, cycleRemainingSafePool) / remainingDaysAfterToday) * 100) / 100
+        : Math.max(0, cycleRemainingSafePool);
+  const futureDeltaFromToday =
+    remainingDaysAfterToday > 0
+      ? Math.round((projectedFutureDailyLimit - todayLimit) * 100) / 100
+      : 0;
+
+  const cycleIncomeUsedPct =
+    totalIncome > 0 ? Math.round((totalOutflow / totalIncome) * 1000) / 10 : 0;
+  const safeBudgetUsedPct =
+    safeBudgetCap > 0 ? Math.round((activeSpend / safeBudgetCap) * 1000) / 10 : 0;
+
+  const incomeWarningLevel: 'NONE' | 'NEAR_LIMIT' | 'EXCEEDED' =
+    totalIncome <= 0
+      ? 'NONE'
+      : totalOutflow >= totalIncome
+        ? 'EXCEEDED'
+        : totalOutflow >= totalIncome * WARNING_INCOME_RATIO
+          ? 'NEAR_LIMIT'
+          : 'NONE';
+
+  const dailyBudgetPace = {
+    todayIso: focusDateIso,
+    safeIncomeRatio: SAFE_INCOME_RATIO,
+    warningIncomeRatio: WARNING_INCOME_RATIO,
+    safeBudgetCap,
+    cycleActiveSpend: Math.round(activeSpend * 100) / 100,
+    cycleRemainingSafePool,
+    cycleIncomeUsedPct,
+    safeBudgetUsedPct,
+    incomeWarningLevel,
+    baselineDailyLimit,
+    todayLimit,
+    todaySpend,
+    todayRemaining,
+    todayOverAmount,
+    todayUsagePct,
+    carryDeltaFromBaseline,
+    projectedFutureDailyLimit,
+    futureDeltaFromToday,
+    remainingDaysIncludingToday,
+    remainingDaysAfterToday,
+    isCycleClosed,
+  };
+
   const latestMonthKey = matrix.activeMonths[matrix.activeMonths.length - 1];
   let unpaidMatrixTotal = 0;
   if (latestMonthKey) {
     for (const item of matrix.items) {
       if (!item.isActive) continue;
       const cell = item.checkoffs[latestMonthKey];
+      if (cell?.isSkipped) continue;
       if (!cell || !cell.isPaid) {
         unpaidMatrixTotal += item.plannedValue;
       }
@@ -653,7 +791,7 @@ export function computeCycleAnalytics(params: {
         expDates.add(e.date);
       }
     }
-    const cExpDays = diffDaysSpan(c.startDate, c.expectedEnd);
+    const cExpDays = diffDaysSpan(c.startDate, resolveExpectedCycleEnd(c));
     const cEnd =
       c.status === 'CLOSED' && c.endDate
         ? c.endDate
@@ -857,6 +995,23 @@ export function computeCycleAnalytics(params: {
     });
   }
 
+  if (incomeWarningLevel !== 'NONE') {
+    insights.unshift({
+      id: 'income-threshold-warning',
+      severity: incomeWarningLevel === 'EXCEEDED' ? 'alert' : 'warning',
+      category: 'pace',
+      title:
+        incomeWarningLevel === 'EXCEEDED'
+          ? `Cycle Income Exceeded (${cycleIncomeUsedPct}%)`
+          : `Approaching Total Income Limit (${cycleIncomeUsedPct}%)`,
+      message:
+        incomeWarningLevel === 'EXCEEDED'
+          ? `Total outflows have reached ${cycleIncomeUsedPct}% of this cycle's income, exceeding your 100% income ceiling.`
+          : `You have used ${cycleIncomeUsedPct}% of this cycle's total income (95% alert threshold reached). Stay within your 98% safe margin.`,
+      metricLabel: `${cycleIncomeUsedPct}% of income`,
+    });
+  }
+
   return {
     cycle,
     summary: {
@@ -886,6 +1041,7 @@ export function computeCycleAnalytics(params: {
       unpaidMatrixTotal,
       projectedClosingBalance,
     },
+    dailyBudgetPace,
     budget503020,
     behavior,
     categoryPivot,
@@ -960,7 +1116,7 @@ export function computeOverallAnalytics(params: {
   for (const c of allCycles) {
     const cEntries = allEntries.filter((e) => e.cycleId === c.id);
     const expDates = new Set(cEntries.filter((e) => e.entryKind !== 'INCOME').map((e) => e.date));
-    const cExpDays = diffDaysSpan(c.startDate, c.expectedEnd);
+    const cExpDays = diffDaysSpan(c.startDate, resolveExpectedCycleEnd(c));
     const cEnd =
       c.status === 'CLOSED' && c.endDate
         ? c.endDate
@@ -980,7 +1136,14 @@ export function computeOverallAnalytics(params: {
 
   const latestMonth = matrix.activeMonths[matrix.activeMonths.length - 1];
   const latestPaid = latestMonth ? matrix.monthlyTotals[latestMonth] || 0 : 0;
-  const matrixUnpaidCurrentMonth = Math.max(0, matrix.plannedMonthlyTotal - latestPaid);
+  const latestPlanned = latestMonth
+    ? matrix.items.reduce((acc, item) => {
+        if (!item.isActive) return acc;
+        if (item.checkoffs[latestMonth]?.isSkipped) return acc;
+        return acc + item.plannedValue;
+      }, 0)
+    : matrix.plannedMonthlyTotal;
+  const matrixUnpaidCurrentMonth = Math.max(0, latestPlanned - latestPaid);
 
   const plansTotalTarget = plans.reduce((acc, p) => acc + p.targetAmount, 0);
   const plansTotalSaved = plans.reduce((acc, p) => acc + p.currentAmount, 0);

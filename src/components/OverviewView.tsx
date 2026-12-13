@@ -33,6 +33,9 @@ import {
   UserPreferences,
 } from "../shared/types";
 import { CardBuilderModal } from "./CardBuilderModal";
+import { CardInfoButton } from "./CardInfoButton";
+import { useConfirm } from "./ConfirmDialog";
+import { DailyBudgetPaceCard } from "./DailyBudgetPaceCard";
 import { DynamicChartCard } from "./DynamicChartCard";
 
 interface OverviewViewProps {
@@ -69,6 +72,7 @@ interface OverviewViewProps {
   onResetWidgets: () => Promise<void>;
   onOpenQuickEntry: () => void;
   onCreateFirstCycle: () => void; // ← NEW
+  onInspectLedger?: () => void;
 }
 
 export function OverviewView({
@@ -89,10 +93,12 @@ export function OverviewView({
   onResetWidgets,
   onOpenQuickEntry,
   onCreateFirstCycle, // ← NEW
+  onInspectLedger,
 }: OverviewViewProps) {
   const [editMode, setEditMode] = useState(false);
   const [builderOpen, setBuilderOpen] = useState(false);
   const [editingWidget, setEditingWidget] = useState<DashboardWidgetItem | null>(null);
+  const confirm = useConfirm();
 
   const overviewWidgets = useMemo(
     () =>
@@ -274,7 +280,7 @@ export function OverviewView({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {/* Overall Workspace Header & Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -326,6 +332,16 @@ export function OverviewView({
           )}
         </div>
       </div>
+
+      {/* Highlighted Dynamic Daily Safe Budget Pace Card */}
+      <DailyBudgetPaceCard
+        analytics={analytics}
+        preferences={preferences}
+        context="overview"
+        dataTour="daily-budget-card"
+        onOpenQuickEntry={cycles.length > 0 ? onOpenQuickEntry : undefined}
+        onInspectLedger={onInspectLedger}
+      />
 
       {/* Hidden widgets tray in edit mode */}
       <AnimatePresence>
@@ -419,9 +435,17 @@ export function OverviewView({
                 className={`${spanClass} rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 flex flex-col justify-between gap-2.5`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                    {widget.title}
-                  </span>
+                  <div className="flex items-center gap-1 min-w-0">
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+                      {widget.title}
+                    </span>
+                    <CardInfoButton
+                      infoKey={String(widget.config?.metric || widget.widgetKey)}
+                      title={widget.title}
+                      builderConfig={widget.config}
+                      iconClassName="w-3 h-3"
+                    />
+                  </div>
 
                   {editMode && (
                     <div className="flex items-center gap-1">
@@ -478,7 +502,14 @@ export function OverviewView({
                       {!widget.isPredefined && (
                         <button
                           type="button"
-                          onClick={() => onDeleteWidget(widget.id)}
+                          onClick={async () => {
+                            const ok = await confirm({
+                              title: "Delete Custom Card?",
+                              description: `Are you sure you want to permanently delete "${widget.title}"? This action cannot be undone.`,
+                              confirmText: "Delete Card",
+                            });
+                            if (ok) await onDeleteWidget(widget.id);
+                          }}
                           aria-label="Delete KPI"
                           className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-500 cursor-pointer"
                         >
@@ -506,11 +537,14 @@ export function OverviewView({
       {/* Overall Category Leaderboard & Smart Insights */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         <div className="xl:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-display text-sm font-semibold">
-              Overall Category Leaderboard (All Cycles)
-            </h3>
-            <span className="text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h3 className="font-display text-sm font-semibold">
+                Overall Category Leaderboard (All Cycles)
+              </h3>
+              <CardInfoButton infoKey="overall_leaderboard" />
+            </div>
+            <span className="text-xs text-slate-500 dark:text-slate-400 shrink-0">
               {overall.overallCategoryPivot.length} categories
             </span>
           </div>
@@ -519,6 +553,7 @@ export function OverviewView({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                  <th className="py-2 pr-2 font-medium w-8 text-slate-400">#</th>
                   <th className="py-2 font-medium">
                     <SortButton
                       label="Type"
@@ -557,11 +592,14 @@ export function OverviewView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
-                {sortedOverallCategories.map((row) => (
+                {sortedOverallCategories.map((row, idx) => (
                   <tr
                     key={row.typeId}
                     className="hover:bg-slate-50 dark:hover:bg-slate-800/30"
                   >
+                    <td className="py-2.5 pr-2 font-mono tabular-nums text-slate-400">
+                      {idx + 1}
+                    </td>
                     <td className="py-2.5 pr-3">
                       <div className="flex items-center gap-2">
                         <span
@@ -593,11 +631,14 @@ export function OverviewView({
         </div>
 
         <div className="xl:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-display text-sm font-semibold">
-              Smart Suggestions
-            </h3>
-            <span className="text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h3 className="font-display text-sm font-semibold">
+                Smart Suggestions
+              </h3>
+              <CardInfoButton infoKey="smart_suggestions" />
+            </div>
+            <span className="text-xs text-slate-500 dark:text-slate-400 shrink-0">
               {analytics.insights.length} active insights
             </span>
           </div>

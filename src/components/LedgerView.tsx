@@ -12,6 +12,7 @@ import {
   PieChart as PieIcon,
   Plus,
   Printer,
+  RotateCcw,
   Search,
   Settings2,
   Trash2,
@@ -52,6 +53,7 @@ import {
   DashboardWidgetItem,
   DateExpenseRow,
   FinancialPlanItem,
+  ImportBatchItem,
   MatrixPayload,
   OverallAnalyticsPayload,
   SafeCardConfig,
@@ -59,6 +61,9 @@ import {
   UserPreferences,
   WidgetPage,
 } from "../shared/types";
+import { CardInfoButton } from "./CardInfoButton";
+import { useConfirm } from "./ConfirmDialog";
+import { DailyBudgetPaceCard } from "./DailyBudgetPaceCard";
 import { ScopedCardsSection } from "./ScopedCardsSection";
 
 interface LedgerViewProps {
@@ -88,6 +93,7 @@ interface LedgerViewProps {
       status: CycleStatus;
     },
   ) => Promise<void>;
+  onDeleteCycle: (cycleId: number) => Promise<void>;
   onCloseCycle: (
     cycleId: number,
     payload: {
@@ -95,6 +101,9 @@ interface LedgerViewProps {
       createNextCycle: boolean;
       nextTitle: string;
       rolloverBalance: number;
+      closingAction?: "CARRY_FORWARD" | "SAVING" | "NONE";
+      savingAmount?: number;
+      savingTypeId?: number;
     },
   ) => Promise<void>;
   onSaveEntry: (
@@ -109,6 +118,7 @@ interface LedgerViewProps {
     },
   ) => Promise<void>;
   onDeleteEntry: (entryId: number) => Promise<void>;
+  onBulkDeleteEntries: (entryIds: number[]) => Promise<void>;
   onOpenImporter: () => void;
   openCycleModalOnMount?: boolean;
   onCycleModalOpened?: () => void;
@@ -136,11 +146,15 @@ interface LedgerViewProps {
   ) => Promise<void>;
   onUpdateWidgets: (next: DashboardWidgetItem[]) => Promise<void>;
   onDeleteWidget: (id: number) => Promise<void>;
+  latestImportBatch?: ImportBatchItem | null;
+  onUndoImport?: (batchId: number) => Promise<void>;
+  undoingImport?: boolean;
 }
 
 /** All analytics cards start hidden until the user clicks a title bar. */
 const ALL_ANALYTICS_KEYS = [
   // "summary",
+  "dailyPace",
   "typePivot",
   "typePie",
   "typeBar",
@@ -151,6 +165,18 @@ const ALL_ANALYTICS_KEYS = [
 function buildCycleTitle(start: string, end: string): string {
   if (!start) return "";
   return end ? `${start} to ${end}` : `${start} to Current`;
+}
+
+function addOneMonthSameDay(startIso: string): string {
+  const [y, m, d] = startIso.split("-").map(Number);
+  if (!y || !m || !d) return startIso;
+  const targetYear = y + Math.floor(m / 12);
+  const targetMonth = m % 12;
+  const daysInTargetMonth = new Date(
+    Date.UTC(targetYear, targetMonth + 1, 0),
+  ).getUTCDate();
+  const clampedDay = Math.min(d, daysInTargetMonth);
+  return `${targetYear}-${String(targetMonth + 1).padStart(2, "0")}-${String(clampedDay).padStart(2, "0")}`;
 }
 
 export function LedgerView({
@@ -165,10 +191,14 @@ export function LedgerView({
   onTogglePaceMode,
   onCreateCycle,
   onUpdateCycle,
+  onDeleteCycle,
   onCloseCycle,
   onSaveEntry,
   onDeleteEntry,
+  onBulkDeleteEntries,
   onOpenImporter,
+  openCycleModalOnMount,
+  onCycleModalOpened,
   overall,
   matrix,
   plans,
@@ -177,6 +207,9 @@ export function LedgerView({
   onPatchWidget,
   onUpdateWidgets,
   onDeleteWidget,
+  latestImportBatch,
+  onUndoImport,
+  undoingImport,
 }: LedgerViewProps) {
   const activeCycle =
     cycles.find((c) => c.id === selectedCycleId) ||
@@ -243,15 +276,29 @@ export function LedgerView({
   const [cycleStart, setCycleStart] = useState("2026-12-01");
   const [cycleEnd, setCycleEnd] = useState("");
   const [cycleExpectedEnd, setCycleExpectedEnd] = useState("2027-01-01");
+  const [expectedEndManual, setExpectedEndManual] = useState(false);
   const [cycleStatus, setCycleStatus] = useState<CycleStatus>("RUNNING");
+  const [cycleSubmitting, setCycleSubmitting] = useState(false);
+  const [cycleModalError, setCycleModalError] = useState<string | null>(null);
+  const [cycleActionError, setCycleActionError] = useState<string | null>(null);
+  const [deletingCycle, setDeletingCycle] = useState(false);
 
   const [closeModalOpen, setCloseModalOpen] = useState(false);
   const [closeDate, setCloseDate] = useState("2026-12-23");
   const [createNext, setCreateNext] = useState(true);
   const [nextTitle, setNextTitle] = useState("2026-Dec-23 to 2027-Jan-");
-  const [carryRollover, setCarryRollover] = useState(true);
+  const [closeBalanceAction, setCloseBalanceAction] = useState<
+    "CARRY_FORWARD" | "SAVING" | "NONE"
+  >("CARRY_FORWARD");
+  const [closeSavingTypeId, setCloseSavingTypeId] = useState<number>(0);
+  const [closeSubmitting, setCloseSubmitting] = useState(false);
+  const [closeModalError, setCloseModalError] = useState<string | null>(null);
 
   const typeMap = useMemo(() => new Map(types.map((t) => [t.id, t])), [types]);
+  const savingsTypes = useMemo(
+    () => types.filter((t) => t.kind === "SAVINGS"),
+    [types],
+  );
 
   const cycleEntries = useMemo(() => {
     if (!activeCycle) return [];
@@ -323,6 +370,72 @@ export function LedgerView({
     toggleSort: toggleEntrySort,
   } = useTableSort(filteredEntries, entryAccessors, "date", "desc");
 
+  const confirm = useConfirm();
+  const [selectedEntryIds, setSelectedEntryIds] = useState<number[]>([]);
+  const [bulkDeletingEntries, setBulkDeletingEntries] = useState(false);
+
+  const visibleEntryIds = useMemo(
+    () => filteredEntries.map((e) => e.id),
+    [filteredEntries],
+  );
+  const selectedEntrySet = useMemo(
+    () => new Set(selectedEntryIds),
+    [selectedEntryIds],
+  );
+  const allVisibleEntriesSelected =
+    visibleEntryIds.length > 0 &&
+    visibleEntryIds.every((id) => selectedEntrySet.has(id));
+
+  useEffect(() => {
+    const visibleSet = new Set(visibleEntryIds);
+    setSelectedEntryIds((prev) => {
+      const next = prev.filter((id) => visibleSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [visibleEntryIds]);
+
+  const toggleSelectEntry = (id: number) => {
+    setSelectedEntryIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const toggleSelectAllEntries = () => {
+    if (allVisibleEntriesSelected) {
+      setSelectedEntryIds([]);
+    } else {
+      setSelectedEntryIds(visibleEntryIds);
+    }
+  };
+
+  const handleConfirmDeleteEntry = async (entry: CycleEntryItem) => {
+    const ok = await confirm({
+      title: "Delete Ledger Entry?",
+      description: `Are you sure you want to permanently delete "${entry.name}" (${formatCurrency(entry.value, preferences)})? This action cannot be undone.`,
+      confirmText: "Delete Entry",
+    });
+    if (!ok) return;
+    await onDeleteEntry(entry.id);
+  };
+
+  const handleConfirmBulkDeleteEntries = async () => {
+    if (selectedEntryIds.length === 0 || bulkDeletingEntries) return;
+    const count = selectedEntryIds.length;
+    const ok = await confirm({
+      title: `Delete ${count} Selected ${count === 1 ? "Entry" : "Entries"}?`,
+      description: `This will permanently delete ${count} selected ledger ${count === 1 ? "entry" : "entries"} from this cycle. This action cannot be undone.`,
+      confirmText: `Delete ${count}`,
+    });
+    if (!ok) return;
+    setBulkDeletingEntries(true);
+    try {
+      await onBulkDeleteEntries(selectedEntryIds);
+      setSelectedEntryIds([]);
+    } finally {
+      setBulkDeletingEntries(false);
+    }
+  };
+
   const totals = useMemo(() => {
     let income = 0;
     let outflow = 0;
@@ -360,30 +473,35 @@ export function LedgerView({
 
   const openCreateCycleModal = () => {
     const today = new Date().toISOString().slice(0, 10);
-    const dt = new Date(`${today}T00:00:00Z`);
-    dt.setUTCMonth(dt.getUTCMonth() + 1);
-    const nextMonth = dt.toISOString().slice(0, 10);
+    const nextMonth = addOneMonthSameDay(today);
+    setCycleModalError(null);
     setCycleModalMode("create");
     setCycleStart(today);
     setCycleEnd("");
     setCycleExpectedEnd(nextMonth);
+    setExpectedEndManual(false);
     setCycleStatus("RUNNING");
     setCycleTitle(buildCycleTitle(today, ""));
   };
 
-  const buildCycleTitle = (start: string, end: string): string => {
-    if (!start) return "";
-    if (end) return `${start} to ${end}`;
-    // Running cycle: fall back to "start to Current"
-    return `${start} to Current`;
-  };
+  useEffect(() => {
+    if (openCycleModalOnMount) {
+      openCreateCycleModal();
+      onCycleModalOpened?.();
+    }
+  }, [openCycleModalOnMount, onCycleModalOpened]);
 
   const openEditCycleModal = () => {
     if (!activeCycle) return;
+    const autoExpected = addOneMonthSameDay(activeCycle.startDate);
+    setCycleModalError(null);
     setCycleModalMode("edit");
     setCycleStart(activeCycle.startDate);
     setCycleEnd(activeCycle.endDate || "");
-    setCycleExpectedEnd(activeCycle.expectedEnd);
+    setCycleExpectedEnd(activeCycle.expectedEnd || autoExpected);
+    setExpectedEndManual(
+      Boolean(activeCycle.expectedEnd && activeCycle.expectedEnd !== autoExpected),
+    );
     setCycleStatus(activeCycle.status);
     setCycleTitle(
       activeCycle.title ||
@@ -394,6 +512,35 @@ export function LedgerView({
             : "",
         ),
     );
+  };
+
+  const handleConfirmDeleteCycle = async (closeEditModalOnSuccess = false) => {
+    if (!activeCycle || deletingCycle || cycleSubmitting) return;
+    const entryCount = cycleEntries.length;
+    const ok = await confirm({
+      title: "Delete Pay Cycle?",
+      description:
+        entryCount > 0
+          ? `Are you sure you want to permanently delete "${activeCycle.title}" and all ${entryCount} ledger ${entryCount === 1 ? "entry" : "entries"} inside it? This action cannot be undone.`
+          : `Are you sure you want to permanently delete "${activeCycle.title}"? This action cannot be undone.`,
+      confirmText: "Delete Cycle",
+    });
+    if (!ok) return;
+    setDeletingCycle(true);
+    setCycleModalError(null);
+    try {
+      await onDeleteCycle(activeCycle.id);
+      if (closeEditModalOnSuccess) {
+        setCycleModalMode(null);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to delete cycle";
+      if (closeEditModalOnSuccess) {
+        setCycleModalError(msg);
+      }
+    } finally {
+      setDeletingCycle(false);
+    }
   };
 
   const handleSaveEntrySubmit = async (e: React.FormEvent) => {
@@ -464,7 +611,7 @@ export function LedgerView({
     : 0;
 
   return (
-    <div className="space-y-6 relative">
+    <div className="space-y-6 relative min-w-0">
       {/* Sticky top bar — appears after scrolling 20% down */}
       <AnimatePresence>
       {showStickyBar && activeCycle && (
@@ -473,7 +620,7 @@ export function LedgerView({
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -14 }}
           transition={{ duration: 0.2, ease: FINPULSE_EASE }}
-          className="fixed top-14 left-0 right-0 md:left-60 lg:left-64 z-40 no-print bg-white/95 dark:bg-[#090d14]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-2 flex items-center justify-between gap-2"
+          className="fixed top-14 left-0 right-0 md:left-60 lg:left-64 z-30 no-print bg-white/95 dark:bg-[#090d14]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-2 flex items-center justify-between gap-2"
         >
           <div className="min-w-0">
             <div className="font-display text-sm font-semibold truncate">
@@ -503,13 +650,13 @@ export function LedgerView({
 
       {/* Cycle Selector & Actions Header — unchanged */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div data-tour="ledger-cycle-bar" className="flex flex-wrap items-center gap-2">
+        <div data-tour="ledger-cycle-bar" className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
           {cycles.length > 0 && (
             <select
               value={activeCycle?.id || ""}
               onChange={(e) => onSelectCycle(Number(e.target.value))}
               aria-label="Select billing cycle"
-              className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-sm font-medium"
+              className="w-full sm:w-auto max-w-full min-w-0 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-sm font-medium"
             >
               {cycles.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -542,7 +689,23 @@ export function LedgerView({
             <button
               type="button"
               onClick={() => {
-                setCloseDate(activeCycle.expectedEnd);
+                setCloseModalError(null);
+                const initialCloseDate =
+                  activeCycle.expectedEnd || new Date().toISOString().slice(0, 10);
+                setCloseDate(initialCloseDate);
+                setNextTitle(buildCycleTitle(initialCloseDate, ""));
+                setCloseBalanceAction(
+                  totals.remaining > 0
+                    ? createNext
+                      ? "CARRY_FORWARD"
+                      : "SAVING"
+                    : "NONE",
+                );
+                const defaultSav =
+                  savingsTypes.find((t) =>
+                    t.name.toLowerCase().includes("saving"),
+                  ) || savingsTypes[0];
+                setCloseSavingTypeId(defaultSav?.id || 0);
                 setCloseModalOpen(true);
               }}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 text-xs font-medium cursor-pointer whitespace-nowrap"
@@ -551,9 +714,33 @@ export function LedgerView({
               <span>Close Cycle</span>
             </button>
           )}
+
+          {/* {activeCycle && (
+            <button
+              type="button"
+              disabled={deletingCycle}
+              onClick={() => handleConfirmDeleteCycle(false)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-200 dark:border-red-900/60 bg-white dark:bg-[#111827] text-red-600 dark:text-red-400 text-xs font-medium hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{deletingCycle ? "Deleting..." : "Delete Cycle"}</span>
+            </button>
+          )} */}
         </div>
 
         <div data-tour="ledger-action-buttons" className="flex flex-wrap items-center gap-2 no-print">
+          {latestImportBatch && onUndoImport && (
+            <button
+              type="button"
+              disabled={undoingImport}
+              onClick={() => onUndoImport(latestImportBatch.id)}
+              title={`Undo "${latestImportBatch.fileName}" (${latestImportBatch.summary})`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{undoingImport ? "Undoing..." : "Undo Import"}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenImporter}
@@ -591,10 +778,23 @@ export function LedgerView({
         </div>
       </div>
 
+      {cycleActionError && (
+        <div className="p-3 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2 no-print">
+          <span>{cycleActionError}</span>
+          <button
+            type="button"
+            onClick={() => setCycleActionError(null)}
+            className="underline font-semibold cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Per-Ledger Analytics Section */}
       {activeCycle && summary && (
-        <div className="space-y-4">
-          <div data-tour="ledger-pace-section" className="space-y-4">
+        <div className="space-y-4 min-w-0">
+          <div data-tour="ledger-pace-section" className="space-y-4 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2">
               <span className="font-semibold text-slate-900 dark:text-slate-100">
@@ -644,6 +844,18 @@ export function LedgerView({
             </div>
           </div>
 
+          {analytics && (
+            <DailyBudgetPaceCard
+              analytics={analytics}
+              preferences={preferences}
+              context="ledger"
+              dataTour="daily-budget-card"
+              onOpenQuickEntry={openAddEntry}
+              isCollapsed={isHidden("dailyPace")}
+              onToggleCollapse={() => toggleAnalytics("dailyPace")}
+            />
+          )}
+
           {/* Top Row: Cycle Summary + KPI tiles */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <motion.div
@@ -654,20 +866,14 @@ export function LedgerView({
               className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden"
             >
               {/* Entire header is clickable to toggle */}
-              <button
-                type="button"
-                // onClick={() => toggleAnalytics("summary")}
-                // title={
-                //   isHidden("summary")
-                //     ? "Show Cycle Summary"
-                //     : "Hide Cycle Summary"
-                // }
-                className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 text-left transition-colors"
-              >
-                <span className="font-display text-xs font-semibold">
-                  Cycle Summary
-                </span>
-                <div className="flex items-center gap-2">
+              <div className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 text-left transition-colors">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="font-display text-xs font-semibold">
+                    Cycle Summary
+                  </span>
+                  <CardInfoButton infoKey="cycle_summary" iconClassName="w-3 h-3" />
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
                   <span className="font-mono text-[11px] text-slate-500">
                     {activeCycle.status === "CLOSED" && activeCycle.endDate
                       ? formatDisplayDate(
@@ -679,15 +885,8 @@ export function LedgerView({
                           preferences.dateFormat,
                         )}
                   </span>
-                  {/* <span className="p-1 rounded-md text-slate-500">
-                    {isHidden("summary") ? (
-                      <EyeOff className="w-3.5 h-3.5" />
-                    ) : (
-                      <Eye className="w-3.5 h-3.5" />
-                    )}
-                  </span> */}
                 </div>
-              </button>
+              </div>
               {!isHidden("summary") && (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
                   <div className="px-4 py-2.5 flex items-center justify-between">
@@ -732,9 +931,12 @@ export function LedgerView({
                 whileHover={CARD_HOVER}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
               >
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  No of Days
-                </span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    No of Days
+                  </span>
+                  <CardInfoButton infoKey="ledger_no_of_days" iconClassName="w-3 h-3" />
+                </div>
                 <span className="font-mono text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">
                   {summary.totalDays}
                 </span>
@@ -747,9 +949,12 @@ export function LedgerView({
                 whileHover={CARD_HOVER}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
               >
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  No of Expenses Days
-                </span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    No of Expenses Days
+                  </span>
+                  <CardInfoButton infoKey="ledger_expense_days" iconClassName="w-3 h-3" />
+                </div>
                 <span className="font-mono text-2xl font-bold tabular-nums text-rose-600 dark:text-rose-400 mt-1">
                   {summary.expenseDays}
                 </span>
@@ -762,9 +967,12 @@ export function LedgerView({
                 whileHover={CARD_HOVER}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
               >
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Good Days
-                </span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Good Days
+                  </span>
+                  <CardInfoButton infoKey="ledger_good_days" iconClassName="w-3 h-3" />
+                </div>
                 <span className="font-mono text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
                   {summary.goodDays}
                 </span>
@@ -777,9 +985,12 @@ export function LedgerView({
                 whileHover={CARD_HOVER}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
               >
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Spent Days
-                </span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Spent Days
+                  </span>
+                  <CardInfoButton infoKey="ledger_spent_days" iconClassName="w-3 h-3" />
+                </div>
                 <div className="flex items-baseline justify-between gap-2 mt-1">
                   <span className="font-mono text-base font-semibold tabular-nums text-slate-700 dark:text-slate-300">
                     {summary.totalDays}/{summary.expectedCycleDays}
@@ -797,11 +1008,14 @@ export function LedgerView({
                 whileHover={CARD_HOVER}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
               >
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  {preferences.includeSavingsInPace
-                    ? "Salary Usage"
-                    : "Consumption Usage"}
-                </span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    {preferences.includeSavingsInPace
+                      ? "Total Usage"
+                      : "Consumption Usage"}
+                  </span>
+                  <CardInfoButton infoKey="ledger_salary_usage" iconClassName="w-3 h-3" />
+                </div>
                 <span className="font-mono text-2xl font-bold tabular-nums text-sky-600 dark:text-sky-400 mt-1">
                   {activeUsagePct}%
                 </span>
@@ -814,19 +1028,22 @@ export function LedgerView({
                 whileHover={CARD_HOVER}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
               >
-                <span
-                  className={`text-xs font-semibold ${
-                    summary.budgetStatus === "OVER_BUDGET"
-                      ? "text-red-600 dark:text-red-400"
-                      : "text-emerald-600 dark:text-emerald-400"
-                  }`}
-                >
-                  {summary.budgetStatus === "OVER_BUDGET"
-                    ? "Over Budget"
-                    : summary.budgetStatus === "UNDER_BUDGET"
-                      ? "Under Budget"
-                      : "On Track"}
-                </span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span
+                    className={`text-xs font-semibold ${
+                      summary.budgetStatus === "OVER_BUDGET"
+                        ? "text-red-600 dark:text-red-400"
+                        : "text-emerald-600 dark:text-emerald-400"
+                    }`}
+                  >
+                    {summary.budgetStatus === "OVER_BUDGET"
+                      ? "Over Budget"
+                      : summary.budgetStatus === "UNDER_BUDGET"
+                        ? "Under Budget"
+                        : "On Track"}
+                  </span>
+                  <CardInfoButton infoKey="ledger_budget_status" iconClassName="w-3 h-3" />
+                </div>
                 <div className="flex items-baseline justify-between gap-2 mt-1">
                   <span className="font-mono text-sm font-semibold tabular-nums">
                     {Math.abs(summary.variancePct)}%
@@ -875,9 +1092,16 @@ export function LedgerView({
             {/* Type-wise Pivot Table */}
             <div className="xl:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden flex flex-col justify-between">
               <div>
-                <button
-                  type="button"
+                <div
+                  role="button"
+                  tabIndex={0}
                   onClick={() => toggleAnalytics("typePivot")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      toggleAnalytics("typePivot");
+                    }
+                  }}
                   title={
                     isHidden("typePivot")
                       ? "Show Type Pivot"
@@ -885,10 +1109,13 @@ export function LedgerView({
                   }
                   className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 cursor-pointer text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
                 >
-                  <span className="font-display text-xs font-semibold">
-                    Type wise Expenses
-                  </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-display text-xs font-semibold truncate">
+                      Type wise Expenses
+                    </span>
+                    <CardInfoButton infoKey="ledger_type_pivot" iconClassName="w-3 h-3" />
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
                     <span className="text-[11px] text-slate-500">
                       Sum of Value
                     </span>
@@ -900,13 +1127,16 @@ export function LedgerView({
                       )}
                     </span>
                   </div>
-                </button>
+                </div>
                 {!isHidden("typePivot") && (
                   <div className="max-h-[260px] overflow-y-auto">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead className="sticky top-0 bg-white dark:bg-[#111827] border-b border-slate-200 dark:border-slate-800">
                         <tr>
-                          <th className="py-2 px-3.5 font-medium">
+                          <th className="py-2 pl-3 pr-1.5 font-medium w-8 text-slate-400">
+                            #
+                          </th>
+                          <th className="py-2 px-3 font-medium">
                             <SortButton
                               label="Type"
                               active={typeSortKey === "name"}
@@ -926,12 +1156,15 @@ export function LedgerView({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                        {sortedTypeWise.map((row) => (
+                        {sortedTypeWise.map((row, idx) => (
                           <tr
                             key={row.typeId}
                             className="hover:bg-slate-50 dark:hover:bg-slate-800/30"
                           >
-                            <td className="py-2 px-3.5">
+                            <td className="py-2 pl-3 pr-1.5 font-mono tabular-nums text-slate-400">
+                              {idx + 1}
+                            </td>
+                            <td className="py-2 px-3">
                               <div className="flex items-center gap-2 min-w-0">
                                 <span
                                   className="w-2.5 h-2.5 rounded-xs shrink-0"
@@ -964,16 +1197,26 @@ export function LedgerView({
 
             {/* Type-wise Pie/Donut */}
             <div className="xl:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex flex-col">
-              <button
-                type="button"
+              <div
+                role="button"
+                tabIndex={0}
                 onClick={() => toggleAnalytics("typePie")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    toggleAnalytics("typePie");
+                  }
+                }}
                 title={isHidden("typePie") ? "Show chart" : "Hide chart"}
                 className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 rounded-t-xl cursor-pointer text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
               >
-                <h3 className="font-display text-sm font-semibold">
-                  Type wise Share
-                </h3>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <h3 className="font-display text-sm font-semibold truncate">
+                    Type wise Share
+                  </h3>
+                  <CardInfoButton infoKey="ledger_type_share" iconClassName="w-3.5 h-3.5" />
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
                   {!isHidden("typePie") && (
                     <div
                       className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80"
@@ -1019,7 +1262,7 @@ export function LedgerView({
                     )}
                   </span>
                 </div>
-              </button>
+              </div>
               {!isHidden("typePie") && (
                 <div className="p-4">
                   <div className="h-[240px] w-full">
@@ -1099,16 +1342,26 @@ export function LedgerView({
 
             {/* Type-wise Bar/Line/Area */}
             <div className="xl:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex flex-col">
-              <button
-                type="button"
+              <div
+                role="button"
+                tabIndex={0}
                 onClick={() => toggleAnalytics("typeBar")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    toggleAnalytics("typeBar");
+                  }
+                }}
                 title={isHidden("typeBar") ? "Show chart" : "Hide chart"}
                 className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 rounded-t-xl cursor-pointer text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
               >
-                <h3 className="font-display text-sm font-semibold">
-                  Type wise Expenses
-                </h3>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <h3 className="font-display text-sm font-semibold truncate">
+                    Type wise Expenses
+                  </h3>
+                  <CardInfoButton infoKey="ledger_type_bar" iconClassName="w-3.5 h-3.5" />
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
                   {!isHidden("typeBar") && (
                     <div
                       className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80"
@@ -1150,7 +1403,7 @@ export function LedgerView({
                     )}
                   </span>
                 </div>
-              </button>
+              </div>
               {!isHidden("typeBar") && (
                 <div className="p-4">
                   <div className="h-[240px] w-full">
@@ -1265,9 +1518,16 @@ export function LedgerView({
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             <div className="xl:col-span-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden flex flex-col justify-between">
               <div>
-                <button
-                  type="button"
+                <div
+                  role="button"
+                  tabIndex={0}
                   onClick={() => toggleAnalytics("datePivot")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      toggleAnalytics("datePivot");
+                    }
+                  }}
                   title={
                     isHidden("datePivot")
                       ? "Show Date Pivot"
@@ -1275,10 +1535,13 @@ export function LedgerView({
                   }
                   className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 cursor-pointer text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
                 >
-                  <span className="font-display text-xs font-semibold">
-                    Date wise Expenses
-                  </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-display text-xs font-semibold truncate">
+                      Date wise Expenses
+                    </span>
+                    <CardInfoButton infoKey="ledger_date_pivot" iconClassName="w-3 h-3" />
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
                     <span className="text-[11px] text-slate-500">
                       SUM of Value
                     </span>
@@ -1290,13 +1553,16 @@ export function LedgerView({
                       )}
                     </span>
                   </div>
-                </button>
+                </div>
                 {!isHidden("datePivot") && (
                   <div className="max-h-[240px] overflow-y-auto">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead className="sticky top-0 bg-white dark:bg-[#111827] border-b border-slate-200 dark:border-slate-800">
                         <tr>
-                          <th className="py-2 px-3.5 font-medium">
+                          <th className="py-2 pl-3 pr-1.5 font-medium w-8 text-slate-400">
+                            #
+                          </th>
+                          <th className="py-2 px-3 font-medium">
                             <SortButton
                               label="Date"
                               active={dateSortKey === "date"}
@@ -1316,12 +1582,15 @@ export function LedgerView({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                        {sortedDateWise.map((d) => (
+                        {sortedDateWise.map((d, idx) => (
                           <tr
                             key={d.date}
                             className="hover:bg-slate-50 dark:hover:bg-slate-800/30"
                           >
-                            <td className="py-2 px-3.5 font-mono text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            <td className="py-2 pl-3 pr-1.5 font-mono tabular-nums text-slate-400">
+                              {idx + 1}
+                            </td>
+                            <td className="py-2 px-3 font-mono text-slate-600 dark:text-slate-300 whitespace-nowrap">
                               {formatDisplayDate(
                                 d.date,
                                 preferences.dateFormat,
@@ -1348,16 +1617,26 @@ export function LedgerView({
             </div>
 
             <div className="xl:col-span-9 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex flex-col">
-              <button
-                type="button"
+              <div
+                role="button"
+                tabIndex={0}
                 onClick={() => toggleAnalytics("dateChart")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    toggleAnalytics("dateChart");
+                  }
+                }}
                 title={isHidden("dateChart") ? "Show chart" : "Hide chart"}
                 className="w-full px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 rounded-t-xl cursor-pointer text-left hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
               >
-                <h3 className="font-display text-sm font-semibold">
-                  Date wise Expenses
-                </h3>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <h3 className="font-display text-sm font-semibold truncate">
+                    Date wise Expenses
+                  </h3>
+                  <CardInfoButton infoKey="ledger_date_chart" iconClassName="w-3.5 h-3.5" />
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
                   {!isHidden("dateChart") && (
                     <div
                       className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80"
@@ -1399,7 +1678,7 @@ export function LedgerView({
                     )}
                   </span>
                 </div>
-              </button>
+              </div>
 
               {!isHidden("dateChart") && (
                 <div className="p-4">
@@ -1512,20 +1791,20 @@ export function LedgerView({
       )}
 
       {/* Filter Bar — unchanged */}
-      <div data-tour="ledger-filter-bar" className="flex flex-wrap items-center justify-between gap-3 pt-2">
-        <div className="relative flex-1 min-w-[220px] max-w-md">
+      <div data-tour="ledger-filter-bar" className="flex flex-wrap items-center justify-between gap-3 pt-2 min-w-0">
+        <div className="relative w-full sm:flex-1 sm:min-w-[220px] max-w-md min-w-0">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search ledger entries..."
-            className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+            className="w-full min-w-0 max-w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+          <div className="inline-flex flex-wrap items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800 max-w-full">
             {(["ALL", "INCOME", "EXPENSE", "SAVINGS"] as const).map((k) => (
               <button
                 key={k}
@@ -1546,7 +1825,7 @@ export function LedgerView({
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value)}
             aria-label="Filter by custom type"
-            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs"
+            className="max-w-full min-w-0 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs"
           >
             <option value="ALL">All Categories</option>
             {types.map((t) => (
@@ -1577,10 +1856,53 @@ export function LedgerView({
           </div>
         ) : (
           <>
+            {selectedEntryIds.length > 0 && (
+              <div className="px-4 py-2.5 border-b border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 flex flex-wrap items-center justify-between gap-2 no-print">
+                <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                  <strong className="font-mono tabular-nums">
+                    {selectedEntryIds.length}
+                  </strong>{" "}
+                  {selectedEntryIds.length === 1 ? "record" : "records"} selected
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedEntryIds([])}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkDeletingEntries}
+                    onClick={handleConfirmBulkDeleteEntries}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {bulkDeletingEntries
+                        ? "Deleting..."
+                        : `Delete Selected (${selectedEntryIds.length})`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                    <th className="py-3 pl-4 pr-2 w-9 no-print">
+                      <input
+                        type="checkbox"
+                        checked={allVisibleEntriesSelected}
+                        onChange={toggleSelectAllEntries}
+                        aria-label="Select all visible entries"
+                        className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer"
+                      />
+                    </th>
+                    <th className="py-3 px-2 font-medium w-10">#</th>
                     <th className="py-3 px-4 font-medium">
                       <SortButton
                         label="Date"
@@ -1628,14 +1950,31 @@ export function LedgerView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
-                  {sortedEntries.map((entry) => {
+                  {sortedEntries.map((entry, idx) => {
                     const t = typeMap.get(entry.typeId);
                     const Icon = getTypeIcon(t?.icon || "Tag");
+                    const isSelected = selectedEntrySet.has(entry.id);
                     return (
                       <tr
                         key={entry.id}
-                        className="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition-colors"
+                        className={`transition-colors ${
+                          isSelected
+                            ? "bg-emerald-50/60 dark:bg-emerald-950/20"
+                            : "hover:bg-slate-50 dark:hover:bg-slate-800/30"
+                        }`}
                       >
+                        <td className="py-2.5 pl-4 pr-2 no-print">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectEntry(entry.id)}
+                            aria-label={`Select ${entry.name}`}
+                            className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer"
+                          />
+                        </td>
+                        <td className="py-2.5 px-2 font-mono text-xs tabular-nums text-slate-400">
+                          {idx + 1}
+                        </td>
                         <td className="py-2.5 px-4 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
                           {formatDisplayDate(
                             entry.date,
@@ -1684,7 +2023,7 @@ export function LedgerView({
                             </button>
                             <button
                               type="button"
-                              onClick={() => onDeleteEntry(entry.id)}
+                              onClick={() => handleConfirmDeleteEntry(entry)}
                               aria-label={`Delete ${entry.name}`}
                               className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer"
                             >
@@ -1700,28 +2039,55 @@ export function LedgerView({
             </div>
 
             <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/80">
-              {sortedEntries.map((entry) => {
+              <div className="px-4 py-2.5 bg-slate-50/70 dark:bg-slate-900/40 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 no-print">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleEntriesSelected}
+                    onChange={toggleSelectAllEntries}
+                    className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer"
+                  />
+                  <span>Select all ({sortedEntries.length})</span>
+                </label>
+                <span className="font-mono text-[11px]">#1–{sortedEntries.length}</span>
+              </div>
+              {sortedEntries.map((entry, idx) => {
                 const t = typeMap.get(entry.typeId);
+                const isSelected = selectedEntrySet.has(entry.id);
                 return (
                   <div
                     key={entry.id}
-                    className="p-4 flex items-center justify-between gap-3"
+                    className={`p-4 flex items-center justify-between gap-3 ${
+                      isSelected ? "bg-emerald-50/50 dark:bg-emerald-950/20" : ""
+                    }`}
                   >
-                    <div className="min-w-0 space-y-1">
-                      <div className="font-medium text-sm text-slate-900 dark:text-slate-100 truncate">
-                        {entry.name}
-                      </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
-                        <span>
-                          {formatDisplayDate(
-                            entry.date,
-                            preferences.dateFormat,
-                          )}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span style={{ color: t?.color }}>
-                          {t?.name || "Other"}
-                        </span>
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectEntry(entry.id)}
+                        aria-label={`Select ${entry.name}`}
+                        className="mt-1 rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer shrink-0 no-print"
+                      />
+                      <div className="min-w-0 space-y-1">
+                        <div className="font-medium text-sm text-slate-900 dark:text-slate-100 truncate">
+                          <span className="font-mono text-xs text-slate-400 mr-1.5 tabular-nums">
+                            #{idx + 1}
+                          </span>
+                          {entry.name}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
+                          <span>
+                            {formatDisplayDate(
+                              entry.date,
+                              preferences.dateFormat,
+                            )}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span style={{ color: t?.color }}>
+                            {t?.name || "Other"}
+                          </span>
+                        </div>
                       </div>
                     </div>
                     <div className="text-right shrink-0 space-y-1">
@@ -1737,7 +2103,7 @@ export function LedgerView({
                         {entry.entryKind === "INCOME" ? "+" : "-"}
                         {formatCurrency(entry.value, preferences)}
                       </div>
-                      <div className="flex items-center justify-end gap-2">
+                      <div className="flex items-center justify-end gap-2 no-print">
                         <button
                           type="button"
                           onClick={() => openEditEntry(entry)}
@@ -1747,7 +2113,7 @@ export function LedgerView({
                         </button>
                         <button
                           type="button"
-                          onClick={() => onDeleteEntry(entry.id)}
+                          onClick={() => handleConfirmDeleteEntry(entry)}
                           className="text-xs text-red-500 cursor-pointer"
                         >
                           Delete
@@ -1777,13 +2143,13 @@ export function LedgerView({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
             transition={{ duration: 0.18, ease: FINPULSE_EASE }}
-            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
               {editingEntry ? "Edit Ledger Entry" : "Add Ledger Entry"}
             </h3>
-            <form onSubmit={handleSaveEntrySubmit} className="space-y-3.5">
-              <div className="grid md:grid-cols-2 gap-3">
+            <form onSubmit={handleSaveEntrySubmit} className="space-y-3.5 min-w-0">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
                 <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     Date
@@ -1793,7 +2159,7 @@ export function LedgerView({
                     required
                     value={formDate}
                     onChange={(e) => setFormDate(e.target.value)}
-                    className="w-full min-w-0 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                   />
                 </div>
                 <div className="space-y-1 min-w-0">
@@ -1808,12 +2174,12 @@ export function LedgerView({
                     value={formValue}
                     onChange={(e) => setFormValue(e.target.value)}
                     placeholder="0.00"
-                    className="w-full min-w-0 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
                   />
                 </div>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Title / Item
                 </label>
@@ -1823,18 +2189,18 @@ export function LedgerView({
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
                   placeholder="e.g., Grocery Run, Salary, Savings Transfer"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Type & Nature
                 </label>
                 <select
                   value={formTypeId}
                   onChange={(e) => setFormTypeId(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 >
                   {types.map((t) => (
                     <option key={t.id} value={t.id}>
@@ -1844,7 +2210,7 @@ export function LedgerView({
                 </select>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Note (Optional)
                 </label>
@@ -1853,11 +2219,11 @@ export function LedgerView({
                   value={formNote}
                   onChange={(e) => setFormNote(e.target.value)}
                   placeholder="Extra context or receipt reference"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setEntryModalOpen(false)}
@@ -1898,7 +2264,7 @@ export function LedgerView({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
             transition={{ duration: 0.18, ease: FINPULSE_EASE }}
-            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
               {cycleModalMode === "edit"
@@ -1908,35 +2274,50 @@ export function LedgerView({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (!cycleStart) return;
-                if (cycleModalMode === "edit" && activeCycle) {
-                  await onUpdateCycle(activeCycle.id, {
-                    title: cycleTitle.trim(),
-                    startDate: cycleStart,
-                    endDate:
-                      cycleStatus === "CLOSED"
-                        ? cycleEnd || cycleExpectedEnd
-                        : null,
-                    expectedEnd: cycleExpectedEnd,
-                    status: cycleStatus,
-                  });
-                } else {
-                  await onCreateCycle({
-                    title: cycleTitle.trim(),
-                    startDate: cycleStart,
-                    endDate:
-                      cycleStatus === "CLOSED"
-                        ? cycleEnd || cycleExpectedEnd
-                        : undefined,
-                    expectedEnd: cycleExpectedEnd,
-                    status: cycleStatus,
-                  });
+                if (!cycleStart || cycleSubmitting || deletingCycle) return;
+                setCycleSubmitting(true);
+                setCycleModalError(null);
+                try {
+                  const autoExpected = addOneMonthSameDay(cycleStart);
+                  const resolvedExpectedEnd =
+                    cycleExpectedEnd.trim() || autoExpected;
+                  if (cycleModalMode === "edit" && activeCycle) {
+                    await onUpdateCycle(activeCycle.id, {
+                      title: cycleTitle.trim(),
+                      startDate: cycleStart,
+                      endDate:
+                        cycleStatus === "CLOSED"
+                          ? cycleEnd || resolvedExpectedEnd
+                          : null,
+                      expectedEnd: resolvedExpectedEnd,
+                      status: cycleStatus,
+                    });
+                  } else {
+                    await onCreateCycle({
+                      title: cycleTitle.trim(),
+                      startDate: cycleStart,
+                      endDate:
+                        cycleStatus === "CLOSED"
+                          ? cycleEnd || resolvedExpectedEnd
+                          : undefined,
+                      expectedEnd: resolvedExpectedEnd,
+                      status: cycleStatus,
+                    });
+                  }
+                  setCycleModalMode(null);
+                } catch (err: unknown) {
+                  setCycleModalError(
+                    err instanceof Error
+                      ? err.message
+                      : "Failed to save pay cycle",
+                  );
+                } finally {
+                  setCycleSubmitting(false);
                 }
-                setCycleModalMode(null);
               }}
-              className="space-y-3.5"
+              className="space-y-3.5 min-w-0"
             >
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Cycle Name
                 </label>
@@ -1946,15 +2327,15 @@ export function LedgerView({
                   value={cycleTitle}
                   onChange={(e) => setCycleTitle(e.target.value)}
                   placeholder="e.g., 2026-Nov-23 to 2026-Dec-"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Status
                 </label>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
                   {(["RUNNING", "CLOSED"] as const).map((st) => (
                     <button
                       key={st}
@@ -1970,9 +2351,12 @@ export function LedgerView({
                         } else {
                           // Switching back to RUNNING — title reverts to "to Current"
                           setCycleTitle(buildCycleTitle(cycleStart, ""));
+                          if (!expectedEndManual && cycleStart) {
+                            setCycleExpectedEnd(addOneMonthSameDay(cycleStart));
+                          }
                         }
                       }}
-                      className={`py-2 rounded-lg border text-xs font-medium cursor-pointer ${
+                      className={`py-2 px-2.5 rounded-lg border text-xs font-medium cursor-pointer text-center ${
                         cycleStatus === st
                           ? "border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
                           : "border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400"
@@ -1986,8 +2370,8 @@ export function LedgerView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     Start Date
                   </label>
@@ -1998,6 +2382,9 @@ export function LedgerView({
                     onChange={(e) => {
                       const v = e.target.value;
                       setCycleStart(v);
+                      if (!expectedEndManual && v) {
+                        setCycleExpectedEnd(addOneMonthSameDay(v));
+                      }
                       setCycleTitle(
                         buildCycleTitle(
                           v,
@@ -2005,12 +2392,12 @@ export function LedgerView({
                         ),
                       );
                     }}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                   />
                 </div>
 
                 {cycleStatus === "CLOSED" ? (
-                  <div className="space-y-1">
+                  <div className="space-y-1 min-w-0">
                     <label className="block text-xs font-medium text-slate-500">
                       End Date
                     </label>
@@ -2023,28 +2410,40 @@ export function LedgerView({
                         setCycleEnd(v);
                         setCycleTitle(buildCycleTitle(cycleStart, v));
                       }}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                      className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                     />
                   </div>
                 ) : (
-                  <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-500">
-                      Expected Target End
-                    </label>
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <label className="block text-xs font-medium text-slate-500">
+                        Expected Target End (Optional)
+                      </label>
+                      {expectedEndManual && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExpectedEndManual(false);
+                            setCycleExpectedEnd(addOneMonthSameDay(cycleStart));
+                          }}
+                          className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                        >
+                          Use next month
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="date"
-                      required
                       value={cycleExpectedEnd}
                       onChange={(e) => {
                         const v = e.target.value;
                         setCycleExpectedEnd(v);
-                        // Running cycles title only uses the start date + "to Current",
-                        // but if the user switches to CLOSED later, this keeps the state coherent.
+                        setExpectedEndManual(Boolean(v));
                         if (cycleStatus === "RUNNING") {
                           setCycleTitle(buildCycleTitle(cycleStart, ""));
                         }
                       }}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                      className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                     />
                   </div>
                 )}
@@ -2052,26 +2451,65 @@ export function LedgerView({
 
               {cycleStatus === "RUNNING" && (
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Running cycles automatically calculate elapsed days using
-                  today&apos;s date—no end date is required until you close the
-                  cycle.
+                  Running cycles calculate elapsed days up to today. If no end
+                  date is provided, Spent Days &amp; analytics target the same
+                  date next month (
+                  {formatDisplayDate(
+                    cycleExpectedEnd || addOneMonthSameDay(cycleStart),
+                    preferences.dateFormat,
+                  )}
+                  ).
                 </p>
               )}
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setCycleModalMode(null)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
-                >
-                  {cycleModalMode === "edit" ? "Save Cycle" : "Create Cycle"}
-                </button>
+              {cycleModalError && (
+                <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+                  {cycleModalError}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <div>
+                  {cycleModalMode === "edit" && activeCycle && (
+                    <button
+                      type="button"
+                      disabled={cycleSubmitting || deletingCycle}
+                      onClick={() => handleConfirmDeleteCycle(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{deletingCycle ? "Deleting..." : "Delete Cycle"}</span>
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    disabled={cycleSubmitting || deletingCycle}
+                    onClick={() => setCycleModalMode(null)}
+                    className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={cycleSubmitting || deletingCycle}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    {cycleSubmitting && (
+                      <span className="w-3 h-3 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                    )}
+                    <span>
+                      {cycleSubmitting
+                        ? cycleModalMode === "edit"
+                          ? "Saving..."
+                          : "Creating..."
+                        : cycleModalMode === "edit"
+                          ? "Save Cycle"
+                          : "Create Cycle"}
+                    </span>
+                  </button>
+                </div>
               </div>
             </form>
           </motion.div>
@@ -2094,7 +2532,7 @@ export function LedgerView({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
             transition={{ duration: 0.18, ease: FINPULSE_EASE }}
-            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
               Close Cycle & Rollover
@@ -2109,20 +2547,48 @@ export function LedgerView({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await onCloseCycle(activeCycle.id, {
-                  endDate: closeDate,
-                  createNextCycle: createNext,
-                  nextTitle,
-                  rolloverBalance:
-                    carryRollover && totals.remaining > 0
-                      ? totals.remaining
-                      : 0,
-                });
-                setCloseModalOpen(false);
+                if (closeSubmitting) return;
+                setCloseSubmitting(true);
+                setCloseModalError(null);
+                try {
+                  const effectiveAction =
+                    totals.remaining <= 0
+                      ? "NONE"
+                      : closeBalanceAction === "CARRY_FORWARD" && !createNext
+                        ? "NONE"
+                        : closeBalanceAction;
+                  await onCloseCycle(activeCycle.id, {
+                    endDate: closeDate,
+                    createNextCycle: createNext,
+                    nextTitle,
+                    rolloverBalance:
+                      effectiveAction === "CARRY_FORWARD" && totals.remaining > 0
+                        ? totals.remaining
+                        : 0,
+                    closingAction: effectiveAction,
+                    savingAmount:
+                      effectiveAction === "SAVING" && totals.remaining > 0
+                        ? totals.remaining
+                        : 0,
+                    savingTypeId:
+                      effectiveAction === "SAVING" && closeSavingTypeId > 0
+                        ? closeSavingTypeId
+                        : undefined,
+                  });
+                  setCloseModalOpen(false);
+                } catch (err: unknown) {
+                  setCloseModalError(
+                    err instanceof Error
+                      ? err.message
+                      : "Failed to close cycle",
+                  );
+                } finally {
+                  setCloseSubmitting(false);
+                }
               }}
-              className="space-y-3.5"
+              className="space-y-3.5 min-w-0"
             >
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Closing Date
                 </label>
@@ -2130,8 +2596,12 @@ export function LedgerView({
                   type="date"
                   required
                   value={closeDate}
-                  onChange={(e) => setCloseDate(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCloseDate(val);
+                    if (val) setNextTitle(buildCycleTitle(val, ""));
+                  }}
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
@@ -2139,57 +2609,183 @@ export function LedgerView({
                 <input
                   type="checkbox"
                   checked={createNext}
-                  onChange={(e) => setCreateNext(e.target.checked)}
-                  className="rounded"
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setCreateNext(checked);
+                    if (!checked && closeBalanceAction === "CARRY_FORWARD") {
+                      setCloseBalanceAction("SAVING");
+                    }
+                  }}
+                  className="rounded shrink-0"
                 />
                 <span>Start next RUNNING pay cycle immediately</span>
               </label>
 
               {createNext && (
-                <>
-                  <div className="space-y-1">
-                    <label className="block text-xs font-medium text-slate-500">
-                      Next Cycle Title
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={nextTitle}
-                      onChange={(e) => setNextTitle(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-                    />
-                  </div>
-                  {totals.remaining > 0 && (
-                    <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={carryRollover}
-                        onChange={(e) => setCarryRollover(e.target.checked)}
-                        className="rounded"
-                      />
-                      <span>
-                        Carry forward remaining{" "}
-                        {formatCurrency(totals.remaining, preferences)} as
-                        opening rollover
-                      </span>
-                    </label>
-                  )}
-                </>
+                <div className="space-y-1 min-w-0">
+                  <label className="block text-xs font-medium text-slate-500">
+                    Next Cycle Title
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={nextTitle}
+                    onChange={(e) => setNextTitle(e.target.value)}
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  />
+                </div>
               )}
 
-              <div className="flex justify-end gap-2 pt-2">
+              {totals.remaining > 0 && (
+                <div className="space-y-2 pt-1 min-w-0">
+                  <div className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Remaining Balance Action (
+                    <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                      {formatCurrency(totals.remaining, preferences)}
+                    </span>
+                    )
+                  </div>
+
+                  <div className="space-y-2 min-w-0">
+                    {/* Option 1: Carry Forward */}
+                    <label
+                      className={`flex items-start gap-2.5 p-2.5 rounded-lg border transition-colors ${
+                        !createNext
+                          ? "opacity-50 cursor-not-allowed border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30"
+                          : closeBalanceAction === "CARRY_FORWARD"
+                            ? "border-emerald-500 bg-emerald-500/8 dark:bg-emerald-500/10 cursor-pointer"
+                            : "border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/50 cursor-pointer"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="close-balance-action"
+                        value="CARRY_FORWARD"
+                        disabled={!createNext}
+                        checked={closeBalanceAction === "CARRY_FORWARD"}
+                        onChange={() => setCloseBalanceAction("CARRY_FORWARD")}
+                        className="mt-0.5 shrink-0 accent-emerald-500"
+                      />
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                          Carry forward to next cycle
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                          {createNext
+                            ? `Adds ${formatCurrency(totals.remaining, preferences)} as opening rollover income in the next cycle.`
+                            : "Enable 'Start next RUNNING pay cycle' above to carry forward."}
+                        </div>
+                      </div>
+                    </label>
+
+                    {/* Option 2: Add Last Record as Saving */}
+                    <label
+                      className={`flex items-start gap-2.5 p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                        closeBalanceAction === "SAVING"
+                          ? "border-sky-500 bg-sky-500/8 dark:bg-sky-500/10"
+                          : "border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/50"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="close-balance-action"
+                        value="SAVING"
+                        checked={closeBalanceAction === "SAVING"}
+                        onChange={() => setCloseBalanceAction("SAVING")}
+                        className="mt-0.5 shrink-0 accent-sky-500"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                            Add last record as Saving
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                            Records {formatCurrency(totals.remaining, preferences)} as a closing Savings entry on{" "}
+                            <span className="font-mono">
+                              {formatDisplayDate(closeDate, preferences.dateFormat)}
+                            </span>{" "}
+                            inside this cycle.
+                          </div>
+                        </div>
+
+                        {closeBalanceAction === "SAVING" &&
+                          savingsTypes.length > 0 && (
+                            <div
+                              className="pt-1 min-w-0"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <select
+                                value={closeSavingTypeId || savingsTypes[0].id}
+                                onChange={(e) =>
+                                  setCloseSavingTypeId(Number(e.target.value))
+                                }
+                                aria-label="Savings category"
+                                className="w-full min-w-0 max-w-full px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                              >
+                                {savingsTypes.map((st) => (
+                                  <option key={st.id} value={st.id}>
+                                    Category: {st.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                      </div>
+                    </label>
+
+                    {/* Option 3: Keep in closed cycle without rollover or saving */}
+                    <label
+                      className={`flex items-start gap-2.5 p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                        closeBalanceAction === "NONE"
+                          ? "border-slate-400 dark:border-slate-600 bg-slate-50 dark:bg-slate-800/50"
+                          : "border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/50"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="close-balance-action"
+                        value="NONE"
+                        checked={closeBalanceAction === "NONE"}
+                        onChange={() => setCloseBalanceAction("NONE")}
+                        className="mt-0.5 shrink-0 accent-slate-500"
+                      />
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                          No rollover or saving
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                          Close the cycle as-is without moving the remaining balance.
+                        </div>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {closeModalError && (
+                <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+                  {closeModalError}
+                </div>
+              )}
+
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={closeSubmitting}
                   onClick={() => setCloseModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
+                  disabled={closeSubmitting}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Confirm Close
+                  {closeSubmitting && (
+                    <span className="w-3 h-3 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                  )}
+                  <span>{closeSubmitting ? "Closing..." : "Confirm Close"}</span>
                 </button>
               </div>
             </form>

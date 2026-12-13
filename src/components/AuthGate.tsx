@@ -145,7 +145,7 @@ export function AuthGate({ onSignIn, loading, error, isDark, onToggleTheme }: Au
                   Pace, Good Days & Forecasting
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Track elapsed cycle days vs. salary usage, toggle savings out
+                  Track elapsed cycle days vs. total usage, toggle savings out
                   of pace alerts, and compare spending across cycles and months.
                 </p>
               </div>

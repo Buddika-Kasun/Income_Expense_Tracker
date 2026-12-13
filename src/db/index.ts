@@ -9,17 +9,13 @@ declare global {
 
 export const createPool = () => {
   if (!global._postgresPool) {
-    const password = process.env.SQL_ADMIN_PASSWORD;
-    if (!password) {
-      throw new Error(
-        "SQL_ADMIN_PASSWORD is missing. Add it to .env at the project root.",
-      );
-    }
+    const user = process.env.SQL_USER || process.env.SQL_ADMIN_USER;
+    const password = process.env.SQL_PASSWORD || process.env.SQL_ADMIN_PASSWORD;
 
     global._postgresPool = new Pool({
       host: process.env.SQL_HOST,
-      port: Number(process.env.SQL_PORT ?? 5432),
-      user: process.env.SQL_ADMIN_USER,
+      ...(process.env.SQL_PORT ? { port: Number(process.env.SQL_PORT) } : {}),
+      user,
       password,
       database: process.env.SQL_DB_NAME,
       max: 10,

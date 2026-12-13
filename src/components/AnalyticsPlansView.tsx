@@ -43,12 +43,16 @@ import {
   UserPreferences,
   WidgetPage,
 } from '../shared/types';
+import { CardInfoButton } from './CardInfoButton';
+import { useConfirm } from './ConfirmDialog';
 import { ScopedCardsSection } from './ScopedCardsSection';
 
 interface AnalyticsPlansViewProps {
   analytics: CycleAnalyticsPayload | null;
   overall: OverallAnalyticsPayload;
   cycles: BillingCycleItem[];
+  selectedCycleId: number | null;
+  onSelectCycle: (id: number) => void;
   entries: CycleEntryItem[];
   types: CustomTypeItem[];
   matrix: MatrixPayload;
@@ -120,6 +124,8 @@ export function AnalyticsPlansView({
   analytics,
   overall,
   cycles,
+  selectedCycleId,
+  onSelectCycle,
   entries,
   types,
   matrix,
@@ -138,6 +144,7 @@ export function AnalyticsPlansView({
 }: AnalyticsPlansViewProps) {
   const [scope, setScope] = useState<'cycle' | 'overall'>(analytics ? 'cycle' : 'overall');
   const [mappingOpen, setMappingOpen] = useState(false);
+  const confirm = useConfirm();
 
   const [planModalOpen, setPlanModalOpen] = useState(false);
   const [title, setTitle] = useState('');
@@ -250,31 +257,53 @@ export function AnalyticsPlansView({
           </p>
         </div>
 
-        <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800">
-          {analytics && (
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
+          {cycles.length > 0 && (
+            <select
+              value={analytics?.cycle.id ?? selectedCycleId ?? cycles[0]?.id ?? ''}
+              onChange={(e) => {
+                const nextId = Number(e.target.value);
+                if (!Number.isFinite(nextId) || nextId <= 0) return;
+                setScope('cycle');
+                onSelectCycle(nextId);
+              }}
+              aria-label="Select billing cycle for analytics"
+              className="w-full sm:w-auto min-w-0 max-w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium"
+            >
+              {cycles.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.title} [{c.status}]
+                </option>
+              ))}
+            </select>
+          )}
+
+          <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800">
+            {analytics && (
+              <button
+                type="button"
+                onClick={() => setScope('cycle')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  effectiveScope === 'cycle'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Selected Cycle
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setScope('cycle')}
+              onClick={() => setScope('overall')}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                effectiveScope === 'cycle'
+                effectiveScope === 'overall'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400'
               }`}
             >
-              Selected Cycle
+              All Cycles (Overall)
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setScope('overall')}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-              effectiveScope === 'overall'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            All Cycles (Overall)
-          </button>
+          </div>
         </div>
       </div>
 
@@ -306,6 +335,7 @@ export function AnalyticsPlansView({
               <h2 className="font-display text-base font-semibold">
                 50 / 30 / 20 Budget Rule & Achievement
               </h2>
+              <CardInfoButton infoKey="analytics_503020_rule" />
               <span
                 className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${getRuleBadgeClasses(
                   active503020.overallStatus
@@ -352,13 +382,13 @@ export function AnalyticsPlansView({
               Choose which 50/30/20 bucket each category belongs to. Changes recalculate all charts,
               status badges, and pre-built cards immediately.
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 min-w-0">
               {nonIncomeTypes.map((t) => (
                 <div
                   key={t.id}
-                  className="flex items-center justify-between gap-2 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
+                  className="flex items-center justify-between gap-2 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] min-w-0"
                 >
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
                     <span
                       className="w-2.5 h-2.5 rounded-xs shrink-0"
                       style={{ backgroundColor: t.color }}
@@ -376,7 +406,7 @@ export function AnalyticsPlansView({
                       })
                     }
                     aria-label={`Map ${t.name} to 50/30/20 bucket`}
-                    className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[11px] shrink-0"
+                    className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[11px] shrink-0 min-w-0 max-w-[55%] sm:max-w-full"
                   >
                     <option value="AUTO">Auto</option>
                     <option value="NEEDS">Needs (50%)</option>
@@ -409,9 +439,21 @@ export function AnalyticsPlansView({
                 >
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                        {b.label} · {b.targetPct}%
-                      </span>
+                      <div className="flex items-center gap-1 min-w-0">
+                        <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {b.label} · {b.targetPct}%
+                        </span>
+                        <CardInfoButton
+                          infoKey={
+                            b.bucket === 'NEEDS'
+                              ? 'analytics_503020_needs'
+                              : b.bucket === 'WANTS'
+                                ? 'analytics_503020_wants'
+                                : 'analytics_503020_savings'
+                          }
+                          iconClassName="w-3 h-3"
+                        />
+                      </div>
                       <span
                         className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap ${getRuleBadgeClasses(
                           b.status
@@ -494,9 +536,12 @@ export function AnalyticsPlansView({
 
           <div className="xl:col-span-5 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/20 flex flex-col justify-between">
             <div className="mb-2">
-              <h3 className="font-display text-sm font-semibold">
-                Standard Target % vs Your Actual %
-              </h3>
+              <div className="flex items-center gap-1.5">
+                <h3 className="font-display text-sm font-semibold">
+                  Standard Target % vs Your Actual %
+                </h3>
+                <CardInfoButton infoKey="budget_503020" iconClassName="w-3.5 h-3.5" />
+              </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 Needs ≤50% · Wants ≤30% · Savings & Debt ≥20%
               </p>
@@ -529,9 +574,12 @@ export function AnalyticsPlansView({
       {/* User Data Behavioral Telemetry & Category Drift Benchmarking */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-5">
         <div>
-          <h2 className="font-display text-base font-semibold">
-            Spending Behavior & Category Benchmarking
-          </h2>
+          <div className="flex items-center gap-1.5">
+            <h2 className="font-display text-base font-semibold">
+              Spending Behavior & Category Benchmarking
+            </h2>
+            <CardInfoButton infoKey="analytics_behavior_section" />
+          </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             Deep patterns derived from your ledger entries, weekend vs. weekday habits, fixed bills,
             and cycle averages.
@@ -546,9 +594,12 @@ export function AnalyticsPlansView({
             whileHover={CARD_HOVER}
             className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 space-y-1.5"
           >
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Avg / Median Transaction
-            </span>
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Avg / Median Transaction
+              </span>
+              <CardInfoButton infoKey="analytics_avg_median" iconClassName="w-3 h-3" />
+            </div>
             <div className="font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
               {formatCurrency(activeBehavior.avgTransactionAmount, preferences)}
             </div>
@@ -565,9 +616,12 @@ export function AnalyticsPlansView({
             className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 space-y-1.5"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Weekend Spend Share
-              </span>
+              <div className="flex items-center gap-1 min-w-0">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+                  Weekend Spend Share
+                </span>
+                <CardInfoButton infoKey="analytics_weekend_ratio" iconClassName="w-3 h-3" />
+              </div>
               <span
                 className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${getRuleBadgeClasses(
                   activeBehavior.weekendSharePct <= 35
@@ -601,9 +655,12 @@ export function AnalyticsPlansView({
             className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 space-y-1.5"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Fixed Matrix Coverage
-              </span>
+              <div className="flex items-center gap-1 min-w-0">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+                  Fixed Matrix Coverage
+                </span>
+                <CardInfoButton infoKey="analytics_fixed_coverage" iconClassName="w-3 h-3" />
+              </div>
               <span
                 className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${getRuleBadgeClasses(
                   activeBehavior.fixedCoveragePct <= 50
@@ -638,9 +695,12 @@ export function AnalyticsPlansView({
             whileHover={CARD_HOVER}
             className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/30 space-y-1.5"
           >
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Top Category & Largest Item
-            </span>
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Top Category & Largest Item
+              </span>
+              <CardInfoButton infoKey="analytics_top_category" iconClassName="w-3 h-3" />
+            </div>
             {activeBehavior.topExpenseCategory ? (
               <>
                 <div className="font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white truncate">
@@ -666,6 +726,7 @@ export function AnalyticsPlansView({
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                <th className="py-2.5 pr-2 font-medium w-8 text-slate-400">#</th>
                 <th className="py-2.5 pr-3 font-medium">
                   <SortButton
                     label="Category"
@@ -721,8 +782,11 @@ export function AnalyticsPlansView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-              {sortedDriftRows.map((row) => (
+              {sortedDriftRows.map((row, idx) => (
                 <tr key={row.typeId} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                  <td className="py-2.5 pr-2 font-mono tabular-nums text-slate-400">
+                    {idx + 1}
+                  </td>
                   <td className="py-2.5 pr-3 whitespace-nowrap">
                     <div className="flex items-center gap-2">
                       <span
@@ -782,9 +846,12 @@ export function AnalyticsPlansView({
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="font-display text-base font-semibold">
-                Cycle-over-Cycle & Month-over-Month Comparison
-              </h2>
+              <div className="flex items-center gap-1.5">
+                <h2 className="font-display text-base font-semibold">
+                  Cycle-over-Cycle & Month-over-Month Comparison
+                </h2>
+                <CardInfoButton infoKey="analytics_cycle_comparison" />
+              </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Compare income, consumption, savings rate, and Good-Day discipline across every pay
                 cycle.
@@ -814,6 +881,7 @@ export function AnalyticsPlansView({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                  <th className="py-2.5 pr-2 font-medium w-8 text-slate-400">#</th>
                   <th className="py-2.5 pr-3 font-medium">
                     <SortButton
                       label="Pay Cycle"
@@ -879,8 +947,11 @@ export function AnalyticsPlansView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                {sortedComparisons.map((c) => (
+                {sortedComparisons.map((c, idx) => (
                   <tr key={c.cycleId} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                    <td className="py-2.5 pr-2 font-mono tabular-nums text-slate-400">
+                      {idx + 1}
+                    </td>
                     <td className="py-2.5 pr-3 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
                       {c.title}{' '}
                       <span className="text-slate-400 font-normal">· {c.status.toLowerCase()}</span>
@@ -914,7 +985,10 @@ export function AnalyticsPlansView({
       {/* Year-over-Year & Automated Improvements */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         <div className="xl:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-3">
-          <h3 className="font-display text-sm font-semibold">Year-over-Year (YoY) Comparison</h3>
+          <div className="flex items-center gap-1.5">
+            <h3 className="font-display text-sm font-semibold">Year-over-Year (YoY) Comparison</h3>
+            <CardInfoButton infoKey="analytics_yoy" iconClassName="w-3.5 h-3.5" />
+          </div>
           {analytics && analytics.yoyComparisons.length > 0 ? (
             <div className="space-y-2.5">
               {analytics.yoyComparisons.map((row) => (
@@ -953,7 +1027,10 @@ export function AnalyticsPlansView({
         </div>
 
         <div className="xl:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-3">
-          <h3 className="font-display text-sm font-semibold">Actionable Improvements & Alerts</h3>
+          <div className="flex items-center gap-1.5">
+            <h3 className="font-display text-sm font-semibold">Actionable Improvements & Alerts</h3>
+            <CardInfoButton infoKey="analytics_insights" iconClassName="w-3.5 h-3.5" />
+          </div>
           <div className="space-y-2.5">
             {(analytics?.insights || []).map((ins) => (
               <div
@@ -991,6 +1068,7 @@ export function AnalyticsPlansView({
             <div className="flex items-center gap-2">
               <Target className="w-4 h-4 text-emerald-500" />
               <h3 className="font-display text-base font-semibold">Financial Plans & Targets</h3>
+              <CardInfoButton infoKey="analytics_plans" />
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Overall Goal Progress:{' '}
@@ -1046,7 +1124,14 @@ export function AnalyticsPlansView({
                   </div>
                   <button
                     type="button"
-                    onClick={() => onDeletePlan(plan.id)}
+                    onClick={async () => {
+                      const ok = await confirm({
+                        title: 'Delete Financial Plan?',
+                        description: `Are you sure you want to permanently delete "${plan.title}"? This action cannot be undone.`,
+                        confirmText: 'Delete Plan',
+                      });
+                      if (ok) await onDeletePlan(plan.id);
+                    }}
                     aria-label={`Delete ${plan.title}`}
                     className="p-1 text-slate-400 hover:text-red-500 cursor-pointer"
                   >
@@ -1127,7 +1212,7 @@ export function AnalyticsPlansView({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
             transition={{ duration: 0.18, ease: FINPULSE_EASE }}
-            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">Create Financial Plan</h3>
             <form
@@ -1149,9 +1234,9 @@ export function AnalyticsPlansView({
                 setNote('');
                 setPlanModalOpen(false);
               }}
-              className="space-y-3.5"
+              className="space-y-3.5 min-w-0"
             >
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">Goal Title</label>
                 <input
                   type="text"
@@ -1159,12 +1244,12 @@ export function AnalyticsPlansView({
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="e.g., Emergency Fund, Laptop Upgrade"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">Target Amount</label>
                   <input
                     type="number"
@@ -1172,35 +1257,35 @@ export function AnalyticsPlansView({
                     min="1"
                     value={targetAmount}
                     onChange={(e) => setTargetAmount(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono"
                   />
                 </div>
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">Saved So Far</label>
                   <input
                     type="number"
                     min="0"
                     value={currentAmount}
                     onChange={(e) => setCurrentAmount(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">Target Date</label>
                   <input
                     type="date"
                     required
                     value={targetDate}
                     onChange={(e) => setTargetDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                   />
                 </div>
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">Accent Color</label>
-                  <div className="flex items-center gap-1.5 pt-1">
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
                     {CURATED_COLORS.slice(0, 6).map((c) => (
                       <button
                         key={c}
@@ -1216,17 +1301,17 @@ export function AnalyticsPlansView({
                 </div>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">Note (Optional)</label>
                 <input
                   type="text"
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setPlanModalOpen(false)}
