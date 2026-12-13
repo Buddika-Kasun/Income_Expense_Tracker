@@ -11,10 +11,18 @@ const CARD_INFO_MAP: Record<string, CardInfoSpec> = {
   daily_budget_pace: {
     title: 'Daily Smart Budget Limit',
     summary:
-      'Calculates your live daily spending allowance using 98% of your cycle income as a safe ceiling, leaving a 2% safety buffer.',
+      'Calculates your live daily spending allowance using 98% of your cycle income as a safe ceiling, leaving a 2% safety buffer and reserving any Frozen To-Do amounts.',
     howCalculated:
-      'Safe Pool = 98% of Cycle Income. Unspent money from today rolls forward evenly across remaining cycle days; overspending today reduces future daily limits automatically. Warnings appear at 95% and 100% of total income.',
-    tip: 'Click Hide/Show to tuck the card away while keeping your Remaining Today amount highlighted.',
+      'Daily Discretionary Pool = (98% of Cycle Income) − Frozen Scheduled To-Dos. Unspent daily money carries forward; overspending today trims future daily limits. Warnings trigger at 95% and 100% of total income.',
+    tip: 'Mark planned bills as Frozen on the To-Do page or Ledger so paying them never shrinks your daily spending allowance.',
+  },
+  todo_scheduled: {
+    title: 'Scheduled To-Do Payments',
+    summary:
+      'Tracks one-time and repeating scheduled bills linked directly to your pay cycles and Ledger.',
+    howCalculated:
+      'Pay records your actual payment date/amount and syncs a transaction into the Ledger; Unpay deletes that Ledger entry and restores the original planned date. Frozen items reserve money out of your 98% Smart Budget Pool.',
+    tip: 'Editing or deleting an individual record only changes that specific occurrence—past and future schedules stay untouched.',
   },
   cycle_summary: {
     title: 'Cycle Summary',
@@ -311,6 +319,21 @@ const CARD_INFO_MAP: Record<string, CardInfoSpec> = {
     title: 'Financial Plans & Targets',
     summary:
       'Tracks long-term savings goals and computes the required monthly savings pace to hit each target date.',
+  },
+  analytics_monthly_cashflow: {
+    title: 'Monthly Cashflow & Savings Rate',
+    summary:
+      'Tracks monthly Income, Consumption, and Savings side by side alongside your monthly Savings Rate percentage across all recorded cycles.',
+    howCalculated:
+      'Savings Rate % = Monthly Savings ÷ Monthly Income × 100 for each calendar month.',
+  },
+  analytics_statement: {
+    title: 'Official Financial & Cashflow Statement',
+    summary:
+      'Produces a formal, verifiable account statement across Day, Week, Month, 3 Months, Year, or Custom date ranges with running balances and category summaries.',
+    howCalculated:
+      'Aggregates all verified Ledger entries within the selected date bounds in your configured timezone and exports A4 PDF or CSV files.',
+    tip: 'Click Download PDF Statement to export an official A4 document suitable for utility, landlord, or institutional review.',
   },
 };
 

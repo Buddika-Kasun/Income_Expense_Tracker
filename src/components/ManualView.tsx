@@ -29,6 +29,7 @@ interface ManualViewProps {
   user: UserProfile;
   preferences: UserPreferences;
   onStartTour: () => void;
+  onStartSetupCoach?: () => void;
   onNavigateTab: (tab: ManualTargetTab) => void;
 }
 
@@ -54,13 +55,13 @@ const MANUAL_SECTIONS: ManualSection[] = [
       'Use the left sidebar on desktop (or the pinned bottom bar on mobile) to jump between every workspace module:',
     steps: [
       'Overview: Overall cross-cycle KPI totals, multi-cycle comparison charts, customizable layout, and the Visual Card Builder.',
-      'Ledger: Your primary day-to-day workspace for creating salary pay cycles, logging Income/Expense/Savings, filtering entries, and expanding per-cycle charts.',
-      'To-Do Matrix: Rolling monthly checklist for fixed recurring obligations (Savings, Home Bills, Rent, Fuel) with Paid, Unpaid, and Partial payment support.',
-      'Analytics: Side-by-side cycle comparisons, Year-over-Year trends, Smart Suggestions, and long-term Financial Plans.',
-      'Customize (Setup): Manage custom categories, icons, colors, currency symbols, date formats, Light/Dark theme, and accent color.',
-      'Help & Manual: Complete instructions, Start Guided Tour replay button, developer details, and the User Feedback form (Admin & Dev Tools tabs appear automatically when configured).',
+      'Ledger: Your primary day-to-day workspace for creating salary pay cycles, logging Income/Expense/Savings, managing cycle-linked To-Dos, filtering entries, and expanding per-cycle charts.',
+      'To-Do: Month-by-month scheduled payments (Once or Daily/Weekly/Monthly/Custom Repeat) synchronized with your pay cycles and Ledger, with Smart Budget Freeze & item history.',
+      'Analytics: Monthly Cashflow & Savings Rate trend, 50/30/20 rule scoring, side-by-side cycle comparisons, Financial Plans, and Official Financial & Cashflow PDF Statements.',
+      'Customize (Setup): Set Country & Timezone, custom categories with live icon previews, confirm/save checkmarks, currency symbols, date formats, Light/Dark theme, and accent color.',
+      'Help & Manual: Complete instructions, Start Guided Tour & Interactive Setup Coach replay buttons, developer details, and the User Feedback form.',
     ],
-    keywords: 'side menu navigation sidebar bottom bar tabs overview ledger matrix analytics setup manual admin dev',
+    keywords: 'side menu navigation sidebar bottom bar tabs overview ledger todo matrix analytics setup manual admin dev',
   },
   {
     id: 'important-buttons',
@@ -71,14 +72,14 @@ const MANUAL_SECTIONS: ManualSection[] = [
     summary:
       'Key action buttons across the top header, Overview, and Ledger keep daily tracking fast:',
     steps: [
-      '+ New Cycle (Ledger) / Create First Cycle (Overview): Starts a new salary pay cycle. Enter a Start Date and Status (RUNNING needs no End Date until closed).',
+      '+ New Cycle (Ledger) / Create First Cycle (Overview): Starts a new salary pay cycle. Use your salary date (or the 1st of the month) as Start Date—RUNNING cycles need no End Date until closed.',
       'Quick Entry (Top Header): Always pinned once a cycle exists—lets you record any Income, Expense, or Savings entry from any screen.',
       'Add Entry (Ledger): Logs a transaction directly into the currently selected cycle (also appears in a sticky top bar as you scroll down).',
-      'Edit Cycle & Close Cycle (Ledger): Adjust cycle dates/status anytime, or close a running cycle with optional Remaining Balance rollover into a new cycle.',
-      'Create Card & Customize Layout (Overview): Reorder/resize dashboard cards or build custom KPI/chart cards safely without SQL.',
-      'Import Sheet, Export CSV & Print PDF (Ledger): Migrate .csv/.xlsx/.ods spreadsheets into a cycle or export clean statements.',
+      'Edit Cycle & Close Cycle (Ledger): Adjust cycle dates/status anytime, or close a running cycle and choose either Carry Forward to next cycle OR Add Last Record as Saving.',
+      'Create Card & Customize Layout (Overview): Reorder/resize dashboard cards or build custom KPI/chart cards safely without SQL, including custom KPI Value Text Color.',
+      'Import Sheet, Export CSV & Print PDF (Ledger): Migrate .csv/.xlsx/.ods spreadsheets into a cycle or export quick ledger sheets.',
     ],
-    keywords: 'buttons new cycle create cycle quick entry add entry edit close import export print create card customize layout',
+    keywords: 'buttons new cycle create cycle quick entry add entry edit close cycle carry forward saving import export print create card customize layout',
   },
   {
     id: 'ledger-intro-filters-graphs',
@@ -87,19 +88,17 @@ const MANUAL_SECTIONS: ManualSection[] = [
     targetTab: 'ledger',
     targetLabel: 'Open Ledger',
     summary:
-      'The Ledger page combines daily budget guardrails, cycle-level KPIs, collapsible charts, and multi-layered table filtrations in one place:',
+      'The Ledger page combines daily budget guardrails, cycle-level KPIs, cycle-linked To-Do items, collapsible charts, and multi-layered table filtrations in one place:',
     steps: [
-      'Daily Smart Budget Limit (Live Rollover): Uses 98% of cycle income as a safe pool—leftover today rolls forward to boost tomorrow, overspending trims future daily limits, and warnings appear at 95% and 100% of total income. Starts hidden on Ledger while highlighting your Remaining Today amount (click Show to expand).',
-      'Clickable Card Info (i): Every KPI card, chart, and table across FinPulse includes a small (i) icon—tap it anytime to view what the card shows and how it is calculated.',
-      'Cycle Summary & Good Days: Tracks Total Income, Total Expense, Remaining Balance, Total Days, Expense Days, Good Days (zero-outflow days), Spent Days %, and Total Usage %.',
-      'Pre-built Cards Library & Create Card: Open Pre-built Cards to add daily budget cards or click Create Card to build your own custom cards.',
+      'Daily Smart Budget Limit (Live Rollover & Freeze): Uses (98% of Cycle Income) − Frozen To-Do reserves as a safe pool—leftover today rolls forward to boost tomorrow, overspending trims future daily limits, and warnings appear at 95% and 100% of total income. Starts hidden on Ledger while highlighting your Remaining Today amount.',
+      'Clickable Card Info (i): Every KPI card, chart, and table across FinPulse includes a small (i) icon—tap it anytime to read what the card shows and how it is calculated.',
+      'Cycle Summary & Good Days: Tracks Total Income, Total Expense, Remaining Balance, Total Days, Expense Days, Good Days (zero-outflow days), Spent Days %, and Salary Usage %.',
+      'Cycle-Linked Scheduled To-Dos: Displays To-Do obligations due inside this pay cycle with Freeze, Pay/Unpay, Edit, and Delete controls synced directly to the Ledger.',
       'Pace Mode Toggle (Pace: With Savings vs. Consumption Only): Switch whether savings transfers count toward your budget-pace percentage.',
-      'Collapsible Graphs & Tables: Type wise Expenses, Type wise Share, and Date wise Expenses cards start collapsed for a clean layout—click any card header (or eye icon) to expand or hide it.',
-      'Inline Graph Type Switchers: Inside expanded chart headers, click the Donut, Bar, Line, or Area icon buttons to switch chart visualizations immediately.',
-      'Search & Filtrations: Above the transactions table, combine the Search box (description, note, category), Nature tabs (All, Income, Expense, Savings), and the All Categories dropdown.',
-      'Column Sorting: Click the small sort arrows in any table column header (Date, Description, Type, Note, Amount, or Type/Date pivots) to sort ascending or descending.',
+      'Collapsible Graphs & Inline Switchers: Type wise Expenses, Type wise Share, and Date wise Expenses cards start collapsed—click any card header (or eye icon) to expand and switch Donut, Bar, Line, or Area views.',
+      'Search, Filtrations & Sorting: Combine the Search box, Nature tabs (All, Income, Expense, Savings), Category dropdown, and column header sort arrows.',
     ],
-    keywords: 'ledger intro daily smart budget remaining today rollover 98% 95% card info icon pace good days daily spend allowance prebuilt card builder graphs charts donut bar line area collapse eye filter search nature category sort arrows',
+    keywords: 'ledger intro daily smart budget remaining today rollover 98% 95% freeze card info icon pace good days daily spend allowance graphs charts donut bar line area collapse filter search nature category sort',
   },
   {
     id: 'overview-builder',
@@ -113,61 +112,62 @@ const MANUAL_SECTIONS: ManualSection[] = [
       'Tap the small (i) icon on any Overview card, leaderboard, or chart to see its exact formula and usage tips.',
       'Click Customize Layout to rearrange cards with left/right arrows, resize any widget between 1 and 4 columns, hide cards, or Reset Layout.',
       'Switch chart styles directly on any chart card between Bar, Stacked Bar, Line, Area, and Donut views.',
-      'Click Create Card to build custom KPI or chart cards from Ledger Entries, Billing Cycles, To-Do Matrix, or Financial Plans using safe visual filters and aggregations.',
+      'Click Create Card to build custom KPI or chart cards from Ledger Entries, Billing Cycles, To-Do Items, or Financial Plans, and pick any KPI Value Text Color (defaults to White).',
     ],
-    keywords: 'overview dashboard daily smart budget card info icon widgets chart bar donut line area card builder layout',
+    keywords: 'overview dashboard daily smart budget card info icon widgets chart bar donut line area card builder layout value color white',
   },
   {
     id: 'todo-matrix',
     number: '05',
-    title: 'To-Do Matrix (Recurring Monthly Obligations)',
+    title: 'Scheduled To-Do Planner & Cycle Sync',
     targetTab: 'matrix',
-    targetLabel: 'Open Matrix',
+    targetLabel: 'Open To-Do',
     summary:
-      'Manage fixed monthly obligations (Savings, Home Bills, Rent, Fuel, Subscriptions) in a rolling month-by-month checklist with live totals and partial payment tracking:',
+      'Schedule one-time bills and repeating financial commitments (Savings transfers, Rent, Utilities, Subscriptions) linked directly to your pay cycles and Smart Budget Limit:',
     steps: [
-      'Summary Cards: See Planned Monthly Total, Paid amount for the latest month, and Unpaid Pending balance at a glance.',
-      'Add Item & Add Month: Click Add Item to create a recurring obligation with a Planned Monthly Value and category (Expense or Savings). Click Add Month to append any calendar month column.',
-      'One-Tap Paid/Unpaid & Partial Payments (✎): Click any month cell to toggle Paid/Unpaid immediately, or click the pencil (✎) icon to log an actual partial/adjusted amount without altering the planned baseline.',
-      'Show All Months & Sortable Columns: Toggle between Latest 3 months and All months, remove unwanted month columns (×), and click column header arrows to sort by Name, Planned Value, any Month, or Total Paid.',
-      'Item Detail Page & Archive: Click any obligation name to open its dedicated multi-month payment history page, use Archive to pause old items (or Show Archived to view them), or click Import Matrix to load spreadsheets.',
+      'Once vs. Repeat Scheduling: Add items with Expected Pay Date, Amount, Category, optional Description, and choose Once or Repeat (Daily, Weekly, Monthly, or Custom every N days) with an optional Repeat End Date.',
+      'Cycle Coupling: Future occurrences only generate when a Pay Cycle covers those dates. Deleting a cycle removes that cycle’s To-Do occurrences; creating a matching cycle automatically regenerates active repeat occurrences.',
+      'Month Navigator & Inline Bar: Starts on the current month; use Back, Month Picker, Forward, This Month, or All Months to inspect any month.',
+      'Freeze from Smart Budget: Enable Freeze to reserve planned obligations out of your 98% Smart Budget Pool so paying bills never squeezes your daily spending limit.',
+      'Pay / Unpay Sync & Past-Due Alerts: Overdue unpaid items highlight clearly. Clicking Pay records the actual payment date/amount and adds the Ledger transaction; clicking Unpay removes that Ledger entry and restores the original scheduled date.',
+      'Single-Record Edits & Item History: Editing or deleting an item updates only that occurrence without altering past or future repeat rules. Click any item name to open its full Item-Wise History page.',
     ],
-    keywords: 'matrix todo bills fixed monthly recurring paid unpaid partial archive import month detail history sort',
+    keywords: 'todo scheduled repeat daily weekly monthly custom days end date freeze smart budget pay unpay overdue sync ledger item history detail month selector',
   },
   {
     id: 'analytics-plans',
     number: '06',
-    title: 'Cross-Cycle Analytics, Smart Insights & Financial Plans',
+    title: 'Analytics, Official Financial Statements & Plans',
     targetTab: 'analytics',
     targetLabel: 'Open Analytics',
     summary:
-      'Compare spending discipline across cycles, inspect Year-over-Year comparisons, review automated Smart Suggestions, and manage long-term savings targets.',
+      'Inspect cashflow trends, 50/30/20 benchmarks, behavioral analytics, Financial Plans, and download verifiable utility-grade statements:',
     steps: [
-      '50 / 30 / 20 Budget Rule & Achievement: Automatically scores your spending against 50% Needs, 30% Wants, and 20% Savings & Debt with Achieved, Good, Over, or Bad status badges, plus customizable category-to-bucket mapping.',
-      'Spending Behavior & Category Benchmarking: Inspect Average/Median transaction sizes, Weekday vs. Weekend spending split, Fixed Matrix coverage, and a sortable Category Drift table comparing your selected cycle against your all-time average.',
-      'Analytics Card Library: Add pre-built 50/30/20 or behavioral cards from the Pre-built Cards drawer, or click Create Card to build custom cycle/all-time analytics cards.',
-      'Use the Cycle Comparison chart and table to track whether your savings rate and Good-Day percentage are improving cycle over cycle.',
-      'Review Smart Suggestions for early warnings when a category spikes, pace runs hot, or recurring obligations remain unpaid.',
-      'Create Financial Plans with target amounts and target dates—FinPulse calculates the required monthly savings pace and lets you log contributions quickly.',
+      'Monthly Cashflow & Savings Rate Trend: Combines Income, Consumption, and Savings bars with a monthly Savings Rate % trend line.',
+      'Official Financial & Cashflow Statement: Choose Day, Week, Month, 3 Months, Year, or Custom date range to inspect an institutional statement preview showing Credits, Debits, Savings, Category Summary, and running-balance transaction lines.',
+      'Download PDF Statement & CSV: Export an A4 multi-page vector PDF statement with Statement Ref ID, configured Country/Timezone timestamp, verification block, and "Generated by FinPulse" footer—suitable for formal review.',
+      '50 / 30 / 20 Budget Rule & Achievement: Automatically scores your spending against 50% Needs, 30% Wants, and 20% Savings & Debt with customizable category mapping.',
+      'Spending Behavior & Category Benchmarking: Inspect Average/Median transaction sizes, Weekday vs. Weekend split, Fixed coverage, and Category Drift tables.',
+      'Financial Plans: Track long-term savings goals with automatic required monthly savings pace.',
     ],
-    keywords: 'analytics 50 30 20 needs wants savings debt insights suggestions plans goals savings rate yoy comparison behavior weekend drift',
+    keywords: 'analytics statement pdf csv download day week month 3 months year custom utility approvable generated by finpulse 50 30 20 needs wants savings insights plans yoy behavior drift',
   },
   {
     id: 'customization',
     number: '07',
-    title: 'Customization: Currencies, Dates, Theme, Pace & Custom Types',
+    title: 'Customization: Country Timezone, Confirm Save & Custom Types',
     targetTab: 'customize',
     targetLabel: 'Open Customize',
     summary:
-      'Personalize regional formats, visual appearance, budget pace calculation rules, and your full library of transaction categories:',
+      'Personalize regional clocks, currency formats, theme colors, budget pace rules, and your full library of transaction categories:',
     steps: [
-      'Currency & Presets: Enter any Currency Symbol and Code (then click Apply) or pick quick presets (Rs LKR, $ USD, € EUR, £ GBP, ¥ JPY), plus Symbol Placement (Prefix/Suffix) and Decimal Precision (2 decimals or whole numbers).',
-      'Date & Matrix Formats: Independently choose how dates appear in Ledgers (e.g. 2026-Dec-03, 03/12/2026, yyyy-MM-dd) and how month columns display in the To-Do Matrix (Oct -2026 or 10/2026).',
-      'Theme, Accent & Pace Engine: Switch between Dark, Light, or System theme, pick a Primary Accent Color, toggle Include Savings in Cycle Pace (vs. Consumption-Only tracking), or click Restore Default Dashboard Layout.',
-      'Create Custom Transaction Types: Add categories with a Name, Nature (Income, Expense, or Savings), Icon, and custom Hex Color—immediately available across Ledgers, Quick Entry, Charts, and Matrix.',
-      'Edit, Reorder & Delete Types: Rename any existing category inline, change its Nature/Icon/Color, move priority up or down (↑/↓), or delete unused types.',
+      'Country & Timezone: Select your Country/Region or exact IANA Timezone so all "Today" calculations, daily pace countdowns, To-Do overdue dates, and Statement issue times use your local time.',
+      'Confirm & Save Checkmarks (✓): Editing any existing preference or transaction type displays small green Confirm (✓) and Discard (✕) icons so changes save cleanly on your command.',
+      'Currency & Date Presets: Pick quick currency presets (Rs LKR, $ USD, € EUR, £ GBP, ¥ JPY) or custom symbols, Prefix/Suffix placement, decimal precision, and Ledger/Matrix date formats.',
+      'Theme, Accent & Pace Engine: Switch Dark, Light, or System theme, pick a Primary Accent Color, toggle Savings in Cycle Pace, or restore Default Overview widgets.',
+      'New Transaction Types & Live Icon Preview: Create Income, Expense, or Savings categories with a live icon + color preview badge, edit existing categories inline, reorder priority (↑/↓), or delete unused types.',
     ],
-    keywords: 'customize setup theme dark light system accent currency symbol code prefix suffix decimals date format matrix month pace engine restore layout icons colors types reorder',
+    keywords: 'customize setup country timezone clock confirm check save discard theme dark light system accent currency symbol date format pace engine restore layout icons preview colors types',
   },
 ];
 
@@ -201,6 +201,7 @@ export function ManualView({
   user,
   preferences,
   onStartTour,
+  onStartSetupCoach,
   onNavigateTab,
 }: ManualViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -321,6 +322,15 @@ export function ManualView({
             <Compass className="w-4 h-4" />
             <span>Start Guided Tour</span>
           </button>
+          {onStartSetupCoach && (
+            <button
+              type="button"
+              onClick={onStartSetupCoach}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-emerald-500/50 bg-emerald-500/10 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span>Interactive Setup Coach</span>
+            </button>
+          )}
           <a
             href="#user-feedback"
             className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"

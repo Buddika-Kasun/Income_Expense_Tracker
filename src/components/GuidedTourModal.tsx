@@ -78,12 +78,12 @@ const TOUR_STEPS: TourStep[] = [
         detail: 'Overview shows overall cross-cycle analytics; Ledger tracks each salary pay cycle in detail.',
       },
       {
-        label: 'To-Do Matrix & Analytics',
-        detail: 'Matrix checks off monthly recurring bills; Analytics compares cycles & tracks Financial Plans.',
+        label: 'To-Do Planner & Analytics',
+        detail: 'To-Do schedules one-time & repeating payments linked to cycles; Analytics compares cycles & generates official PDF statements.',
       },
       {
         label: 'Customize & Help & Manual',
-        detail: 'Customize edits types, colors, currency & dates; Help & Manual holds guides, tour replay & feedback.',
+        detail: 'Customize sets country/timezone, types, icon previews, colors & card styles; Help & Manual holds guides, tour & setup coach replay.',
       },
     ],
     icon: Menu,
@@ -93,13 +93,13 @@ const TOUR_STEPS: TourStep[] = [
     tab: 'overview',
     tabLabel: 'Daily Smart Budget',
     targetSelector: '[data-tour="daily-budget-card"]',
-    title: 'Daily Smart Budget Limit (Live Rollover)',
+    title: 'Daily Smart Budget Limit (Live Rollover & Freeze)',
     summary:
-      'Your real-time daily spending guardrail updates every day based on 98% of your cycle income (keeping a 2% safety buffer) and how much you actually spend:',
+      'Your real-time daily spending guardrail updates every day based on 98% of your cycle income minus Frozen To-Do obligations:',
     highlights: [
       {
-        label: '98% Safe Budget & Rollover',
-        detail: 'Leftover allowance from today automatically carries forward to boost tomorrow. Overspending today trims future daily limits so you stay within your cycle income.',
+        label: '98% Safe Pool & Frozen Reserves',
+        detail: 'Frozen To-Do bills are reserved up front so paying them never drains your daily spending allowance. Leftover daily budget rolls forward automatically.',
       },
       {
         label: '95% & 100% Income Alerts',
@@ -117,17 +117,17 @@ const TOUR_STEPS: TourStep[] = [
     tab: 'overview',
     tabLabel: 'Overview',
     targetSelector: '[data-tour="overview-toolbar"], [data-tour="create-first-cycle"]',
-    title: 'Overview Buttons: Create Card, Layout & Card Info',
+    title: 'Overview Buttons: Create Card, Layout & Value Colors',
     summary:
       'Your Overview tab aggregates all cycles, obligations, and goals. Use the highlighted toolbar buttons and card info icons to shape your dashboard:',
     highlights: [
       {
         label: 'Create First Cycle',
-        detail: 'If your account is new, click Create First Cycle to jump straight to creating your first pay cycle.',
+        detail: 'If your account is new, an interactive step-by-step setup coach will guide you right after this tour.',
       },
       {
-        label: 'Customize Layout & Create Card',
-        detail: 'Reorder/resize widgets, switch chart types inline, or click Create Card to build custom KPI/chart cards without SQL.',
+        label: 'Card Builder & Value Text Color',
+        detail: 'Click Create Card to build custom KPI/chart cards without SQL and pick a custom KPI Value Text Color (defaults to White).',
       },
       {
         label: 'Small (i) Info Icon on Every Card',
@@ -151,7 +151,7 @@ const TOUR_STEPS: TourStep[] = [
       },
       {
         label: 'Theme & Sign Out',
-        detail: 'Beside Quick Entry you can switch Light/Dark mode or sign out safely anytime.',
+        detail: 'Beside Quick Entry you can switch Light/Dark mode, install the app, or sign out safely anytime.',
       },
     ],
     icon: Plus,
@@ -167,15 +167,15 @@ const TOUR_STEPS: TourStep[] = [
     highlights: [
       {
         label: '+ New Cycle',
-        detail: 'Click + New Cycle to start a period. Enter a Start Date and Status—no End Date is needed while RUNNING.',
+        detail: 'Click + New Cycle to start a period. Use your salary date (or the 1st of the month) as Start Date—no End Date is needed while RUNNING.',
       },
       {
         label: 'Cycle Selector & Edit Cycle',
         detail: 'Switch between past/current cycles in the dropdown or click Edit Cycle to adjust dates, title, or status.',
       },
       {
-        label: 'Close Cycle',
-        detail: 'When payday arrives, click Close Cycle to lock the end date and optionally roll over remaining balance to a new cycle.',
+        label: 'Close Cycle: Carry Forward or Saving',
+        detail: 'When closing a cycle with remaining balance, choose to Carry Forward into the next cycle OR record the remaining balance as a final Saving entry.',
       },
     ],
     icon: RefreshCw,
@@ -271,19 +271,19 @@ const TOUR_STEPS: TourStep[] = [
   {
     id: 'matrix-controls',
     tab: 'matrix',
-    tabLabel: 'Matrix · Setup',
-    targetSelector: '[data-tour="matrix-toolbar"]',
-    title: 'To-Do Matrix: Recurring Monthly Obligations',
+    tabLabel: 'To-Do · Schedules',
+    targetSelector: '[data-coach="todo-month-bar"], [data-tour="matrix-toolbar"]',
+    title: 'Scheduled To-Do: Once, Repeat & Month Filter',
     summary:
-      'Use the To-Do Matrix to track fixed monthly commitments (Savings, Home Bills, Rent, Subscriptions) across rolling months using the toolbar buttons:',
+      'Schedule one-time bills or repeating commitments (such as monthly Savings transfers, rent, or utilities) tied directly to your pay cycles:',
     highlights: [
       {
-        label: 'Add Item & Add Month',
-        detail: 'Create fixed obligations with a monthly Planned Value, and click Add Month to append any upcoming month column.',
+        label: 'Once or Repeat Rules',
+        detail: 'Choose Once or Repeat (Daily, Weekly, Monthly, or Custom N Days) with an optional Repeat End Date. Next occurrences auto-generate when a covering cycle exists.',
       },
       {
-        label: 'Import Matrix & Show Archived',
-        detail: 'Upload matrix data from .csv/.xlsx/.ods sheets or reveal archived obligations you previously paused.',
+        label: 'Month Navigation & Freeze',
+        detail: 'Starts on the current month; step Back/Forward or toggle All Months. Freeze reserves money out of your Smart Daily Budget Limit.',
       },
     ],
     icon: ListChecks,
@@ -291,19 +291,19 @@ const TOUR_STEPS: TourStep[] = [
   {
     id: 'matrix-grid',
     tab: 'matrix',
-    tabLabel: 'Matrix · Grid',
-    targetSelector: '[data-tour="matrix-grid"]',
-    title: 'To-Do Matrix: One-Tap Checkoffs, Partials & History',
+    tabLabel: 'To-Do · Sync',
+    targetSelector: '[data-coach="todo-list-section"], [data-tour="matrix-grid"]',
+    title: 'To-Do & Ledger Sync: Pay, Unpay & Item History',
     summary:
-      'Every row tracks an obligation alongside monthly Paid/Unpaid status cells and live column/row totals:',
+      'To-Do items also appear inside their matching Ledger cycle with full two-way sync and overdue alerts:',
     highlights: [
       {
-        label: 'Tap Paid / Unpaid, ✎ Adjust & Skip Month',
-        detail: 'Click a month cell to toggle Paid instantly, or click the pencil (✎) icon to log partial payments or remove that item for that specific month (click + anytime to add it back).',
+        label: 'Pay / Unpay & Single-Record Edits',
+        detail: 'Paying records your actual payment date/amount and creates the Ledger entry; Unpay deletes it and restores the planned date. Edits/deletes only touch that single record.',
       },
       {
-        label: 'Item History, Sorting & Archive',
-        detail: 'Click any item name to open its full multi-month history page, use column arrows to sort, or archive/delete rows.',
+        label: 'Item-Wise History Page',
+        detail: 'Click any item name to inspect every past and current occurrence up to date in one focused view.',
       },
     ],
     icon: CalendarCheck2,
@@ -311,19 +311,19 @@ const TOUR_STEPS: TourStep[] = [
   {
     id: 'customize-formats-theme',
     tab: 'customize',
-    tabLabel: 'Customize · Look & Pace',
+    tabLabel: 'Customize · Region & Save',
     targetSelector: '[data-tour="customize-formats"], [data-tour="customize-theme"]',
-    title: 'Customize: Currency, Dates, Theme & Pace Engine',
+    title: 'Customize: Country Timezone, Confirm Save & Theme',
     summary:
-      'Personalize how FinPulse formats numbers, dates, colors, and budget pace across every screen:',
+      'Set your local region and preferences with clear confirmation controls across every screen:',
     highlights: [
       {
-        label: 'Currency & Date Presets',
-        detail: 'Pick LKR, USD, EUR, GBP, JPY or custom symbols, Prefix/Suffix placement, decimals, Ledger Date format, and Matrix Month format.',
+        label: 'Country & Timezone Engine',
+        detail: 'Pick your Country or IANA Timezone so "Today", cycle pace, overdue alerts, and statement timestamps match your local clock.',
       },
       {
-        label: 'Theme, Accent Color & Pace Engine',
-        detail: 'Switch Dark/Light/System mode, pick an accent color, restore default Overview widgets, or toggle whether Savings count toward Total Usage %.',
+        label: 'Small Checkmark (✓) Confirm & Save',
+        detail: 'Whenever you edit settings or categories, small green ✓ Save and ✕ Discard controls appear so nothing changes accidentally.',
       },
     ],
     icon: SlidersHorizontal,
@@ -333,17 +333,17 @@ const TOUR_STEPS: TourStep[] = [
     tab: 'customize',
     tabLabel: 'Customize · Types',
     targetSelector: '[data-tour="customize-types"]',
-    title: 'Customize: Transaction Types, Icons & Colors',
+    title: 'Customize: Transaction Types & Live Icon Preview',
     summary:
-      'Build your own financial categories so Ledgers, Charts, and To-Do Matrix match your lifestyle:',
+      'Build your own financial categories so Ledgers, Charts, and To-Do schedules match your lifestyle:',
     highlights: [
       {
-        label: 'Create Custom Types',
-        detail: 'Add new categories with a name, Nature (Income, Expense, or Savings), Lucide icon, and custom color swatch.',
+        label: 'Live Icon Preview on New Items',
+        detail: 'Pick a Nature (Income, Expense, or Savings), Icon, and Color—preview the live icon badge before adding.',
       },
       {
-        label: 'Inline Edit & Reorder',
-        detail: 'Rename types inline, change their color/icon/nature anytime, reorder display priority with ↑/↓ arrows, or delete unused categories.',
+        label: 'Inline Edit with ✓ Confirm & Reorder',
+        detail: 'Modify existing categories and click the small ✓ icon to confirm changes, reorder priority with ↑/↓, or remove unused types.',
       },
     ],
     icon: Palette,
@@ -351,19 +351,19 @@ const TOUR_STEPS: TourStep[] = [
   {
     id: 'other-modules',
     tab: 'analytics',
-    tabLabel: 'Wrap Up',
-    targetSelector: '[data-tour="side-nav"]',
-    title: 'Analytics, Financial Plans & Help Manual',
+    tabLabel: 'Analytics & Statements',
+    targetSelector: '[data-tour="analytics-statement"], [data-tour="side-nav"]',
+    title: 'Analytics, Official Financial Statements & Setup',
     summary:
-      'You are ready to run FinPulse! Every change saves automatically to PostgreSQL, and you can jump between modules anytime via the Side Menu:',
+      'Track Monthly Cashflow & Savings trends, inspect 50/30/20 scores, and download official statements ready for utility or institutional approval:',
     highlights: [
       {
-        label: 'Cross-Cycle Analytics & Plans',
-        detail: 'Compare pay cycles side-by-side, inspect Year-over-Year trends, review Smart Suggestions, and track Savings Plans.',
+        label: 'Official Financial Statement & Download',
+        detail: 'Filter by Day, Week, Month, 3 Months, Year, or Custom date range, preview credits/debits/running balances, and download an A4 PDF ("Generated by FinPulse") or CSV.',
       },
       {
-        label: 'Help & Manual',
-        detail: 'Open Help & Manual anytime for complete documentation, developer contact details, user feedback, or to replay this tour.',
+        label: 'Help & Manual + Interactive Coach',
+        detail: 'Replay this tour or launch the Interactive Setup Coach anytime from Help & Manual.',
       },
     ],
     icon: BarChart3,
@@ -380,6 +380,7 @@ interface TargetRect {
 interface GuidedTourModalProps {
   open: boolean;
   isFirstTime: boolean;
+  hasCycles?: boolean;
   onNavigateTab: (tab: TourTargetTab) => void;
   onClose: (markCompleted: boolean) => void;
 }
@@ -387,6 +388,7 @@ interface GuidedTourModalProps {
 export function GuidedTourModal({
   open,
   isFirstTime,
+  hasCycles = true,
   onNavigateTab,
   onClose,
 }: GuidedTourModalProps) {
@@ -669,7 +671,7 @@ export function GuidedTourModal({
                           onClick={handleFinish}
                           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold hover:opacity-95 cursor-pointer whitespace-nowrap"
                         >
-                          <span>Finish Tour</span>
+                          <span>{!hasCycles ? 'Finish & Start Setup' : 'Finish Tour'}</span>
                         </button>
                       </>
                     ) : (

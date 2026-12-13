@@ -40,6 +40,7 @@ import { DynamicChartCard } from "./DynamicChartCard";
 
 interface OverviewViewProps {
   analytics: CycleAnalyticsPayload | null;
+  runningAnalytics?: CycleAnalyticsPayload | null;
   overall: OverallAnalyticsPayload;
   cycles: BillingCycleItem[];
   entries: CycleEntryItem[];
@@ -77,6 +78,7 @@ interface OverviewViewProps {
 
 export function OverviewView({
   analytics,
+  runningAnalytics,
   overall,
   cycles,
   entries,
@@ -333,15 +335,28 @@ export function OverviewView({
         </div>
       </div>
 
-      {/* Highlighted Dynamic Daily Safe Budget Pace Card */}
-      <DailyBudgetPaceCard
-        analytics={analytics}
-        preferences={preferences}
-        context="overview"
-        dataTour="daily-budget-card"
-        onOpenQuickEntry={cycles.length > 0 ? onOpenQuickEntry : undefined}
-        onInspectLedger={onInspectLedger}
-      />
+      {/* Highlighted Dynamic Daily Safe Budget Pace Card (Latest Running Cycle Only) */}
+      {(() => {
+        const paceAnalytics =
+          runningAnalytics !== undefined
+            ? runningAnalytics
+            : analytics?.cycle.status === "RUNNING"
+              ? analytics
+              : null;
+        if (!paceAnalytics || paceAnalytics.cycle.status !== "RUNNING") {
+          return null;
+        }
+        return (
+          <DailyBudgetPaceCard
+            analytics={paceAnalytics}
+            preferences={preferences}
+            context="overview"
+            dataTour="daily-budget-card"
+            onOpenQuickEntry={cycles.length > 0 ? onOpenQuickEntry : undefined}
+            onInspectLedger={onInspectLedger}
+          />
+        );
+      })()}
 
       {/* Hidden widgets tray in edit mode */}
       <AnimatePresence>
@@ -520,11 +535,28 @@ export function OverviewView({
                   )}
                 </div>
 
-                <div
-                  className={`font-mono text-2xl font-bold tracking-tight tabular-nums ${kpi.tone}`}
-                >
-                  {kpi.value}
-                </div>
+                {(() => {
+                  const vc =
+                    typeof widget.config?.valueColor === 'string' &&
+                    /^#[0-9a-fA-F]{6}$/.test(widget.config.valueColor)
+                      ? widget.config.valueColor
+                      : null;
+                  const useWhiteDefault = vc?.toLowerCase() === '#ffffff';
+                  return (
+                    <div
+                      className={`font-mono text-2xl font-bold tracking-tight tabular-nums ${
+                        useWhiteDefault
+                          ? 'text-slate-900 dark:text-white'
+                          : vc
+                            ? ''
+                            : kpi.tone
+                      }`}
+                      style={vc && !useWhiteDefault ? { color: vc } : undefined}
+                    >
+                      {kpi.value}
+                    </div>
+                  );
+                })()}
 
                 <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
                   {kpi.sub}
@@ -639,12 +671,12 @@ export function OverviewView({
               <CardInfoButton infoKey="smart_suggestions" />
             </div>
             <span className="text-xs text-slate-500 dark:text-slate-400 shrink-0">
-              {analytics.insights.length} active insights
+              {(runningAnalytics || analytics).insights.length} active insights
             </span>
           </div>
 
           <div className="space-y-3">
-            {analytics.insights.map((ins, idx) => (
+            {(runningAnalytics || analytics).insights.map((ins, idx) => (
               <motion.div
                 key={ins.id}
                 initial={{ opacity: 0, x: -10 }}

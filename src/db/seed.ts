@@ -533,6 +533,8 @@ export async function ensureUserWorkspaceSeeded(userId: number) {
       decimalPlaces: 2,
       dateFormat: "yyyy-MMM-dd",
       matrixDateFormat: "MMM -yyyy",
+      country: "Sri Lanka",
+      timezone: "Asia/Colombo",
       includeSavingsInPace: true,
       hasCompletedTour: false,
       activeMonths: [],

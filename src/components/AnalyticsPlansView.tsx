@@ -4,10 +4,15 @@ import {
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
+  CalendarRange,
   CheckCircle2,
+  Download,
+  FileSpreadsheet,
+  FileText,
   Info,
   Minus,
   Plus,
+  ShieldCheck,
   SlidersHorizontal,
   Target,
   Trash2,
@@ -17,13 +22,22 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  ComposedChart,
   Legend,
+  Line,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
 import { CURATED_COLORS, formatCurrency, formatDisplayDate } from '../lib/formatters';
+import {
+  buildStatementReport,
+  downloadStatementCsv,
+  downloadStatementPdf,
+  resolveStatementRange,
+  StatementPeriodPreset,
+} from '../lib/statementPdf';
 import { SortButton, useTableSort } from '../lib/tableSort';
 import {
   BillingCycleItem,
@@ -41,6 +55,7 @@ import {
   SafeCardConfig,
   UserBehaviorInsights,
   UserPreferences,
+  UserProfile,
   WidgetPage,
 } from '../shared/types';
 import { CardInfoButton } from './CardInfoButton';
@@ -59,6 +74,8 @@ interface AnalyticsPlansViewProps {
   plans: FinancialPlanItem[];
   widgets: DashboardWidgetItem[];
   preferences: UserPreferences;
+  user: Pick<UserProfile, 'name' | 'email'>;
+  todayIso: string;
   isDark: boolean;
   onAddWidget: (payload: {
     kind: 'KPI' | 'CHART';
@@ -132,6 +149,8 @@ export function AnalyticsPlansView({
   plans,
   widgets,
   preferences,
+  user,
+  todayIso,
   isDark,
   onAddWidget,
   onPatchWidget,
@@ -145,6 +164,10 @@ export function AnalyticsPlansView({
   const [scope, setScope] = useState<'cycle' | 'overall'>(analytics ? 'cycle' : 'overall');
   const [mappingOpen, setMappingOpen] = useState(false);
   const confirm = useConfirm();
+
+  const [statementPreset, setStatementPreset] = useState<StatementPeriodPreset>('month');
+  const [customStartDate, setCustomStartDate] = useState(() => `${todayIso.slice(0, 7)}-01`);
+  const [customEndDate, setCustomEndDate] = useState(() => todayIso);
 
   const [planModalOpen, setPlanModalOpen] = useState(false);
   const [title, setTitle] = useState('');
@@ -242,6 +265,35 @@ export function AnalyticsPlansView({
   const savingsBucketActual =
     active503020.buckets.find((b) => b.bucket === 'SAVINGS_DEBT')?.actualAmount || 0;
 
+  const monthlyTrendData = useMemo(
+    () =>
+      (overall.monthlyTrend || []).map((m) => ({
+        ...m,
+        savingsRatePct: m.income > 0 ? Math.round((m.savings / m.income) * 1000) / 10 : 0,
+      })),
+    [overall.monthlyTrend]
+  );
+
+  const statementRange = useMemo(
+    () => resolveStatementRange(statementPreset, todayIso, customStartDate, customEndDate),
+    [statementPreset, todayIso, customStartDate, customEndDate]
+  );
+
+  const statementReport = useMemo(
+    () =>
+      buildStatementReport({
+        entries,
+        cycles,
+        types,
+        preferences,
+        user,
+        startDate: statementRange.startDate,
+        endDate: statementRange.endDate,
+        periodLabel: statementRange.label,
+      }),
+    [entries, cycles, types, preferences, user, statementRange]
+  );
+
   return (
     <div className="space-y-6">
       {/* Analytics Header & Scope Switcher */}
@@ -326,6 +378,71 @@ export function AnalyticsPlansView({
         onUpdateWidgets={onUpdateWidgets}
         onDeleteWidget={onDeleteWidget}
       />
+
+      {/* Monthly Cashflow & Savings Rate Trend */}
+      {monthlyTrendData.length > 0 && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-1.5">
+                <h2 className="font-display text-base font-semibold">
+                  Monthly Cashflow &amp; Savings Rate Trend
+                </h2>
+                <CardInfoButton infoKey="analytics_monthly_cashflow" />
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Income, core consumption, and savings momentum across your recorded calendar months.
+              </p>
+            </div>
+            <div className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
+              All-Time Savings Rate:{' '}
+              <strong className="text-emerald-600 dark:text-emerald-400">
+                {overall.overallSavingsRatePct}%
+              </strong>
+            </div>
+          </div>
+
+          <div className="h-[250px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart data={monthlyTrendData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
+                <XAxis dataKey="month" tick={{ fill: tickColor, fontSize: 11 }} axisLine={false} tickLine={false} />
+                <YAxis yAxisId="amount" tick={{ fill: tickColor, fontSize: 11 }} axisLine={false} tickLine={false} width={58} />
+                <YAxis
+                  yAxisId="rate"
+                  orientation="right"
+                  unit="%"
+                  tick={{ fill: tickColor, fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                  width={38}
+                />
+                <Tooltip
+                  formatter={(val: unknown, name: unknown) =>
+                    String(name).includes('%')
+                      ? `${Number(val)}%`
+                      : formatCurrency(Number(val), preferences)
+                  }
+                  contentStyle={tooltipStyle}
+                />
+                <Legend wrapperStyle={{ fontSize: '11px' }} />
+                <Bar yAxisId="amount" dataKey="income" name="Income" fill="#10b981" radius={[4, 4, 0, 0]} />
+                <Bar yAxisId="amount" dataKey="consumption" name="Consumption" fill="#ec4899" radius={[4, 4, 0, 0]} />
+                <Bar yAxisId="amount" dataKey="savings" name="Savings" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                <Line
+                  yAxisId="rate"
+                  type="monotone"
+                  dataKey="savingsRatePct"
+                  name="Savings Rate %"
+                  stroke="#f59e0b"
+                  strokeWidth={2.2}
+                  dot={{ r: 3 }}
+                />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      )}
 
       {/* 50/30/20 Budget Rule & Achievement Breakdown */}
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-5">
@@ -1194,6 +1311,345 @@ export function AnalyticsPlansView({
               </motion.div>
             );
           })}
+        </div>
+      </div>
+
+      {/* Official Financial & Cashflow Statement Generator */}
+      <div
+        data-tour="analytics-statement"
+        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-5 min-w-0"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <FileText className="w-4 h-4 text-emerald-500 shrink-0" />
+              <h2 className="font-display text-base font-semibold">
+                Official Financial &amp; Cashflow Statement
+              </h2>
+              <CardInfoButton infoKey="analytics_statement" />
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Select a reporting window (Day, Week, Month, 3 Months, Year, or Custom date range) and export an institutional A4 PDF or CSV statement.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => downloadStatementCsv(statementReport, preferences)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Export CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => downloadStatementPdf(statementReport, preferences)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold hover:opacity-95 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Download PDF Statement</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Period Presets & Custom Date Inputs */}
+        <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            {(
+              [
+                { id: 'day', label: 'Day' },
+                { id: 'week', label: 'Week' },
+                { id: 'month', label: 'Month' },
+                { id: 'quarter', label: '3 Months' },
+                { id: 'year', label: 'Year' },
+                { id: 'custom', label: 'Custom' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setStatementPreset(opt.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  statementPreset === opt.id
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 shadow-xs'
+                    : 'bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-emerald-500/60'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {statementPreset === 'custom' ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full sm:w-auto min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[11px] font-medium text-slate-500 shrink-0">From</span>
+                <input
+                  type="date"
+                  value={customStartDate}
+                  onChange={(e) => setCustomStartDate(e.target.value)}
+                  aria-label="Statement start date"
+                  className="w-full min-w-0 max-w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs"
+                />
+              </div>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-[11px] font-medium text-slate-500 shrink-0">To</span>
+                <input
+                  type="date"
+                  value={customEndDate}
+                  onChange={(e) => setCustomEndDate(e.target.value)}
+                  aria-label="Statement end date"
+                  className="w-full min-w-0 max-w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs"
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 font-mono tabular-nums">
+              <CalendarRange className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <span>
+                {formatDisplayDate(statementReport.startDate, preferences.dateFormat)} —{' '}
+                {formatDisplayDate(statementReport.endDate, preferences.dateFormat)}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Institutional On-Screen Statement Preview */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0d1320] overflow-hidden shadow-xs">
+          {/* Dark Header Banner */}
+          <div className="px-4 sm:px-6 py-4 bg-slate-900 text-white border-b-2 border-emerald-500 flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="font-display text-base font-bold text-emerald-400 tracking-tight">
+                FinPulse
+              </div>
+              <div className="text-xs font-semibold tracking-wider uppercase text-slate-100">
+                Official Financial &amp; Cashflow Statement
+              </div>
+            </div>
+            <div className="text-left sm:text-right font-mono text-[11px] text-slate-300 space-y-0.5">
+              <div>
+                Ref: <span className="text-white font-semibold">{statementReport.statementId}</span>
+              </div>
+              <div>Issued: {statementReport.generatedAtText}</div>
+              <div>Timezone: {statementReport.timezone}</div>
+            </div>
+          </div>
+
+          <div className="p-4 sm:p-6 space-y-5">
+            {/* Account & Statement Metadata */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-xs">
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Account Holder
+                </div>
+                <div className="font-semibold text-slate-900 dark:text-white truncate">
+                  {statementReport.accountHolder}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {statementReport.accountEmail}
+                </div>
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Statement Period
+                </div>
+                <div className="font-semibold text-slate-900 dark:text-white">
+                  {statementReport.periodLabel}
+                </div>
+                <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  {formatDisplayDate(statementReport.startDate, preferences.dateFormat)} to{' '}
+                  {formatDisplayDate(statementReport.endDate, preferences.dateFormat)}
+                </div>
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Region &amp; Currency
+                </div>
+                <div className="font-semibold text-slate-900 dark:text-white">
+                  {statementReport.country} · {statementReport.currencyCode}
+                </div>
+                <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  {statementReport.transactionCount} Verified{' '}
+                  {statementReport.transactionCount === 1 ? 'Transaction' : 'Transactions'}
+                </div>
+              </div>
+            </div>
+
+            {/* 4 Executive Summary Totals */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Total Credits (Income)
+                </div>
+                <div className="font-mono text-base sm:text-lg font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
+                  {formatCurrency(statementReport.totalIncome, preferences)}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Total Debits (Expenses)
+                </div>
+                <div className="font-mono text-base sm:text-lg font-bold tabular-nums text-red-600 dark:text-red-400 mt-1">
+                  {formatCurrency(statementReport.totalExpenses, preferences)}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Total Savings ({statementReport.savingsRatePct}%)
+                </div>
+                <div className="font-mono text-base sm:text-lg font-bold tabular-nums text-sky-600 dark:text-sky-400 mt-1">
+                  {formatCurrency(statementReport.totalSavings, preferences)}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Net Cashflow Balance
+                </div>
+                <div
+                  className={`font-mono text-base sm:text-lg font-bold tabular-nums mt-1 ${
+                    statementReport.netCashflow >= 0
+                      ? 'text-slate-900 dark:text-white'
+                      : 'text-red-600 dark:text-red-400'
+                  }`}
+                >
+                  {formatCurrency(statementReport.netCashflow, preferences)}
+                </div>
+              </div>
+            </div>
+
+            {/* Category Breakdown Preview */}
+            {statementReport.categorySummaries.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                  Category Summary
+                </div>
+                <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                        <th className="py-2 px-3 font-semibold">Category</th>
+                        <th className="py-2 px-3 font-semibold">Nature</th>
+                        <th className="py-2 px-3 font-semibold text-right">Entries</th>
+                        <th className="py-2 px-3 font-semibold text-right">Total Amount</th>
+                        <th className="py-2 px-3 font-semibold text-right">Share</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                      {statementReport.categorySummaries.map((c) => (
+                        <tr key={`${c.typeId}-${c.kind}`}>
+                          <td className="py-2 px-3 font-medium text-slate-900 dark:text-slate-100">
+                            {c.name}
+                          </td>
+                          <td className="py-2 px-3 text-slate-500">{c.kind}</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums">{c.count}</td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold">
+                            {formatCurrency(c.amount, preferences)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
+                            {c.sharePct}%
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* Itemized Transactions Preview */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                  Itemized Transaction Statement
+                </div>
+                <span className="text-[11px] font-mono text-slate-400">
+                  Showing {statementReport.lines.length}{' '}
+                  {statementReport.lines.length === 1 ? 'entry' : 'entries'}
+                </span>
+              </div>
+
+              {statementReport.lines.length === 0 ? (
+                <div className="py-8 px-4 text-center text-xs text-slate-500 dark:text-slate-400 rounded-lg border border-dashed border-slate-200 dark:border-slate-800">
+                  No ledger entries recorded between{' '}
+                  {formatDisplayDate(statementReport.startDate, preferences.dateFormat)} and{' '}
+                  {formatDisplayDate(statementReport.endDate, preferences.dateFormat)}. Try selecting
+                  Month, 3 Months, Year, or a Custom date range.
+                </div>
+              ) : (
+                <div className="overflow-x-auto max-h-[360px] overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="sticky top-0 bg-slate-900 text-white z-10">
+                      <tr>
+                        <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Date</th>
+                        <th className="py-2.5 px-3 font-semibold">Particulars / Description</th>
+                        <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Category</th>
+                        <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Type</th>
+                        <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">
+                          Amount
+                        </th>
+                        <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">
+                          Running Balance
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                      {statementReport.lines.map((line) => (
+                        <tr
+                          key={line.id}
+                          className="hover:bg-slate-50 dark:hover:bg-slate-800/30"
+                        >
+                          <td className="py-2 px-3 font-mono tabular-nums whitespace-nowrap text-slate-600 dark:text-slate-300">
+                            {line.formattedDate}
+                          </td>
+                          <td className="py-2 px-3 text-slate-900 dark:text-slate-100">
+                            <div className="font-medium">{line.name}</div>
+                            {line.note && (
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {line.note}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 whitespace-nowrap text-slate-600 dark:text-slate-300">
+                            {line.categoryName}
+                          </td>
+                          <td className="py-2 px-3 whitespace-nowrap text-slate-500">
+                            {line.kind}
+                          </td>
+                          <td
+                            className={`py-2 px-3 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
+                              line.signedAmount >= 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : line.kind === 'SAVINGS'
+                                  ? 'text-sky-600 dark:text-sky-400'
+                                  : 'text-slate-900 dark:text-slate-100'
+                            }`}
+                          >
+                            {line.signedAmount >= 0 ? '+' : '-'}
+                            {formatCurrency(Math.abs(line.signedAmount), preferences)}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
+                            {formatCurrency(line.runningBalance, preferences)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Verification & Bottom Footer */}
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <div className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>Generated by FinPulse</span>
+              </div>
+              <div className="font-mono">
+                Ref: {statementReport.statementId} · {statementReport.generatedAtText} ({statementReport.timezone})
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 

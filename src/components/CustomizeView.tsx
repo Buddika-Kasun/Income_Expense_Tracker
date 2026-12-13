@@ -1,8 +1,11 @@
-import { ArrowDown, ArrowUp, Download, Plus, RotateCcw, Smartphone, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { ArrowDown, ArrowUp, Check, Download, Globe, Plus, RotateCcw, Smartphone, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import {
   AVAILABLE_ICON_NAMES,
+  COUNTRY_TIMEZONE_PRESETS,
   CURATED_COLORS,
+  formatTimestampInTimezone,
+  getTodayIsoInTimezone,
   getTypeIcon,
 } from '../lib/formatters';
 import {
@@ -34,6 +37,14 @@ interface CustomizeViewProps {
   onOpenAppModal?: (mode: 'install' | 'uninstall') => void;
 }
 
+interface TypeDraft {
+  name: string;
+  kind: TypeNature;
+  budgetBucket: BudgetBucket | null;
+  icon: string;
+  color: string;
+}
+
 export function CustomizeView({
   preferences,
   types,
@@ -52,9 +63,219 @@ export function CustomizeView({
   const [newIcon, setNewIcon] = useState('Tag');
   const [typeError, setTypeError] = useState<string | null>(null);
 
+  const [drafts, setDrafts] = useState<Record<number, TypeDraft>>({});
+  const [savingTypeId, setSavingTypeId] = useState<number | null>(null);
+
   const [symbol, setSymbol] = useState(preferences.currencySymbol);
   const [code, setCode] = useState(preferences.currencyCode);
+  const [placement, setPlacement] = useState(preferences.currencyPlacement);
+  const [decimals, setDecimals] = useState(preferences.decimalPlaces);
+  const [dateFormat, setDateFormat] = useState(preferences.dateFormat);
+  const [matrixDateFormat, setMatrixDateFormat] = useState(preferences.matrixDateFormat);
+  const [country, setCountry] = useState(preferences.country || 'Sri Lanka');
+  const [timezone, setTimezone] = useState(preferences.timezone || 'Asia/Colombo');
+  const [savingRegional, setSavingRegional] = useState(false);
+
+  const [themeDraft, setThemeDraft] = useState(preferences.theme);
+  const [accentDraft, setAccentDraft] = useState(preferences.accentColor);
+  const [paceSavingsDraft, setPaceSavingsDraft] = useState(preferences.includeSavingsInPace);
+  const [savingAppearance, setSavingAppearance] = useState(false);
+
   const confirm = useConfirm();
+
+  useEffect(() => {
+    setSymbol(preferences.currencySymbol);
+    setCode(preferences.currencyCode);
+    setPlacement(preferences.currencyPlacement);
+    setDecimals(preferences.decimalPlaces);
+    setDateFormat(preferences.dateFormat);
+    setMatrixDateFormat(preferences.matrixDateFormat);
+    setCountry(preferences.country || 'Sri Lanka');
+    setTimezone(preferences.timezone || 'Asia/Colombo');
+  }, [
+    preferences.currencySymbol,
+    preferences.currencyCode,
+    preferences.currencyPlacement,
+    preferences.decimalPlaces,
+    preferences.dateFormat,
+    preferences.matrixDateFormat,
+    preferences.country,
+    preferences.timezone,
+  ]);
+
+  useEffect(() => {
+    setThemeDraft(preferences.theme);
+    setAccentDraft(preferences.accentColor);
+    setPaceSavingsDraft(preferences.includeSavingsInPace);
+  }, [preferences.theme, preferences.accentColor, preferences.includeSavingsInPace]);
+
+  useEffect(() => {
+    setDrafts((prev) => {
+      const next: Record<number, TypeDraft> = {};
+      for (const t of types) {
+        const existing = prev[t.id];
+        next[t.id] = existing
+          ? existing
+          : {
+              name: t.name,
+              kind: t.kind,
+              budgetBucket: t.budgetBucket ?? null,
+              icon: t.icon,
+              color: t.color,
+            };
+      }
+      return next;
+    });
+  }, [types]);
+
+  const isRegionalDirty =
+    symbol.trim() !== preferences.currencySymbol ||
+    code.trim() !== preferences.currencyCode ||
+    placement !== preferences.currencyPlacement ||
+    decimals !== preferences.decimalPlaces ||
+    dateFormat !== preferences.dateFormat ||
+    matrixDateFormat !== preferences.matrixDateFormat ||
+    country !== (preferences.country || 'Sri Lanka') ||
+    timezone !== (preferences.timezone || 'Asia/Colombo');
+
+  const handleSaveRegional = async () => {
+    if (!symbol.trim() || !code.trim() || savingRegional) return;
+    setSavingRegional(true);
+    try {
+      await onUpdatePreferences({
+        currencySymbol: symbol.trim(),
+        currencyCode: code.trim().toUpperCase(),
+        currencyPlacement: placement,
+        decimalPlaces: decimals,
+        dateFormat,
+        matrixDateFormat,
+        country,
+        timezone,
+      });
+    } finally {
+      setSavingRegional(false);
+    }
+  };
+
+  const handleResetRegional = () => {
+    setSymbol(preferences.currencySymbol);
+    setCode(preferences.currencyCode);
+    setPlacement(preferences.currencyPlacement);
+    setDecimals(preferences.decimalPlaces);
+    setDateFormat(preferences.dateFormat);
+    setMatrixDateFormat(preferences.matrixDateFormat);
+    setCountry(preferences.country || 'Sri Lanka');
+    setTimezone(preferences.timezone || 'Asia/Colombo');
+  };
+
+  const isAppearanceDirty =
+    themeDraft !== preferences.theme ||
+    accentDraft.toLowerCase() !== preferences.accentColor.toLowerCase() ||
+    paceSavingsDraft !== preferences.includeSavingsInPace;
+
+  const handleSaveAppearance = async () => {
+    if (savingAppearance) return;
+    setSavingAppearance(true);
+    try {
+      await onUpdatePreferences({
+        theme: themeDraft,
+        accentColor: accentDraft,
+        includeSavingsInPace: paceSavingsDraft,
+      });
+    } finally {
+      setSavingAppearance(false);
+    }
+  };
+
+  const handleResetAppearance = () => {
+    setThemeDraft(preferences.theme);
+    setAccentDraft(preferences.accentColor);
+    setPaceSavingsDraft(preferences.includeSavingsInPace);
+  };
+
+  const getDraft = (t: CustomTypeItem): TypeDraft =>
+    drafts[t.id] || {
+      name: t.name,
+      kind: t.kind,
+      budgetBucket: t.budgetBucket ?? null,
+      icon: t.icon,
+      color: t.color,
+    };
+
+  const setDraftField = <K extends keyof TypeDraft>(
+    t: CustomTypeItem,
+    field: K,
+    value: TypeDraft[K],
+  ) => {
+    setDrafts((prev) => {
+      const current = prev[t.id] || {
+        name: t.name,
+        kind: t.kind,
+        budgetBucket: t.budgetBucket ?? null,
+        icon: t.icon,
+        color: t.color,
+      };
+      return {
+        ...prev,
+        [t.id]: { ...current, [field]: value },
+      };
+    });
+  };
+
+  const isTypeDirty = (t: CustomTypeItem): boolean => {
+    const d = drafts[t.id];
+    if (!d) return false;
+    return (
+      d.name.trim() !== t.name ||
+      d.kind !== t.kind ||
+      (d.kind === 'INCOME' ? null : d.budgetBucket) !== (t.budgetBucket ?? null) ||
+      d.icon !== t.icon ||
+      d.color.toLowerCase() !== t.color.toLowerCase()
+    );
+  };
+
+  const handleConfirmSaveType = async (t: CustomTypeItem) => {
+    const d = getDraft(t);
+    if (!d.name.trim() || savingTypeId === t.id) return;
+    setSavingTypeId(t.id);
+    setTypeError(null);
+    try {
+      await onUpdateType(t.id, {
+        name: d.name.trim(),
+        kind: d.kind,
+        budgetBucket: d.kind === 'INCOME' ? null : d.budgetBucket,
+        icon: d.icon,
+        color: d.color,
+      });
+      setDrafts((prev) => ({
+        ...prev,
+        [t.id]: {
+          name: d.name.trim(),
+          kind: d.kind,
+          budgetBucket: d.kind === 'INCOME' ? null : d.budgetBucket,
+          icon: d.icon,
+          color: d.color,
+        },
+      }));
+    } catch (err: unknown) {
+      setTypeError(err instanceof Error ? err.message : 'Failed to save type changes');
+    } finally {
+      setSavingTypeId(null);
+    }
+  };
+
+  const handleResetDraft = (t: CustomTypeItem) => {
+    setDrafts((prev) => ({
+      ...prev,
+      [t.id]: {
+        name: t.name,
+        kind: t.kind,
+        budgetBucket: t.budgetBucket ?? null,
+        icon: t.icon,
+        color: t.color,
+      },
+    }));
+  };
 
   const handleAddType = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -102,6 +323,8 @@ export function CustomizeView({
     ]);
   };
 
+  const NewPreviewIcon = getTypeIcon(newIcon);
+
   return (
     <div className="space-y-6 min-w-0">
       {/* Regional Formats, Theme & Pace Preferences */}
@@ -110,27 +333,111 @@ export function CustomizeView({
           data-tour="customize-formats"
           className="min-w-0 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4"
         >
-          <h2 className="font-display text-base font-semibold">Currency & Date Formatting</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-base font-semibold">
+              Country, Timezone &amp; Formatting
+            </h2>
+            {isRegionalDirty && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={savingRegional || !symbol.trim() || !code.trim()}
+                  onClick={handleSaveRegional}
+                  title="Confirm & save regional formatting changes"
+                  aria-label="Confirm and save regional formatting changes"
+                  className="p-1.5 rounded-md bg-emerald-500 text-slate-950 hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                </button>
+                <button
+                  type="button"
+                  disabled={savingRegional}
+                  onClick={handleResetRegional}
+                  title="Discard unsaved regional formatting changes"
+                  aria-label="Discard regional formatting changes"
+                  className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+            <div className="space-y-1 min-w-0">
+              <label className="block text-xs font-medium text-slate-500">Country / Region</label>
+              <select
+                value={country}
+                onChange={(e) => {
+                  const selectedCountry = e.target.value;
+                  setCountry(selectedCountry);
+                  const matched = COUNTRY_TIMEZONE_PRESETS.find(
+                    (p) => p.country === selectedCountry,
+                  );
+                  if (matched) setTimezone(matched.timezone);
+                }}
+                aria-label="Select country"
+                className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+              >
+                {COUNTRY_TIMEZONE_PRESETS.map((p) => (
+                  <option key={p.country} value={p.country}>
+                    {p.country}
+                  </option>
+                ))}
+                {!COUNTRY_TIMEZONE_PRESETS.some((p) => p.country === country) && (
+                  <option value={country}>{country}</option>
+                )}
+              </select>
+            </div>
+
+            <div className="space-y-1 min-w-0">
+              <label className="block text-xs font-medium text-slate-500">
+                Active Timezone
+              </label>
+              <select
+                value={timezone}
+                onChange={(e) => setTimezone(e.target.value)}
+                aria-label="Select timezone"
+                className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono"
+              >
+                {COUNTRY_TIMEZONE_PRESETS.map((p) => (
+                  <option key={p.timezone} value={p.timezone}>
+                    {p.label}
+                  </option>
+                ))}
+                {!COUNTRY_TIMEZONE_PRESETS.some((p) => p.timezone === timezone) && (
+                  <option value={timezone}>{timezone}</option>
+                )}
+              </select>
+            </div>
+          </div>
+
+          <div className="px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+              <Globe className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <span>Today in {timezone}:</span>
+            </span>
+            <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
+              {getTodayIsoInTimezone(timezone)} · {formatTimestampInTimezone(new Date(), timezone)}
+            </span>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
             <div className="space-y-1 min-w-0">
               <label className="block text-xs font-medium text-slate-500">Currency Symbol</label>
-              <div className="flex gap-2 min-w-0">
-                <input
-                  type="text"
-                  value={symbol}
-                  onChange={(e) => setSymbol(e.target.value)}
-                  maxLength={8}
-                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono"
-                />
-                <button
-                  type="button"
-                  onClick={() => onUpdatePreferences({ currencySymbol: symbol, currencyCode: code })}
-                  className="px-3 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer shrink-0"
-                >
-                  Apply
-                </button>
-              </div>
+              <input
+                type="text"
+                value={symbol}
+                onChange={(e) => setSymbol(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && isRegionalDirty) {
+                    e.preventDefault();
+                    handleSaveRegional();
+                  }
+                }}
+                maxLength={8}
+                className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono"
+              />
             </div>
 
             <div className="space-y-1 min-w-0">
@@ -139,6 +446,12 @@ export function CustomizeView({
                 type="text"
                 value={code}
                 onChange={(e) => setCode(e.target.value.toUpperCase())}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && isRegionalDirty) {
+                    e.preventDefault();
+                    handleSaveRegional();
+                  }
+                }}
                 maxLength={8}
                 className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono"
               />
@@ -159,9 +472,12 @@ export function CustomizeView({
                 onClick={() => {
                   setCode(preset.code);
                   setSymbol(preset.sym);
-                  onUpdatePreferences({ currencyCode: preset.code, currencySymbol: preset.sym });
                 }}
-                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 text-xs font-mono hover:border-emerald-500 cursor-pointer"
+                className={`px-2.5 py-1 rounded-md border text-xs font-mono hover:border-emerald-500 cursor-pointer ${
+                  code === preset.code && symbol === preset.sym
+                    ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                    : 'border-slate-200 dark:border-slate-800'
+                }`}
               >
                 {preset.sym} {preset.code}
               </button>
@@ -172,26 +488,20 @@ export function CustomizeView({
             <div className="space-y-1 min-w-0">
               <label className="block text-xs font-medium text-slate-500">Symbol Placement</label>
               <select
-                value={preferences.currencyPlacement}
-                onChange={(e) =>
-                  onUpdatePreferences({
-                    currencyPlacement: e.target.value as 'prefix' | 'suffix',
-                  })
-                }
+                value={placement}
+                onChange={(e) => setPlacement(e.target.value as 'prefix' | 'suffix')}
                 className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
               >
-                <option value="prefix">Prefix ({preferences.currencySymbol} 1,250)</option>
-                <option value="suffix">Suffix (1,250 {preferences.currencySymbol})</option>
+                <option value="prefix">Prefix ({symbol || preferences.currencySymbol} 1,250)</option>
+                <option value="suffix">Suffix (1,250 {symbol || preferences.currencySymbol})</option>
               </select>
             </div>
 
             <div className="space-y-1 min-w-0">
               <label className="block text-xs font-medium text-slate-500">Decimal Precision</label>
               <select
-                value={preferences.decimalPlaces}
-                onChange={(e) =>
-                  onUpdatePreferences({ decimalPlaces: Number(e.target.value) })
-                }
+                value={decimals}
+                onChange={(e) => setDecimals(Number(e.target.value))}
                 className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
               >
                 <option value={2}>2 decimals (.00)</option>
@@ -204,12 +514,8 @@ export function CustomizeView({
             <div className="space-y-1 min-w-0">
               <label className="block text-xs font-medium text-slate-500">Ledger Date Format</label>
               <select
-                value={preferences.dateFormat}
-                onChange={(e) =>
-                  onUpdatePreferences({
-                    dateFormat: e.target.value as UserPreferences['dateFormat'],
-                  })
-                }
+                value={dateFormat}
+                onChange={(e) => setDateFormat(e.target.value as UserPreferences['dateFormat'])}
                 className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
               >
                 <option value="yyyy-MMM-dd">2026-Dec-03</option>
@@ -222,11 +528,9 @@ export function CustomizeView({
             <div className="space-y-1 min-w-0">
               <label className="block text-xs font-medium text-slate-500">Matrix Month Format</label>
               <select
-                value={preferences.matrixDateFormat}
+                value={matrixDateFormat}
                 onChange={(e) =>
-                  onUpdatePreferences({
-                    matrixDateFormat: e.target.value as UserPreferences['matrixDateFormat'],
-                  })
+                  setMatrixDateFormat(e.target.value as UserPreferences['matrixDateFormat'])
                 }
                 className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
               >
@@ -242,7 +546,33 @@ export function CustomizeView({
           data-tour="customize-theme"
           className="min-w-0 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4"
         >
-          <h2 className="font-display text-base font-semibold">Theme, Accent & Pace Engine</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-base font-semibold">Theme, Accent &amp; Pace Engine</h2>
+            {isAppearanceDirty && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={savingAppearance}
+                  onClick={handleSaveAppearance}
+                  title="Confirm & save appearance and pace changes"
+                  aria-label="Confirm and save appearance and pace changes"
+                  className="p-1.5 rounded-md bg-emerald-500 text-slate-950 hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                </button>
+                <button
+                  type="button"
+                  disabled={savingAppearance}
+                  onClick={handleResetAppearance}
+                  title="Discard unsaved appearance changes"
+                  aria-label="Discard appearance changes"
+                  className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
 
           <div className="space-y-1.5">
             <label className="block text-xs font-medium text-slate-500">Color Theme</label>
@@ -251,9 +581,9 @@ export function CustomizeView({
                 <button
                   key={mode}
                   type="button"
-                  onClick={() => onUpdatePreferences({ theme: mode })}
+                  onClick={() => setThemeDraft(mode)}
                   className={`py-2 rounded-lg border text-xs font-medium capitalize cursor-pointer ${
-                    preferences.theme === mode
+                    themeDraft === mode
                       ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
                       : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                   }`}
@@ -271,9 +601,9 @@ export function CustomizeView({
                 <button
                   key={c}
                   type="button"
-                  onClick={() => onUpdatePreferences({ accentColor: c })}
+                  onClick={() => setAccentDraft(c)}
                   className={`w-7 h-7 rounded-full border-2 cursor-pointer transition-transform ${
-                    preferences.accentColor === c
+                    accentDraft.toLowerCase() === c.toLowerCase()
                       ? 'border-slate-900 dark:border-white scale-110'
                       : 'border-transparent'
                   }`}
@@ -282,8 +612,8 @@ export function CustomizeView({
               ))}
               <input
                 type="color"
-                value={preferences.accentColor}
-                onChange={(e) => onUpdatePreferences({ accentColor: e.target.value })}
+                value={accentDraft}
+                onChange={(e) => setAccentDraft(e.target.value)}
                 aria-label="Custom accent color"
                 className="w-8 h-8 rounded cursor-pointer bg-transparent"
               />
@@ -294,10 +624,8 @@ export function CustomizeView({
             <label className="flex items-start gap-3 cursor-pointer">
               <input
                 type="checkbox"
-                checked={preferences.includeSavingsInPace}
-                onChange={(e) =>
-                  onUpdatePreferences({ includeSavingsInPace: e.target.checked })
-                }
+                checked={paceSavingsDraft}
+                onChange={(e) => setPaceSavingsDraft(e.target.checked)}
                 className="mt-1 rounded"
               />
               <div>
@@ -367,18 +695,27 @@ export function CustomizeView({
             <option value="WANTS">Wants (30%)</option>
             <option value="SAVINGS_DEBT">Savings & Debt (20%)</option>
           </select>
-          <select
-            value={newIcon}
-            onChange={(e) => setNewIcon(e.target.value)}
-            className="w-full min-w-0 max-w-full sm:col-span-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
-          >
-            {AVAILABLE_ICON_NAMES.map((icon) => (
-              <option key={icon} value={icon}>
-                {icon}
-              </option>
-            ))}
-          </select>
-          <div className="sm:col-span-1 flex items-center gap-1.5">
+          <div className="sm:col-span-3 flex items-center gap-2 min-w-0">
+            <div
+              title={`Preview: ${newIcon}`}
+              aria-label={`Icon preview: ${newIcon}`}
+              className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 transition-colors"
+              style={{ backgroundColor: `${newColor}20`, color: newColor }}
+            >
+              <NewPreviewIcon className="w-4 h-4" />
+            </div>
+            <select
+              value={newIcon}
+              onChange={(e) => setNewIcon(e.target.value)}
+              aria-label="New type icon"
+              className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
+            >
+              {AVAILABLE_ICON_NAMES.map((icon) => (
+                <option key={icon} value={icon}>
+                  {icon}
+                </option>
+              ))}
+            </select>
             <input
               type="color"
               value={newColor}
@@ -404,25 +741,34 @@ export function CustomizeView({
 
         <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
           {types.map((t, idx) => {
-            const Icon = getTypeIcon(t.icon);
+            const d = getDraft(t);
+            const dirty = isTypeDirty(t);
+            const saving = savingTypeId === t.id;
+            const Icon = getTypeIcon(d.icon);
             return (
               <div
                 key={t.id}
-                className="py-3 flex flex-wrap items-center justify-between gap-3 min-w-0"
+                className={`py-3 flex flex-wrap items-center justify-between gap-3 min-w-0 transition-colors ${
+                  dirty ? 'bg-emerald-50/40 dark:bg-emerald-950/15 -mx-2 px-2 rounded-lg' : ''
+                }`}
               >
                 <div className="flex items-center gap-3 min-w-0 w-full sm:w-auto sm:min-w-[200px] sm:flex-1">
                   <div
                     className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                    style={{ backgroundColor: `${t.color}20`, color: t.color }}
+                    style={{ backgroundColor: `${d.color}20`, color: d.color }}
                   >
                     <Icon className="w-4 h-4" />
                   </div>
                   <input
                     type="text"
-                    defaultValue={t.name}
-                    onBlur={(e) => {
-                      if (e.target.value.trim() && e.target.value.trim() !== t.name) {
-                        onUpdateType(t.id, { name: e.target.value.trim() });
+                    value={d.name}
+                    onChange={(e) => setDraftField(t, 'name', e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && dirty) {
+                        e.preventDefault();
+                        handleConfirmSaveType(t);
+                      } else if (e.key === 'Escape' && dirty) {
+                        handleResetDraft(t);
                       }
                     }}
                     className="min-w-0 flex-1 px-2.5 py-1 rounded-md border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-emerald-500 bg-transparent text-sm font-medium focus:outline-none"
@@ -431,10 +777,8 @@ export function CustomizeView({
 
                 <div className="flex items-center gap-2 flex-wrap min-w-0 max-w-full">
                   <select
-                    value={t.kind}
-                    onChange={(e) =>
-                      onUpdateType(t.id, { kind: e.target.value as TypeNature })
-                    }
+                    value={d.kind}
+                    onChange={(e) => setDraftField(t, 'kind', e.target.value as TypeNature)}
                     aria-label={`Nature for ${t.name}`}
                     className="max-w-full px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
                   >
@@ -443,16 +787,17 @@ export function CustomizeView({
                     <option value="SAVINGS">SAVINGS</option>
                   </select>
 
-                  {t.kind !== 'INCOME' && (
+                  {d.kind !== 'INCOME' && (
                     <select
-                      value={t.budgetBucket || 'AUTO'}
+                      value={d.budgetBucket || 'AUTO'}
                       onChange={(e) =>
-                        onUpdateType(t.id, {
-                          budgetBucket:
-                            e.target.value === 'AUTO'
-                              ? null
-                              : (e.target.value as BudgetBucket),
-                        })
+                        setDraftField(
+                          t,
+                          'budgetBucket',
+                          e.target.value === 'AUTO'
+                            ? null
+                            : (e.target.value as BudgetBucket),
+                        )
                       }
                       aria-label={`50/30/20 bucket for ${t.name}`}
                       className="max-w-full px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
@@ -465,8 +810,8 @@ export function CustomizeView({
                   )}
 
                   <select
-                    value={t.icon}
-                    onChange={(e) => onUpdateType(t.id, { icon: e.target.value })}
+                    value={d.icon}
+                    onChange={(e) => setDraftField(t, 'icon', e.target.value)}
                     aria-label={`Icon for ${t.name}`}
                     className="max-w-full px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
                   >
@@ -479,11 +824,36 @@ export function CustomizeView({
 
                   <input
                     type="color"
-                    value={t.color}
-                    onChange={(e) => onUpdateType(t.id, { color: e.target.value })}
+                    value={d.color}
+                    onChange={(e) => setDraftField(t, 'color', e.target.value)}
                     aria-label={`Color for ${t.name}`}
                     className="w-7 h-7 rounded cursor-pointer bg-transparent"
                   />
+
+                  {dirty && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={saving || !d.name.trim()}
+                        onClick={() => handleConfirmSaveType(t)}
+                        title={`Confirm & save changes to ${t.name}`}
+                        aria-label={`Confirm and save ${t.name}`}
+                        className="p-1.5 rounded-md bg-emerald-500 text-slate-950 hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => handleResetDraft(t)}
+                        title={`Discard unsaved changes to ${t.name}`}
+                        aria-label={`Discard changes to ${t.name}`}
+                        className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
 
                   <button
                     type="button"

@@ -31,6 +31,7 @@ export interface SafeCardConfig {
   scope?: 'ALL_CYCLES' | 'ACTIVE_CYCLE';
   groupBy?: BuilderGroupBy;
   valueFormat?: 'currency' | 'number' | 'percent';
+  valueColor?: string;
 }
 
 export interface UserProfile {
@@ -166,6 +167,8 @@ export interface UserPreferences {
   decimalPlaces: number;
   dateFormat: 'yyyy-MMM-dd' | 'dd/MM/yyyy' | 'yyyy-MM-dd' | 'MMM d, yyyy';
   matrixDateFormat: 'MMM -yyyy' | 'MM/yyyy';
+  country: string;
+  timezone: string;
   includeSavingsInPace: boolean;
   hasCompletedTour: boolean;
   activeMonths: string[];
@@ -232,6 +235,47 @@ export interface MatrixPayload {
   monthlyTotals: Record<string, number>;
   plannedMonthlyTotal: number;
   grandTotalPaid: number;
+}
+
+export type TodoScheduleType = 'ONCE' | 'REPEAT';
+export type TodoFrequency = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'CUSTOM';
+
+export interface TodoScheduleItem {
+  id: number;
+  userId: number;
+  typeId: number;
+  name: string;
+  description: string;
+  plannedAmount: number;
+  isFrozen: boolean;
+  startDate: string;
+  scheduleType: TodoScheduleType;
+  frequency: TodoFrequency | null;
+  customIntervalDays: number | null;
+  repeatEndDate: string | null;
+  excludedDates: string[];
+  isActive: boolean;
+}
+
+export interface TodoItemRecord {
+  id: number;
+  userId: number;
+  scheduleId: number | null;
+  cycleId: number | null;
+  typeId: number;
+  name: string;
+  description: string;
+  plannedDate: string;
+  plannedAmount: number;
+  actualDate: string | null;
+  actualAmount: number | null;
+  isPaid: boolean;
+  isFrozen: boolean;
+  ledgerEntryId: number | null;
+  scheduleType?: TodoScheduleType;
+  frequency?: TodoFrequency | null;
+  customIntervalDays?: number | null;
+  repeatEndDate?: string | null;
 }
 
 export interface DashboardWidgetItem {
@@ -376,6 +420,10 @@ export interface DailyBudgetPace {
   safeIncomeRatio: number;
   warningIncomeRatio: number;
   safeBudgetCap: number;
+  frozenBudgetTotal: number;
+  frozenPaidTotal: number;
+  frozenUnpaidTotal: number;
+  discretionarySafeCap: number;
   cycleActiveSpend: number;
   cycleRemainingSafePool: number;
   cycleIncomeUsedPct: number;
@@ -501,9 +549,12 @@ export interface WorkspaceBootstrap {
   cycles: BillingCycleItem[];
   entries: CycleEntryItem[];
   matrix: MatrixPayload;
+  todos: TodoItemRecord[];
+  todoSchedules: TodoScheduleItem[];
   widgets: DashboardWidgetItem[];
   plans: FinancialPlanItem[];
   analytics: CycleAnalyticsPayload | null;
+  runningAnalytics: CycleAnalyticsPayload | null;
   overall: OverallAnalyticsPayload;
   importBatches: ImportBatchItem[];
 }

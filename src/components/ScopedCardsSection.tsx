@@ -482,9 +482,28 @@ export function ScopedCardsSection({
                           </div>
                           {preview ? (
                             <div className="flex items-center gap-2 flex-wrap">
-                              <span className={`font-mono text-sm font-bold tabular-nums ${preview.tone}`}>
-                                {preview.value}
-                              </span>
+                              {(() => {
+                                const vc =
+                                  typeof w.config?.valueColor === 'string' &&
+                                  /^#[0-9a-fA-F]{6}$/.test(w.config.valueColor)
+                                    ? w.config.valueColor
+                                    : null;
+                                const isDefaultWhite = vc?.toLowerCase() === '#ffffff';
+                                return (
+                                  <span
+                                    className={`font-mono text-sm font-bold tabular-nums ${
+                                      isDefaultWhite
+                                        ? 'text-slate-900 dark:text-white'
+                                        : vc
+                                          ? ''
+                                          : preview.tone
+                                    }`}
+                                    style={vc && !isDefaultWhite ? { color: vc } : undefined}
+                                  >
+                                    {preview.value}
+                                  </span>
+                                );
+                              })()}
                               {preview.badge && (
                                 <span
                                   className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${preview.badge.className}`}
@@ -712,9 +731,28 @@ export function ScopedCardsSection({
                   </div>
                 </div>
 
-                <div className={`font-mono text-xl sm:text-2xl font-bold tracking-tight tabular-nums ${kpi.tone}`}>
-                  {kpi.value}
-                </div>
+                {(() => {
+                  const vc =
+                    typeof widget.config?.valueColor === 'string' &&
+                    /^#[0-9a-fA-F]{6}$/.test(widget.config.valueColor)
+                      ? widget.config.valueColor
+                      : null;
+                  const isDefaultWhite = vc?.toLowerCase() === '#ffffff';
+                  return (
+                    <div
+                      className={`font-mono text-xl sm:text-2xl font-bold tracking-tight tabular-nums ${
+                        isDefaultWhite
+                          ? 'text-slate-900 dark:text-white'
+                          : vc
+                            ? ''
+                            : kpi.tone
+                      }`}
+                      style={vc && !isDefaultWhite ? { color: vc } : undefined}
+                    >
+                      {kpi.value}
+                    </div>
+                  );
+                })()}
 
                 <div className="text-xs text-slate-500 dark:text-slate-400">
                   {kpi.sub}
