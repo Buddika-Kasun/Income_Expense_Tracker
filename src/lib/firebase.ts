@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import bundledFirebaseConfig from '../../firebase-applet-config-dev.json';
+import bundledFirebaseConfig from '../../firebase-applet-config.json';
 
 let envFirebaseConfig: Record<string, unknown> = {};
 if (import.meta.env.VITE_FIREBASE_APPLET_CONFIG) {
