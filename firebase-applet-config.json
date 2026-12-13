@@ -1,11 +1,10 @@
 {
-  "projectId": "firm-bank-d91ww",
-  "appId": "1:186075798231:web:9aa1aa89761781b02c2e92",
-  "apiKey": "AIzaSyBFx6vRrs9oz0tZ-_QtWJvg1MKmPAq3qqA",
-  "authDomain": "firm-bank-d91ww.firebaseapp.com",
-  "storageBucket": "firm-bank-d91ww.firebasestorage.app",
-  "messagingSenderId": "186075798231",
-  "measurementId": "",
-  "oAuthClientId": "186075798231-0ol9n9mrlt1938ni5jkgdrh8r8omnhn6.apps.googleusercontent.com",
+  "projectId": "finpulse-2026-12",
+  "appId": "1:1088171049217:web:e2ef64c2ffbed32e789b00",
+  "apiKey": "AIzaSyAtCITK7gtytp777Pu4KE3lbLuWoNehHEs",
+  "authDomain": "finpulse-2026-12.firebaseapp.com",
+  "storageBucket": "finpulse-2026-12.firebasestorage.app",
+  "messagingSenderId": "1088171049217",
+  "measurementId": "G-4BV2WQBZ1M",
   "recaptchaSiteKey": ""
 }

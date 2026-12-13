@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { Router } from 'express';
 import { db } from '../db/index.ts';
 import {
@@ -9,6 +9,7 @@ import {
   financialPlans,
   fixedCheckoffs,
   fixedMatrixItems,
+  importBatches,
   userFeedbacks,
   userPreferences,
   users,
@@ -37,7 +38,7 @@ import {
   UserFeedbackItem,
   UserPreferences,
 } from '../shared/types.ts';
-import { computeCycleAnalytics, computeOverallAnalytics } from './analytics.ts';
+import { addOneMonthSameDay, computeCycleAnalytics, computeOverallAnalytics } from './analytics.ts';
 import {
   AuthRequest,
   getEnvRoleAllowlists,
@@ -88,9 +89,16 @@ async function loadMatrixForUser(userId: number, activeMonths: string[]): Promis
 
     for (const m of activeMonths) {
       const cell = checkoffMap.get(`${item.id}:${m}`);
-      const isPaid = cell ? cell.isPaid : false;
-      const actualAmount = cell ? cell.actualAmount : null;
-      const effectivePaid = isPaid ? (actualAmount ?? item.plannedValue) : actualAmount && actualAmount > 0 ? actualAmount : 0;
+      const isSkipped = cell ? Boolean(cell.isSkipped) : false;
+      const isPaid = !isSkipped && cell ? cell.isPaid : false;
+      const actualAmount = !isSkipped && cell ? cell.actualAmount : null;
+      const effectivePaid = isSkipped
+        ? 0
+        : isPaid
+          ? (actualAmount ?? item.plannedValue)
+          : actualAmount && actualAmount > 0
+            ? actualAmount
+            : 0;
 
       if (effectivePaid > 0 && item.isActive) {
         monthlyTotals[m] = (monthlyTotals[m] || 0) + effectivePaid;
@@ -103,6 +111,7 @@ async function loadMatrixForUser(userId: number, activeMonths: string[]): Promis
         itemId: item.id,
         monthKey: m,
         isPaid,
+        isSkipped,
         actualAmount,
       };
     }
@@ -177,7 +186,7 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
     const workspaceUserId = getWorkspaceUserId(req);
     const cycleIdParam = req.query.cycleId ? Number(req.query.cycleId) : null;
 
-    const [prefs, types, cycles, entries, widgets, plans] = await Promise.all([
+    const [prefs, types, cycles, entries, widgets, plans, recentImportBatches] = await Promise.all([
       getUserPrefs(workspaceUserId),
       db
         .select()
@@ -204,6 +213,12 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
         .from(financialPlans)
         .where(eq(financialPlans.userId, workspaceUserId))
         .orderBy(asc(financialPlans.targetDate), asc(financialPlans.id)),
+      db
+        .select()
+        .from(importBatches)
+        .where(eq(importBatches.userId, workspaceUserId))
+        .orderBy(desc(importBatches.createdAt), desc(importBatches.id))
+        .limit(12),
     ]);
 
     const matrix = await loadMatrixForUser(workspaceUserId, prefs.activeMonths);
@@ -213,14 +228,15 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
     const typedEntries = entries as CycleEntryItem[];
     const typedPlans = plans as FinancialPlanItem[];
 
-    await ensureScopedPredefinedWidgets(workspaceUserId);
+    const insertedScopedWidgets = await ensureScopedPredefinedWidgets(workspaceUserId);
 
-    // Reload widgets if legacy upgrade or predefined catalog additions occurred
-    let finalWidgets = await db
-      .select()
-      .from(dashboardWidgets)
-      .where(eq(dashboardWidgets.userId, workspaceUserId))
-      .orderBy(asc(dashboardWidgets.sortOrder), asc(dashboardWidgets.id));
+    let finalWidgets = insertedScopedWidgets
+      ? await db
+          .select()
+          .from(dashboardWidgets)
+          .where(eq(dashboardWidgets.userId, workspaceUserId))
+          .orderBy(asc(dashboardWidgets.sortOrder), asc(dashboardWidgets.id))
+      : widgets;
 
     const overviewWidgets = finalWidgets.filter((w) => w.page === 'overview');
     const legacyKeys = new Set([
@@ -306,6 +322,17 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
       plans: typedPlans,
       analytics,
       overall,
+      importBatches: recentImportBatches.map((b) => ({
+        id: b.id,
+        target: b.target === 'matrix' ? 'matrix' : 'entries',
+        fileName: b.fileName,
+        cycleId: b.cycleId,
+        summary: b.summary,
+        importedCount: b.importedCount,
+        isUndone: b.isUndone,
+        createdAt: b.createdAt.toISOString(),
+        undoneAt: b.undoneAt ? b.undoneAt.toISOString() : null,
+      })),
     });
   } catch (error) {
     console.error('Bootstrap error:', error);
@@ -337,14 +364,15 @@ apiRouter.post('/cycles', async (req: AuthRequest, res) => {
     const cleanStart = String(startDate).slice(0, 10);
     const cycleStatus = status === 'CLOSED' ? 'CLOSED' : 'RUNNING';
 
-    let cleanExpectedEnd = expectedEnd ? String(expectedEnd).slice(0, 10) : '';
+    let cleanExpectedEnd =
+      typeof expectedEnd === 'string' && /^\d{4}-\d{2}-\d{2}/.test(expectedEnd.trim())
+        ? expectedEnd.trim().slice(0, 10)
+        : '';
     if (!cleanExpectedEnd) {
       if (cycleStatus === 'CLOSED' && endDate) {
         cleanExpectedEnd = String(endDate).slice(0, 10);
       } else {
-        const dt = new Date(`${cleanStart}T00:00:00Z`);
-        dt.setUTCMonth(dt.getUTCMonth() + 1);
-        cleanExpectedEnd = dt.toISOString().slice(0, 10);
+        cleanExpectedEnd = addOneMonthSameDay(cleanStart);
       }
     }
 
@@ -399,18 +427,17 @@ apiRouter.patch('/cycles/:id', async (req: AuthRequest, res) => {
         ? startDate.slice(0, 10)
         : existing.startDate;
 
-    let nextExpected =
-      typeof expectedEnd === 'string' && /^\d{4}-\d{2}-\d{2}/.test(expectedEnd)
-        ? expectedEnd.slice(0, 10)
-        : existing.expectedEnd;
+    const hasExplicitExpected =
+      typeof expectedEnd === 'string' && /^\d{4}-\d{2}-\d{2}/.test(expectedEnd.trim());
+    let nextExpected = hasExplicitExpected
+      ? expectedEnd.trim().slice(0, 10)
+      : existing.expectedEnd;
 
     let nextEnd: string | null = existing.endDate;
     if (nextStatus === 'RUNNING') {
       nextEnd = null;
-      if (expectedEnd === undefined) {
-        const dt = new Date(`${nextStart}T00:00:00Z`);
-        dt.setUTCMonth(dt.getUTCMonth() + 1);
-        nextExpected = dt.toISOString().slice(0, 10);
+      if (!hasExplicitExpected) {
+        nextExpected = addOneMonthSameDay(nextStart);
       }
     } else {
       nextEnd =
@@ -447,7 +474,18 @@ apiRouter.patch('/cycles/:id', async (req: AuthRequest, res) => {
 apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
   try {
     const cycleId = Number(req.params.id);
-    const { endDate, createNextCycle, nextTitle, rolloverBalance } = req.body || {};
+    if (!Number.isInteger(cycleId) || cycleId <= 0) {
+      return res.status(400).json({ error: 'Invalid cycle ID' });
+    }
+    const {
+      endDate,
+      createNextCycle,
+      nextTitle,
+      rolloverBalance,
+      closingAction,
+      savingAmount,
+      savingTypeId,
+    } = req.body || {};
     const userId = getWorkspaceUserId(req);
 
     const existing = await db
@@ -460,6 +498,71 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
     }
 
     const closeDate = String(endDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+
+    const resolvedAction: 'CARRY_FORWARD' | 'SAVING' | 'NONE' =
+      closingAction === 'SAVING' || closingAction === 'CARRY_FORWARD' || closingAction === 'NONE'
+        ? closingAction
+        : typeof rolloverBalance === 'number' && rolloverBalance > 0
+          ? 'CARRY_FORWARD'
+          : 'NONE';
+
+    const userTypes = await db
+      .select()
+      .from(customTypes)
+      .where(eq(customTypes.userId, userId))
+      .orderBy(asc(customTypes.sortOrder), asc(customTypes.id));
+
+    if (resolvedAction === 'SAVING') {
+      const requestedAmt =
+        typeof savingAmount === 'number' && Number.isFinite(savingAmount)
+          ? savingAmount
+          : typeof rolloverBalance === 'number' && Number.isFinite(rolloverBalance)
+            ? rolloverBalance
+            : 0;
+      const roundedSaving = Math.round(requestedAmt * 100) / 100;
+
+      if (roundedSaving > 0) {
+        let targetSavingType =
+          savingTypeId !== undefined && savingTypeId !== null
+            ? userTypes.find((t) => t.id === Number(savingTypeId) && t.kind === 'SAVINGS')
+            : undefined;
+
+        if (!targetSavingType) {
+          targetSavingType =
+            userTypes.find((t) => t.kind === 'SAVINGS' && t.name.toLowerCase().includes('saving')) ||
+            userTypes.find((t) => t.kind === 'SAVINGS');
+        }
+
+        if (!targetSavingType) {
+          const [createdType] = await db
+            .insert(customTypes)
+            .values({
+              userId,
+              name: 'Savings',
+              kind: 'SAVINGS',
+              icon: 'PiggyBank',
+              color: '#0ea5e9',
+              budgetBucket: 'SAVINGS_DEBT',
+              sortOrder: userTypes.length + 1,
+              isActive: true,
+            })
+            .returning();
+          targetSavingType = createdType;
+        }
+
+        await db.insert(cycleEntries).values({
+          userId,
+          cycleId,
+          typeId: targetSavingType.id,
+          entryKind: 'SAVINGS',
+          date: closeDate,
+          name: 'Cycle Closing Savings',
+          value: roundedSaving,
+          note: `Saved remaining balance on close of ${existing[0].title}`,
+        });
+      }
+    }
+
     const [updated] = await db
       .update(billingCycles)
       .set({
@@ -472,13 +575,11 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
     let createdNext = null;
     if (createNextCycle) {
       const nextStart = closeDate;
-      const dt = new Date(`${nextStart}T00:00:00Z`);
-      dt.setUTCMonth(dt.getUTCMonth() + 1);
-      const nextExpectedEnd = dt.toISOString().slice(0, 10);
+      const nextExpectedEnd = addOneMonthSameDay(nextStart);
       const title =
         typeof nextTitle === 'string' && nextTitle.trim()
           ? nextTitle.trim()
-          : `${nextStart} to ${nextExpectedEnd.slice(0, 8)}`;
+          : `${nextStart} to Current`;
 
       const [nextCycle] = await db
         .insert(billingCycles)
@@ -493,11 +594,11 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
         .returning();
       createdNext = nextCycle;
 
-      if (typeof rolloverBalance === 'number' && rolloverBalance > 0) {
-        const userTypes = await db
-          .select()
-          .from(customTypes)
-          .where(eq(customTypes.userId, userId));
+      if (
+        resolvedAction === 'CARRY_FORWARD' &&
+        typeof rolloverBalance === 'number' &&
+        rolloverBalance > 0
+      ) {
         const incomeType =
           userTypes.find((t) => t.kind === 'INCOME' && t.name === 'Others') ||
           userTypes.find((t) => t.kind === 'INCOME');
@@ -526,6 +627,9 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
 apiRouter.delete('/cycles/:id', async (req: AuthRequest, res) => {
   try {
     const cycleId = Number(req.params.id);
+    if (!Number.isInteger(cycleId) || cycleId <= 0) {
+      return res.status(400).json({ error: 'Invalid cycle ID' });
+    }
     const deleted = await db
       .delete(billingCycles)
       .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, getWorkspaceUserId(req))))
@@ -676,11 +780,39 @@ apiRouter.delete('/entries/:entryId', async (req: AuthRequest, res) => {
   }
 });
 
-// Bulk Sheet Import (entries or To-Do matrix)
+apiRouter.post('/entries/bulk-delete', async (req: AuthRequest, res) => {
+  try {
+    const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids: number[] = Array.from(
+      new Set<number>(
+        rawIds
+          .map((id) => Number(id))
+          .filter((id): id is number => Number.isInteger(id) && id > 0),
+      ),
+    );
+    if (ids.length === 0) {
+      return res.status(400).json({ error: 'At least one valid entry ID is required.' });
+    }
+    const deleted = await db
+      .delete(cycleEntries)
+      .where(and(eq(cycleEntries.userId, getWorkspaceUserId(req)), inArray(cycleEntries.id, ids)))
+      .returning({ id: cycleEntries.id });
+    res.json({ ok: true, deletedCount: deleted.length });
+  } catch (error) {
+    console.error('Bulk delete entries error:', error);
+    res.status(500).json({ error: 'Failed to delete selected entries' });
+  }
+});
+
+// Bulk Sheet Import (entries or To-Do matrix) with undo batch recording
 apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
   try {
     const userId = getWorkspaceUserId(req);
-    const { target, cycleId, rows, matrixRows, months } = req.body || {};
+    const { target, cycleId, rows, matrixRows, months, fileName } = req.body || {};
+    const cleanFileName =
+      typeof fileName === 'string' && fileName.trim()
+        ? fileName.trim().slice(0, 140)
+        : 'Spreadsheet Import';
 
     const userTypes = await db
       .select()
@@ -704,15 +836,18 @@ apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
 
     if (target === 'matrix' && Array.isArray(matrixRows)) {
       const prefs = await getUserPrefs(userId);
-      const mergedMonths = Array.from(
-        new Set([...prefs.activeMonths, ...(Array.isArray(months) ? months : [])])
-      );
+      const incomingMonths = Array.isArray(months)
+        ? months.map((m) => String(m).trim()).filter(Boolean)
+        : [];
+      const addedMonths = incomingMonths.filter((m) => !prefs.activeMonths.includes(m));
+      const mergedMonths = Array.from(new Set([...prefs.activeMonths, ...incomingMonths]));
       await db
         .update(userPreferences)
         .set({ activeMonths: mergedMonths, updatedAt: new Date() })
         .where(eq(userPreferences.userId, userId));
 
-      let importedCount = 0;
+      const createdItemIds: number[] = [];
+      const createdCheckoffIds: number[] = [];
       for (let i = 0; i < matrixRows.length; i++) {
         const row = matrixRows[i];
         const name = String(row.name || '').trim();
@@ -731,21 +866,58 @@ apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
             sortOrder: 100 + i,
           })
           .returning();
+        createdItemIds.push(item.id);
 
         if (row.checks && typeof row.checks === 'object') {
           for (const [mKey, val] of Object.entries(row.checks)) {
-            await db.insert(fixedCheckoffs).values({
-              userId,
-              itemId: item.id,
-              monthKey: mKey,
-              isPaid: Boolean(val),
-              actualAmount: null,
-            });
+            const [checkoff] = await db
+              .insert(fixedCheckoffs)
+              .values({
+                userId,
+                itemId: item.id,
+                monthKey: mKey,
+                isPaid: Boolean(val),
+                actualAmount: null,
+              })
+              .returning({ id: fixedCheckoffs.id });
+            if (checkoff) createdCheckoffIds.push(checkoff.id);
           }
         }
-        importedCount++;
       }
-      return res.json({ importedCount, target: 'matrix' });
+
+      let batchPayload = null;
+      if (createdItemIds.length > 0 || addedMonths.length > 0) {
+        const [batch] = await db
+          .insert(importBatches)
+          .values({
+            userId,
+            target: 'matrix',
+            fileName: cleanFileName,
+            cycleId: null,
+            summary: `${createdItemIds.length} matrix item${createdItemIds.length === 1 ? '' : 's'} imported`,
+            importedCount: createdItemIds.length,
+            createdEntryIds: [],
+            matrixSnapshot: {
+              createdItemIds,
+              createdCheckoffIds,
+              addedMonths,
+            },
+          })
+          .returning();
+        batchPayload = {
+          id: batch.id,
+          target: 'matrix' as const,
+          fileName: batch.fileName,
+          cycleId: batch.cycleId,
+          summary: batch.summary,
+          importedCount: batch.importedCount,
+          isUndone: batch.isUndone,
+          createdAt: batch.createdAt.toISOString(),
+          undoneAt: null,
+        };
+      }
+
+      return res.json({ importedCount: createdItemIds.length, target: 'matrix', batch: batchPayload });
     }
 
     if (target === 'entries' && Array.isArray(rows) && cycleId) {
@@ -769,7 +941,10 @@ apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
       for (const r of rows) {
         const val = Number(r.value);
         const name = String(r.name || '').trim();
-        const date = String(r.date || cycleRow.startDate).slice(0, 10);
+        const rawDate = typeof r.date === 'string' ? r.date.trim() : '';
+        const date = /^\d{4}-\d{2}-\d{2}/.test(rawDate)
+          ? rawDate.slice(0, 10)
+          : cycleRow.startDate;
         if (!name || !Number.isFinite(val) || val <= 0) continue;
         const t = findOrDefaultType(r.typeName, r.entryKind);
         toInsert.push({
@@ -784,16 +959,168 @@ apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
         });
       }
 
+      let insertedIds: number[] = [];
+      let batchPayload = null;
       if (toInsert.length > 0) {
-        await db.insert(cycleEntries).values(toInsert);
+        const inserted = await db
+          .insert(cycleEntries)
+          .values(toInsert)
+          .returning({ id: cycleEntries.id });
+        insertedIds = inserted.map((x) => x.id);
+
+        const [batch] = await db
+          .insert(importBatches)
+          .values({
+            userId,
+            target: 'entries',
+            fileName: cleanFileName,
+            cycleId: cycleRow.id,
+            summary: `${insertedIds.length} entr${insertedIds.length === 1 ? 'y' : 'ies'} imported into ${cycleRow.title}`,
+            importedCount: insertedIds.length,
+            createdEntryIds: insertedIds,
+            matrixSnapshot: null,
+          })
+          .returning();
+
+        batchPayload = {
+          id: batch.id,
+          target: 'entries' as const,
+          fileName: batch.fileName,
+          cycleId: batch.cycleId,
+          summary: batch.summary,
+          importedCount: batch.importedCount,
+          isUndone: batch.isUndone,
+          createdAt: batch.createdAt.toISOString(),
+          undoneAt: null,
+        };
       }
-      return res.json({ importedCount: toInsert.length, target: 'entries' });
+      return res.json({ importedCount: insertedIds.length, target: 'entries', batch: batchPayload });
     }
 
     return res.status(400).json({ error: 'Invalid import payload' });
   } catch (error) {
     console.error('Import error:', error);
     res.status(500).json({ error: 'Failed to import sheet rows' });
+  }
+});
+
+apiRouter.get('/import/batches', async (req: AuthRequest, res) => {
+  try {
+    const userId = getWorkspaceUserId(req);
+    const rows = await db
+      .select()
+      .from(importBatches)
+      .where(eq(importBatches.userId, userId))
+      .orderBy(desc(importBatches.createdAt), desc(importBatches.id))
+      .limit(15);
+
+    res.json(
+      rows.map((b) => ({
+        id: b.id,
+        target: b.target === 'matrix' ? 'matrix' : 'entries',
+        fileName: b.fileName,
+        cycleId: b.cycleId,
+        summary: b.summary,
+        importedCount: b.importedCount,
+        isUndone: b.isUndone,
+        createdAt: b.createdAt.toISOString(),
+        undoneAt: b.undoneAt ? b.undoneAt.toISOString() : null,
+      }))
+    );
+  } catch (error) {
+    console.error('List import batches error:', error);
+    res.status(500).json({ error: 'Failed to load import history' });
+  }
+});
+
+apiRouter.post('/import/batches/:batchId/undo', async (req: AuthRequest, res) => {
+  try {
+    const userId = getWorkspaceUserId(req);
+    const batchId = Number(req.params.batchId);
+    if (!Number.isFinite(batchId)) {
+      return res.status(400).json({ error: 'Invalid import batch ID' });
+    }
+
+    const [batch] = await db
+      .select()
+      .from(importBatches)
+      .where(and(eq(importBatches.id, batchId), eq(importBatches.userId, userId)));
+
+    if (!batch) {
+      return res.status(404).json({ error: 'Import batch not found' });
+    }
+    if (batch.isUndone) {
+      return res.status(409).json({ error: 'This import has already been undone.' });
+    }
+
+    let removedCount = 0;
+
+    if (batch.target === 'entries') {
+      const entryIds = Array.isArray(batch.createdEntryIds) ? batch.createdEntryIds : [];
+      if (entryIds.length > 0) {
+        const deleted = await db
+          .delete(cycleEntries)
+          .where(and(eq(cycleEntries.userId, userId), inArray(cycleEntries.id, entryIds)))
+          .returning({ id: cycleEntries.id });
+        removedCount = deleted.length;
+      }
+    } else if (batch.target === 'matrix') {
+      const snap = batch.matrixSnapshot;
+      if (snap?.createdCheckoffIds?.length) {
+        await db
+          .delete(fixedCheckoffs)
+          .where(and(eq(fixedCheckoffs.userId, userId), inArray(fixedCheckoffs.id, snap.createdCheckoffIds)));
+      }
+      if (snap?.createdItemIds?.length) {
+        const deletedItems = await db
+          .delete(fixedMatrixItems)
+          .where(and(eq(fixedMatrixItems.userId, userId), inArray(fixedMatrixItems.id, snap.createdItemIds)))
+          .returning({ id: fixedMatrixItems.id });
+        removedCount = deletedItems.length;
+      }
+      if (snap?.addedMonths?.length) {
+        const prefs = await getUserPrefs(userId);
+        const remainingCheckoffs = await db
+          .select({ monthKey: fixedCheckoffs.monthKey })
+          .from(fixedCheckoffs)
+          .where(eq(fixedCheckoffs.userId, userId));
+        const usedMonths = new Set(remainingCheckoffs.map((c) => c.monthKey));
+        const addedSet = new Set(
+          snap.addedMonths.filter((m) => !usedMonths.has(m))
+        );
+        const nextMonths = prefs.activeMonths.filter((m) => !addedSet.has(m));
+        await db
+          .update(userPreferences)
+          .set({ activeMonths: nextMonths, updatedAt: new Date() })
+          .where(eq(userPreferences.userId, userId));
+      }
+    }
+
+    const [updated] = await db
+      .update(importBatches)
+      .set({ isUndone: true, undoneAt: new Date() })
+      .where(and(eq(importBatches.id, batchId), eq(importBatches.userId, userId)))
+      .returning();
+
+    res.json({
+      ok: true,
+      target: batch.target,
+      removedCount,
+      batch: {
+        id: updated.id,
+        target: updated.target === 'matrix' ? 'matrix' : 'entries',
+        fileName: updated.fileName,
+        cycleId: updated.cycleId,
+        summary: updated.summary,
+        importedCount: updated.importedCount,
+        isUndone: updated.isUndone,
+        createdAt: updated.createdAt.toISOString(),
+        undoneAt: updated.undoneAt ? updated.undoneAt.toISOString() : null,
+      },
+    });
+  } catch (error) {
+    console.error('Undo import error:', error);
+    res.status(500).json({ error: 'Failed to undo import batch' });
   }
 });
 
@@ -896,6 +1223,30 @@ apiRouter.delete('/matrix/:itemId', async (req: AuthRequest, res) => {
   }
 });
 
+apiRouter.post('/matrix/bulk-delete', async (req: AuthRequest, res) => {
+  try {
+    const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids: number[] = Array.from(
+      new Set<number>(
+        rawIds
+          .map((id) => Number(id))
+          .filter((id): id is number => Number.isInteger(id) && id > 0),
+      ),
+    );
+    if (ids.length === 0) {
+      return res.status(400).json({ error: 'At least one valid matrix item ID is required.' });
+    }
+    const deleted = await db
+      .delete(fixedMatrixItems)
+      .where(and(eq(fixedMatrixItems.userId, getWorkspaceUserId(req)), inArray(fixedMatrixItems.id, ids)))
+      .returning({ id: fixedMatrixItems.id });
+    res.json({ ok: true, deletedCount: deleted.length });
+  } catch (error) {
+    console.error('Bulk delete matrix items error:', error);
+    res.status(500).json({ error: 'Failed to delete selected matrix items' });
+  }
+});
+
 apiRouter.delete("/matrix/months/:monthKey", async (req: AuthRequest, res) => {
   try {
     const userId = getWorkspaceUserId(req);
@@ -939,7 +1290,7 @@ apiRouter.patch('/matrix/:itemId/checkoff/:monthKey', async (req: AuthRequest, r
     const itemId = Number(req.params.itemId);
     const monthKey = decodeURIComponent(req.params.monthKey);
     const userId = getWorkspaceUserId(req);
-    const { isPaid, actualAmount } = req.body || {};
+    const { isPaid, actualAmount, isSkipped } = req.body || {};
 
     const [item] = await db
       .select()
@@ -947,10 +1298,14 @@ apiRouter.patch('/matrix/:itemId/checkoff/:monthKey', async (req: AuthRequest, r
       .where(and(eq(fixedMatrixItems.id, itemId), eq(fixedMatrixItems.userId, userId)));
     if (!item) return res.status(404).json({ error: 'Matrix item not found' });
 
+    const skippedFlag = Boolean(isSkipped);
+    const paidFlag = skippedFlag ? false : Boolean(isPaid);
     const parsedActual =
-      actualAmount === null || actualAmount === undefined || actualAmount === ''
+      skippedFlag || actualAmount === null || actualAmount === undefined || actualAmount === ''
         ? null
         : Number(actualAmount);
+    const safeActual =
+      parsedActual !== null && Number.isFinite(parsedActual) ? parsedActual : null;
 
     const [upserted] = await db
       .insert(fixedCheckoffs)
@@ -958,14 +1313,16 @@ apiRouter.patch('/matrix/:itemId/checkoff/:monthKey', async (req: AuthRequest, r
         userId,
         itemId,
         monthKey,
-        isPaid: Boolean(isPaid),
-        actualAmount: parsedActual !== null && Number.isFinite(parsedActual) ? parsedActual : null,
+        isPaid: paidFlag,
+        isSkipped: skippedFlag,
+        actualAmount: safeActual,
       })
       .onConflictDoUpdate({
         target: [fixedCheckoffs.itemId, fixedCheckoffs.monthKey],
         set: {
-          isPaid: Boolean(isPaid),
-          actualAmount: parsedActual !== null && Number.isFinite(parsedActual) ? parsedActual : null,
+          isPaid: paidFlag,
+          isSkipped: skippedFlag,
+          actualAmount: safeActual,
         },
       })
       .returning();
@@ -2377,5 +2734,29 @@ apiRouter.delete('/admin/feedbacks/:id', requireAdmin, async (req: AuthRequest, 
   } catch (error) {
     console.error('Admin delete feedback error:', error);
     res.status(500).json({ error: 'Failed to delete feedback' });
+  }
+});
+
+apiRouter.post('/admin/feedbacks/bulk-delete', requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const ids: number[] = Array.from(
+      new Set<number>(
+        rawIds
+          .map((id) => Number(id))
+          .filter((id): id is number => Number.isInteger(id) && id > 0),
+      ),
+    );
+    if (ids.length === 0) {
+      return res.status(400).json({ error: 'At least one valid feedback ID is required.' });
+    }
+    const deleted = await db
+      .delete(userFeedbacks)
+      .where(inArray(userFeedbacks.id, ids))
+      .returning({ id: userFeedbacks.id });
+    res.json({ ok: true, deletedCount: deleted.length });
+  } catch (error) {
+    console.error('Admin bulk delete feedbacks error:', error);
+    res.status(500).json({ error: 'Failed to delete selected feedbacks' });
   }
 });

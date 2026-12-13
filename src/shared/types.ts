@@ -210,6 +210,7 @@ export interface MatrixCheckoffCell {
   itemId: number;
   monthKey: string;
   isPaid: boolean;
+  isSkipped?: boolean;
   actualAmount: number | null;
 }
 
@@ -370,6 +371,30 @@ export interface UserBehaviorInsights {
   }>;
 }
 
+export interface DailyBudgetPace {
+  todayIso: string;
+  safeIncomeRatio: number;
+  warningIncomeRatio: number;
+  safeBudgetCap: number;
+  cycleActiveSpend: number;
+  cycleRemainingSafePool: number;
+  cycleIncomeUsedPct: number;
+  safeBudgetUsedPct: number;
+  incomeWarningLevel: 'NONE' | 'NEAR_LIMIT' | 'EXCEEDED';
+  baselineDailyLimit: number;
+  todayLimit: number;
+  todaySpend: number;
+  todayRemaining: number;
+  todayOverAmount: number;
+  todayUsagePct: number;
+  carryDeltaFromBaseline: number;
+  projectedFutureDailyLimit: number;
+  futureDeltaFromToday: number;
+  remainingDaysIncludingToday: number;
+  remainingDaysAfterToday: number;
+  isCycleClosed: boolean;
+}
+
 export interface CycleAnalyticsPayload {
   cycle: BillingCycleItem;
   summary: {
@@ -399,6 +424,7 @@ export interface CycleAnalyticsPayload {
     unpaidMatrixTotal: number;
     projectedClosingBalance: number;
   };
+  dailyBudgetPace: DailyBudgetPace;
   budget503020: Budget503020Payload;
   behavior: UserBehaviorInsights;
   categoryPivot: CategoryPivotRow[];
@@ -451,6 +477,18 @@ export interface OverallAnalyticsPayload {
   }>;
 }
 
+export interface ImportBatchItem {
+  id: number;
+  target: 'entries' | 'matrix';
+  fileName: string;
+  cycleId: number | null;
+  summary: string;
+  importedCount: number;
+  isUndone: boolean;
+  createdAt: string;
+  undoneAt: string | null;
+}
+
 export interface WorkspaceBootstrap {
   user: UserProfile;
   activeTestAccount: {
@@ -467,6 +505,7 @@ export interface WorkspaceBootstrap {
   plans: FinancialPlanItem[];
   analytics: CycleAnalyticsPayload | null;
   overall: OverallAnalyticsPayload;
+  importBatches: ImportBatchItem[];
 }
 
 export type FeedbackCategory = 'BUG' | 'FEATURE' | 'IMPROVEMENT' | 'GENERAL';

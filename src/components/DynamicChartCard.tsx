@@ -42,6 +42,8 @@ import {
   OverallAnalyticsPayload,
   UserPreferences,
 } from '../shared/types';
+import { CardInfoButton } from './CardInfoButton';
+import { useConfirm } from './ConfirmDialog';
 
 interface DynamicChartCardProps {
   widget: DashboardWidgetItem;
@@ -90,6 +92,7 @@ export function DynamicChartCard({
   onEdit,
   onDelete,
 }: DynamicChartCardProps) {
+  const confirm = useConfirm();
   const datasetKey = String(widget.config?.dataset || 'daily_velocity');
   const isBuilderCard = widget.config?.source === 'builder';
   const gridStroke = isDark ? 'rgba(148, 163, 184, 0.12)' : 'rgba(15, 23, 42, 0.08)';
@@ -270,10 +273,15 @@ export function DynamicChartCard({
       className={`${spanClass} rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 flex flex-col gap-4`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
+        <div className="min-w-0 flex items-center gap-1.5">
           <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
             {widget.title}
           </h3>
+          <CardInfoButton
+            infoKey={isBuilderCard ? undefined : datasetKey}
+            title={widget.title}
+            builderConfig={widget.config}
+          />
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
@@ -355,7 +363,14 @@ export function DynamicChartCard({
               {!widget.isPredefined && (
                 <button
                   type="button"
-                  onClick={() => onDelete(widget.id)}
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: 'Delete Custom Chart?',
+                      description: `Are you sure you want to permanently delete "${widget.title}"? This action cannot be undone.`,
+                      confirmText: 'Delete Chart',
+                    });
+                    if (ok) await onDelete(widget.id);
+                  }}
                   title="Delete custom card"
                   aria-label="Delete custom card"
                   className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-500 cursor-pointer"

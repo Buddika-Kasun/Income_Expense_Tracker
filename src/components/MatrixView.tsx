@@ -7,19 +7,24 @@ import {
   ExternalLink,
   PenLine,
   Plus,
+  PlusCircle,
+  RotateCcw,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { formatCurrency, formatMatrixMonthLabel } from "../lib/formatters";
 import { SortButton, SortValue, useTableSort } from "../lib/tableSort";
 import {
   CustomTypeItem,
+  ImportBatchItem,
   MatrixPayload,
   MatrixRowItem,
   UserPreferences,
 } from "../shared/types";
+import { CardInfoButton } from "./CardInfoButton";
+import { useConfirm } from "./ConfirmDialog";
 
 interface MatrixViewProps {
   matrix: MatrixPayload;
@@ -30,6 +35,7 @@ interface MatrixViewProps {
     monthKey: string,
     isPaid: boolean,
     actualAmount: number | null,
+    isSkipped?: boolean,
   ) => Promise<void>;
   onAddMonth: (monthKey?: string) => Promise<void>;
   onRemoveMonth: (monthKey: string) => Promise<void>;
@@ -48,8 +54,12 @@ interface MatrixViewProps {
     },
   ) => Promise<void>;
   onDeleteItem: (itemId: number) => Promise<void>;
+  onBulkDeleteItems: (itemIds: number[]) => Promise<void>;
   onOpenImporter: () => void;
   onOpenItemDetail: (itemId: number) => void;
+  latestImportBatch?: ImportBatchItem | null;
+  onUndoImport?: (batchId: number) => Promise<void>;
+  undoingImport?: boolean;
 }
 
 /** Parse "Dec -2026" → Date(2026, 11, 1) for chronological sort. */
@@ -84,8 +94,12 @@ export function MatrixView({
   onCreateItem,
   onUpdateItem,
   onDeleteItem,
+  onBulkDeleteItems,
   onOpenImporter,
   onOpenItemDetail,
+  latestImportBatch,
+  onUndoImport,
+  undoingImport,
 }: MatrixViewProps) {
   const [showArchived, setShowArchived] = useState(false);
   const [showAllMonths, setShowAllMonths] = useState(false);
@@ -140,6 +154,7 @@ export function MatrixView({
       map[`month:${m}`] = (r) => {
         const cell = r.checkoffs[m];
         if (!cell) return 0;
+        if (cell.isSkipped) return -1;
         if (cell.isPaid) return cell.actualAmount ?? r.plannedValue;
         return cell.actualAmount ?? 0;
       };
@@ -156,10 +171,91 @@ export function MatrixView({
 
   const latestMonth = sortedMonths[sortedMonths.length - 1];
   const latestPaid = latestMonth ? matrix.monthlyTotals[latestMonth] || 0 : 0;
-  const remainingCurrentMonth = Math.max(
-    0,
-    matrix.plannedMonthlyTotal - latestPaid,
+  const latestPlanned = latestMonth
+    ? matrix.items.reduce((sum, item) => {
+        if (!item.isActive) return sum;
+        if (item.checkoffs[latestMonth]?.isSkipped) return sum;
+        return sum + item.plannedValue;
+      }, 0)
+    : matrix.plannedMonthlyTotal;
+  const remainingCurrentMonth = Math.max(0, latestPlanned - latestPaid);
+
+  const confirm = useConfirm();
+  const [selectedItemIds, setSelectedItemIds] = useState<number[]>([]);
+  const [bulkDeletingItems, setBulkDeletingItems] = useState(false);
+
+  const visibleItemIds = useMemo(
+    () => visibleItems.map((i) => i.id),
+    [visibleItems],
   );
+  const selectedItemSet = useMemo(
+    () => new Set(selectedItemIds),
+    [selectedItemIds],
+  );
+  const allVisibleItemsSelected =
+    visibleItemIds.length > 0 &&
+    visibleItemIds.every((id) => selectedItemSet.has(id));
+
+  useEffect(() => {
+    const visibleSet = new Set(visibleItemIds);
+    setSelectedItemIds((prev) => {
+      const next = prev.filter((id) => visibleSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [visibleItemIds]);
+
+  const toggleSelectItem = (id: number) => {
+    setSelectedItemIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const toggleSelectAllItems = () => {
+    if (allVisibleItemsSelected) {
+      setSelectedItemIds([]);
+    } else {
+      setSelectedItemIds(visibleItemIds);
+    }
+  };
+
+  const handleConfirmDeleteItem = async (item: MatrixRowItem) => {
+    const ok = await confirm({
+      title: "Delete Recurring Obligation?",
+      description: `Are you sure you want to permanently delete "${item.name}" and its monthly payment checkoffs? This action cannot be undone.`,
+      confirmText: "Delete Obligation",
+    });
+    if (!ok) return;
+    await onDeleteItem(item.id);
+  };
+
+  const handleConfirmBulkDeleteItems = async () => {
+    if (selectedItemIds.length === 0 || bulkDeletingItems) return;
+    const count = selectedItemIds.length;
+    const ok = await confirm({
+      title: `Delete ${count} Selected Obligation${count === 1 ? "" : "s"}?`,
+      description: `This will permanently delete ${count} selected recurring obligation${count === 1 ? "" : "s"} and all associated payment checkoffs. This action cannot be undone.`,
+      confirmText: `Delete ${count}`,
+    });
+    if (!ok) return;
+    setBulkDeletingItems(true);
+    try {
+      await onBulkDeleteItems(selectedItemIds);
+      setSelectedItemIds([]);
+    } finally {
+      setBulkDeletingItems(false);
+    }
+  };
+
+  const handleConfirmRemoveMonth = async (monthKey: string) => {
+    const label = formatMatrixMonthLabel(monthKey, preferences.matrixDateFormat);
+    const ok = await confirm({
+      title: "Remove Month Column?",
+      description: `Remove ${label} from the matrix? All payment checkoffs recorded for ${label} will be permanently removed.`,
+      confirmText: "Remove Month",
+    });
+    if (!ok) return;
+    await onRemoveMonth(monthKey);
+  };
 
   const openMonthPicker = () => {
     const el = monthInputRef.current;
@@ -210,6 +306,18 @@ export function MatrixView({
           >
             {showArchived ? "Hide Archived" : "Show Archived"}
           </button>
+          {latestImportBatch && onUndoImport && (
+            <button
+              type="button"
+              disabled={undoingImport}
+              onClick={() => onUndoImport(latestImportBatch.id)}
+              title={`Undo "${latestImportBatch.fileName}" (${latestImportBatch.summary})`}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{undoingImport ? "Undoing..." : "Undo Import"}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenImporter}
@@ -260,8 +368,11 @@ export function MatrixView({
           whileHover={CARD_HOVER}
           className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
         >
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            Planned Monthly Total
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Planned Monthly Total
+            </div>
+            <CardInfoButton infoKey="matrix_planned_total" iconClassName="w-3 h-3" />
           </div>
           <div className="font-mono text-xl font-bold tabular-nums mt-1">
             {formatCurrency(matrix.plannedMonthlyTotal, preferences)}
@@ -274,15 +385,18 @@ export function MatrixView({
           whileHover={CARD_HOVER}
           className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
         >
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            Paid (
-            {latestMonth
-              ? formatMatrixMonthLabel(
-                  latestMonth,
-                  preferences.matrixDateFormat,
-                )
-              : "Current"}
-            )
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Paid (
+              {latestMonth
+                ? formatMatrixMonthLabel(
+                    latestMonth,
+                    preferences.matrixDateFormat,
+                  )
+                : "Current"}
+              )
+            </div>
+            <CardInfoButton infoKey="matrix_latest_paid" iconClassName="w-3 h-3" />
           </div>
           <div className="font-mono text-xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
             {formatCurrency(latestPaid, preferences)}
@@ -295,15 +409,18 @@ export function MatrixView({
           whileHover={CARD_HOVER}
           className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]"
         >
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            Unpaid Pending (
-            {latestMonth
-              ? formatMatrixMonthLabel(
-                  latestMonth,
-                  preferences.matrixDateFormat,
-                )
-              : "Current"}
-            )
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs text-slate-500 dark:text-slate-400">
+              Unpaid Pending (
+              {latestMonth
+                ? formatMatrixMonthLabel(
+                    latestMonth,
+                    preferences.matrixDateFormat,
+                  )
+                : "Current"}
+              )
+            </div>
+            <CardInfoButton infoKey="matrix_latest_pending" iconClassName="w-3 h-3" />
           </div>
           <div className="font-mono text-xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-1">
             {formatCurrency(remainingCurrentMonth, preferences)}
@@ -335,11 +452,54 @@ export function MatrixView({
           </div>
         )}
 
+        {selectedItemIds.length > 0 && (
+          <div className="px-4 py-2.5 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 flex flex-wrap items-center justify-between gap-2 no-print">
+            <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
+              <strong className="font-mono tabular-nums">
+                {selectedItemIds.length}
+              </strong>{" "}
+              {selectedItemIds.length === 1 ? "obligation" : "obligations"} selected
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedItemIds([])}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                Clear
+              </button>
+              <button
+                type="button"
+                disabled={bulkDeletingItems}
+                onClick={handleConfirmBulkDeleteItems}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>
+                  {bulkDeletingItems
+                    ? "Deleting..."
+                    : `Delete Selected (${selectedItemIds.length})`}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Desktop Matrix Table */}
         <div className="hidden md:block rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+              <th className="py-3 pl-4 pr-2 w-9 no-print">
+                <input
+                  type="checkbox"
+                  checked={allVisibleItemsSelected}
+                  onChange={toggleSelectAllItems}
+                  aria-label="Select all obligations"
+                  className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer"
+                />
+              </th>
+              <th className="py-3 px-2 font-medium w-10">#</th>
               <th className="py-3 px-4 font-medium">
                 <SortButton
                   label="Fixed Obligation"
@@ -377,15 +537,7 @@ export function MatrixView({
                       type="button"
                       title="Remove month"
                       aria-label={`Remove month ${m}`}
-                      onClick={() => {
-                        if (
-                          confirm(
-                            `Remove month ${m}? Its checkoffs will disappear from view.`,
-                          )
-                        ) {
-                          onRemoveMonth(m);
-                        }
-                      }}
+                      onClick={() => handleConfirmRemoveMonth(m)}
                       className="p-0.5 rounded text-slate-400 hover:text-red-500 cursor-pointer"
                     >
                       <X className="w-3 h-3" />
@@ -406,15 +558,30 @@ export function MatrixView({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
-            {sortedItems.map((item) => {
+            {sortedItems.map((item, idx) => {
               const t = typeMap.get(item.typeId);
+              const isSelected = selectedItemSet.has(item.id);
               return (
                 <tr
                   key={item.id}
-                  className={`hover:bg-slate-50 dark:hover:bg-slate-800/30 ${
-                    !item.isActive ? "opacity-50" : ""
-                  }`}
+                  className={`${
+                    isSelected
+                      ? "bg-emerald-50/60 dark:bg-emerald-950/20"
+                      : "hover:bg-slate-50 dark:hover:bg-slate-800/30"
+                  } ${!item.isActive ? "opacity-50" : ""}`}
                 >
+                  <td className="py-3 pl-4 pr-2 no-print">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleSelectItem(item.id)}
+                      aria-label={`Select ${item.name}`}
+                      className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer"
+                    />
+                  </td>
+                  <td className="py-3 px-2 font-mono text-xs tabular-nums text-slate-400">
+                    {idx + 1}
+                  </td>
                   <td className="py-3 px-4">
                     <button
                       type="button"
@@ -444,11 +611,32 @@ export function MatrixView({
 
                   {visibleMonths.map((m) => {
                     const cell = item.checkoffs[m];
-                    const isPaid = cell?.isPaid || false;
+                    const isSkipped = Boolean(cell?.isSkipped);
+                    const isPaid = !isSkipped && (cell?.isPaid || false);
                     const hasPartial =
+                      !isSkipped &&
                       cell?.actualAmount !== null &&
                       cell?.actualAmount !== undefined &&
                       cell.actualAmount !== item.plannedValue;
+
+                    if (isSkipped) {
+                      return (
+                        <td key={m} className="py-2.5 px-3 text-center">
+                          <motion.button
+                            whileTap={{ scale: 0.9 }}
+                            type="button"
+                            title={`Re-add ${item.name} for ${formatMatrixMonthLabel(m, preferences.matrixDateFormat)}`}
+                            aria-label={`Restore ${item.name} for ${m}`}
+                            onClick={() =>
+                              onToggleCheckoff(item.id, m, false, null, false)
+                            }
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-dashed border-slate-300 dark:border-slate-700 text-slate-400 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors cursor-pointer"
+                          >
+                            <PlusCircle className="w-4 h-4" />
+                          </motion.button>
+                        </td>
+                      );
+                    }
 
                     return (
                       <td key={m} className="py-2.5 px-3 text-center">
@@ -462,6 +650,7 @@ export function MatrixView({
                                 m,
                                 !isPaid,
                                 cell?.actualAmount ?? null,
+                                false,
                               )
                             }
                             className={`inline-flex items-center justify-center gap-1 min-w-[74px] px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
@@ -483,7 +672,7 @@ export function MatrixView({
                           </motion.button>
                           <button
                             type="button"
-                            title="Record partial or adjusted amount"
+                            title="Adjust amount or remove for this month"
                             aria-label={`Adjust ${item.name} for ${m}`}
                             onClick={() =>
                               setCellEditor({
@@ -529,7 +718,7 @@ export function MatrixView({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onDeleteItem(item.id)}
+                        onClick={() => handleConfirmDeleteItem(item)}
                         title="Delete item"
                         aria-label={`Delete ${item.name}`}
                         className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer"
@@ -544,6 +733,8 @@ export function MatrixView({
           </tbody>
           <tfoot>
             <tr className="border-t-2 border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-xs font-semibold">
+              <td className="no-print" />
+              <td />
               <td className="py-3 px-4">Monthly Totals</td>
               <td className="py-3 px-4 text-right font-mono tabular-nums">
                 {formatCurrency(matrix.plannedMonthlyTotal, preferences)}
@@ -567,37 +758,66 @@ export function MatrixView({
 
       {/* Mobile Card-Based Matrix */}
       <div className="md:hidden space-y-3">
-        {sortedItems.map((item) => {
+        {sortedItems.length > 0 && (
+          <div className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 no-print">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allVisibleItemsSelected}
+                onChange={toggleSelectAllItems}
+                className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer"
+              />
+              <span>Select all ({sortedItems.length})</span>
+            </label>
+            <span className="font-mono text-[11px]">#1–{sortedItems.length}</span>
+          </div>
+        )}
+        {sortedItems.map((item, idx) => {
           const t = typeMap.get(item.typeId);
+          const isSelected = selectedItemSet.has(item.id);
           return (
             <div
               key={item.id}
-              className={`p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] space-y-3 ${
-                !item.isActive ? "opacity-60" : ""
-              }`}
+              className={`p-4 rounded-xl border bg-white dark:bg-[#111827] space-y-3 ${
+                isSelected
+                  ? "border-emerald-400 dark:border-emerald-700 bg-emerald-50/30 dark:bg-emerald-950/15"
+                  : "border-slate-200 dark:border-slate-800"
+              } ${!item.isActive ? "opacity-60" : ""}`}
             >
               <div className="flex items-start justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => onOpenItemDetail(item.id)}
-                  className="min-w-0 text-left cursor-pointer group"
-                >
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="w-2.5 h-2.5 rounded-sm shrink-0"
-                      style={{ backgroundColor: t?.color || "#64748b" }}
-                    />
-                    <div className="font-medium text-sm truncate group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
-                      {item.name}
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    onChange={() => toggleSelectItem(item.id)}
+                    aria-label={`Select ${item.name}`}
+                    className="mt-1 rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer shrink-0 no-print"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onOpenItemDetail(item.id)}
+                    className="min-w-0 text-left cursor-pointer group"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] tabular-nums text-slate-400 shrink-0">
+                        #{idx + 1}
+                      </span>
+                      <span
+                        className="w-2.5 h-2.5 rounded-sm shrink-0"
+                        style={{ backgroundColor: t?.color || "#64748b" }}
+                      />
+                      <div className="font-medium text-sm truncate group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
+                        {item.name}
+                      </div>
+                      <ExternalLink className="w-3 h-3 text-slate-400 shrink-0" />
                     </div>
-                    <ExternalLink className="w-3 h-3 text-slate-400 shrink-0" />
-                  </div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {t?.name || "Fixed"} · Planned{" "}
-                    {formatCurrency(item.plannedValue, preferences)}
-                    {!item.isActive ? " · Archived" : ""}
-                  </div>
-                </button>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {t?.name || "Fixed"} · Planned{" "}
+                      {formatCurrency(item.plannedValue, preferences)}
+                      {!item.isActive ? " · Archived" : ""}
+                    </div>
+                  </button>
+                </div>
 
                 <div className="flex items-center gap-1 shrink-0">
                   <button
@@ -643,7 +863,7 @@ export function MatrixView({
                     type="button"
                     title="Delete item"
                     aria-label={`Delete ${item.name}`}
-                    onClick={() => onDeleteItem(item.id)}
+                    onClick={() => handleConfirmDeleteItem(item)}
                     className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -654,11 +874,46 @@ export function MatrixView({
               <div className="grid grid-cols-2 gap-2">
                 {visibleMonths.map((m) => {
                   const cell = item.checkoffs[m];
-                  const isPaid = cell?.isPaid || false;
+                  const isSkipped = Boolean(cell?.isSkipped);
+                  const isPaid = !isSkipped && (cell?.isPaid || false);
                   const hasPartial =
+                    !isSkipped &&
                     cell?.actualAmount !== null &&
                     cell?.actualAmount !== undefined &&
                     cell.actualAmount !== item.plannedValue;
+
+                  if (isSkipped) {
+                    return (
+                      <div
+                        key={m}
+                        className="p-2.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/40 text-left text-xs flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-500 dark:text-slate-400 truncate">
+                            {formatMatrixMonthLabel(
+                              m,
+                              preferences.matrixDateFormat,
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-400">
+                            Removed
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          title={`Re-add ${item.name} for ${m}`}
+                          aria-label={`Restore ${item.name} for ${m}`}
+                          onClick={() =>
+                            onToggleCheckoff(item.id, m, false, null, false)
+                          }
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-dashed border-slate-300 dark:border-slate-600 text-slate-500 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer shrink-0"
+                        >
+                          <PlusCircle className="w-4 h-4" />
+                        </button>
+                      </div>
+                    );
+                  }
+
                   return (
                     <div
                       key={m}
@@ -678,6 +933,7 @@ export function MatrixView({
                             m,
                             !isPaid,
                             cell?.actualAmount ?? null,
+                            false,
                           )
                         }
                         className="w-full text-left cursor-pointer"
@@ -699,7 +955,7 @@ export function MatrixView({
                       <div className="flex justify-end mt-1 gap-0.5">
                         <button
                           type="button"
-                          title="Adjust this month"
+                          title="Adjust or remove this month"
                           aria-label={`Adjust ${item.name} for ${m}`}
                           onClick={() => {
                             setCellEditor({
@@ -721,15 +977,7 @@ export function MatrixView({
                           type="button"
                           title="Remove month"
                           aria-label={`Remove month ${m}`}
-                          onClick={() => {
-                            if (
-                              confirm(
-                                `Remove month ${m}? Its checkoffs will disappear from view.`,
-                              )
-                            ) {
-                              onRemoveMonth(m);
-                            }
-                          }}
+                          onClick={() => handleConfirmRemoveMonth(m)}
                           className="p-0.5 rounded-md text-slate-400 hover:text-red-500 cursor-pointer"
                         >
                           <X className="w-3 h-3" />
@@ -760,7 +1008,7 @@ export function MatrixView({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
             transition={{ duration: 0.18, ease: FINPULSE_EASE }}
-            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
               Add Fixed Recurring Obligation
@@ -780,9 +1028,9 @@ export function MatrixView({
                 setNewPlanned("");
                 setAddOpen(false);
               }}
-              className="space-y-3.5"
+              className="space-y-3.5 min-w-0"
             >
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Item Name
                 </label>
@@ -792,10 +1040,10 @@ export function MatrixView({
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="e.g., Home Bills, Fiber Internet, Savings"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Planned Monthly Value ({preferences.currencySymbol})
                 </label>
@@ -806,17 +1054,17 @@ export function MatrixView({
                   required
                   value={newPlanned}
                   onChange={(e) => setNewPlanned(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
                 />
               </div>
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Category Type
                 </label>
                 <select
                   value={newTypeId}
                   onChange={(e) => setNewTypeId(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 >
                   {types
                     .filter((t) => t.kind !== "INCOME")
@@ -863,7 +1111,7 @@ export function MatrixView({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
             transition={{ duration: 0.18, ease: FINPULSE_EASE }}
-            className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+            className="w-full max-w-sm max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
               {cellEditor.item.name} ·{" "}
@@ -886,10 +1134,11 @@ export function MatrixView({
                   cellEditor.monthKey,
                   cellEditor.isPaid,
                   Number.isFinite(parsed) ? parsed : null,
+                  false,
                 );
                 setCellEditor(null);
               }}
-              className="space-y-3"
+              className="space-y-3 min-w-0"
             >
               <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
                 <input
@@ -902,7 +1151,7 @@ export function MatrixView({
                 <span>Mark as Paid</span>
               </label>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Actual Paid Amount ({preferences.currencySymbol})
                 </label>
@@ -914,27 +1163,47 @@ export function MatrixView({
                   onChange={(e) =>
                     setCellEditor({ ...cellEditor, actualStr: e.target.value })
                   }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
                 />
               </div>
 
-              <div className="flex justify-between gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await onToggleCheckoff(
-                      cellEditor.item.id,
-                      cellEditor.monthKey,
-                      cellEditor.isPaid,
-                      null,
-                    );
-                    setCellEditor(null);
-                  }}
-                  className="px-3 py-2 rounded-lg text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Reset to Planned
-                </button>
-                <div className="flex gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onToggleCheckoff(
+                        cellEditor.item.id,
+                        cellEditor.monthKey,
+                        cellEditor.isPaid,
+                        null,
+                        false,
+                      );
+                      setCellEditor(null);
+                    }}
+                    className="px-2.5 py-2 rounded-lg text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                  >
+                    Reset to Planned
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onToggleCheckoff(
+                        cellEditor.item.id,
+                        cellEditor.monthKey,
+                        false,
+                        null,
+                        true,
+                      );
+                      setCellEditor(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Remove</span>
+                  </button>
+                </div>
+                <div className="flex gap-2 ml-auto">
                   <button
                     type="button"
                     onClick={() => setCellEditor(null)}

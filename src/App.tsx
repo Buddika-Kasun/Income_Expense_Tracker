@@ -12,18 +12,24 @@ import {
   SPRING_PILL,
 } from "./lib/motion";
 import {
+  AlertTriangle,
   BarChart3,
   BookOpen,
   CalendarCheck2,
+  CheckCircle2,
+  Download,
   HelpCircle,
   LayoutDashboard,
   LogOut,
   Moon,
   Plus,
+  RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
   Terminal,
+  Trash2,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AdminView } from "./components/AdminView";
@@ -43,6 +49,7 @@ import {
   setDevTestAccountId,
 } from "./lib/api";
 import { auth, googleAuthProvider } from "./lib/firebase";
+import { formatCurrency } from "./lib/formatters";
 import {
   BudgetBucket,
   ChartVariant,
@@ -50,6 +57,7 @@ import {
   CycleStatus,
   DashboardWidgetItem,
   FinancialPlanItem,
+  ImportBatchItem,
   SafeCardConfig,
   ThemeMode,
   TypeNature,
@@ -60,6 +68,14 @@ import {
 import { MatrixItemDetailView } from "./components/MatrixItemDetailView";
 import { usePullToRefresh } from "./lib/usePullToRefresh";
 import { PullToRefreshSpinner } from "./components/PullToRefreshSpinner";
+import { ConfirmProvider } from "./components/ConfirmDialog";
+import { usePWAInstall } from "./lib/usePWAInstall";
+import {
+  PWAAppModal,
+  PWAHeaderButton,
+  PWAModalMode,
+} from "./components/PWAInstallControl";
+import { OfflineIndicator } from "./components/OfflineIndicator";
 
 type ActiveTab =
   | "overview"
@@ -134,8 +150,22 @@ export default function App() {
   const [qeValue, setQeValue] = useState("");
   const [qeTypeId, setQeTypeId] = useState<number>(0);
   const [qeNote, setQeNote] = useState("");
+  const [qeSubmitting, setQeSubmitting] = useState(false);
+  const [qeError, setQeError] = useState<string | null>(null);
+
+  const loadSeqRef = useRef(0);
+  const skipNextCycleEffectRef = useRef(false);
 
   const [importerOpen, setImporterOpen] = useState(false);
+  const [importBanner, setImportBanner] = useState<{
+    batch: ImportBatchItem | null;
+    message: string;
+    isUndoNotice?: boolean;
+  } | null>(null);
+  const [undoingBatchId, setUndoingBatchId] = useState<number | null>(null);
+  const [dismissedIncomeWarnKey, setDismissedIncomeWarnKey] = useState<
+    string | null
+  >(null);
 
   // ← NEW: flag that asks LedgerView to auto-open its cycle modal
   const [requestCycleModal, setRequestCycleModal] = useState(false);
@@ -150,6 +180,12 @@ export default function App() {
 
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const pwa = usePWAInstall();
+  const [pwaModal, setPwaModal] = useState<{
+    open: boolean;
+    mode: PWAModalMode;
+  }>({ open: false, mode: "install" });
 
   useEffect(() => {
     if (!profileMenuOpen) return;
@@ -214,13 +250,16 @@ export default function App() {
   }, []);
 
   const loadWorkspace = useCallback(async (cycleId?: number | null) => {
+    const seq = ++loadSeqRef.current;
     setLoadingWorkspace(true);
     setBannerError(null);
     try {
       const qs = cycleId ? `?cycleId=${cycleId}` : "";
       const data = await apiRequest<WorkspaceBootstrap>(`/api/auth/me${qs}`);
+      if (seq !== loadSeqRef.current) return;
       setWorkspace(data);
       if (data.analytics?.cycle.id && !cycleId) {
+        skipNextCycleEffectRef.current = true;
         setSelectedCycleId(data.analytics.cycle.id);
       } else if (!data.analytics && !cycleId) {
         setSelectedCycleId(null);
@@ -234,11 +273,14 @@ export default function App() {
         );
       }
     } catch (err: unknown) {
+      if (seq !== loadSeqRef.current) return;
       setBannerError(
         err instanceof Error ? err.message : "Unable to load workspace",
       );
     } finally {
-      setLoadingWorkspace(false);
+      if (seq === loadSeqRef.current) {
+        setLoadingWorkspace(false);
+      }
     }
   }, []);
 
@@ -281,7 +323,17 @@ export default function App() {
   }, [activeTab, workspace]);
 
   useEffect(() => {
+    if (activeTab !== "matrix") {
+      setMatrixDetailItemId(null);
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
     if (firebaseUser) {
+      if (skipNextCycleEffectRef.current) {
+        skipNextCycleEffectRef.current = false;
+        return;
+      }
       loadWorkspace(selectedCycleId);
     }
   }, [firebaseUser, selectedCycleId, loadWorkspace]);
@@ -327,24 +379,26 @@ export default function App() {
     testUserId: number,
     navigateToOverview = false,
   ) => {
+    setMatrixDetailItemId(null);
     setDevTestAccountId(testUserId);
-    if (selectedCycleId === null) {
-      await loadWorkspace(null);
-    } else {
+    if (selectedCycleId !== null) {
+      skipNextCycleEffectRef.current = true;
       setSelectedCycleId(null);
     }
+    await loadWorkspace(null);
     if (navigateToOverview) {
       setActiveTab("overview");
     }
   };
 
   const handleExitTestAccount = async () => {
+    setMatrixDetailItemId(null);
     setDevTestAccountId(null);
-    if (selectedCycleId === null) {
-      await loadWorkspace(null);
-    } else {
+    if (selectedCycleId !== null) {
+      skipNextCycleEffectRef.current = true;
       setSelectedCycleId(null);
     }
+    await loadWorkspace(null);
   };
 
   const handleUpdatePreferences = async (patch: Partial<UserPreferences>) => {
@@ -433,7 +487,10 @@ export default function App() {
       method: "POST",
       body: JSON.stringify(payload),
     });
-    setSelectedCycleId(created.id);
+    if (selectedCycleId !== created.id) {
+      skipNextCycleEffectRef.current = true;
+      setSelectedCycleId(created.id);
+    }
     await loadWorkspace(created.id);
   };
 
@@ -457,7 +514,28 @@ export default function App() {
       method: "PATCH",
       body: JSON.stringify(payload),
     });
+    if (selectedCycleId !== cycleId) {
+      skipNextCycleEffectRef.current = true;
+      setSelectedCycleId(cycleId);
+    }
     await loadWorkspace(cycleId);
+  };
+
+  const handleDeleteCycle = async (cycleId: number) => {
+    await apiRequest(`/api/cycles/${cycleId}`, { method: "DELETE" });
+    const remainingCycles = (workspace?.cycles || []).filter(
+      (c) => c.id !== cycleId,
+    );
+    const fallbackCycle =
+      remainingCycles.find((c) => c.status === "RUNNING") ||
+      remainingCycles[0] ||
+      null;
+    const nextId = fallbackCycle ? fallbackCycle.id : null;
+    if (selectedCycleId !== nextId) {
+      skipNextCycleEffectRef.current = true;
+      setSelectedCycleId(nextId);
+    }
+    await loadWorkspace(nextId);
   };
 
   const handleCloseCycle = async (
@@ -467,6 +545,9 @@ export default function App() {
       createNextCycle: boolean;
       nextTitle: string;
       rolloverBalance: number;
+      closingAction?: 'CARRY_FORWARD' | 'SAVING' | 'NONE';
+      savingAmount?: number;
+      savingTypeId?: number;
     },
   ) => {
     const res = await apiRequest<{ nextCycle?: { id: number } | null }>(
@@ -477,7 +558,10 @@ export default function App() {
       },
     );
     const nextId = res.nextCycle?.id ?? cycleId;
-    setSelectedCycleId(nextId);
+    if (selectedCycleId !== nextId) {
+      skipNextCycleEffectRef.current = true;
+      setSelectedCycleId(nextId);
+    }
     await loadWorkspace(nextId);
   };
 
@@ -511,17 +595,27 @@ export default function App() {
     await loadWorkspace(selectedCycleId);
   };
 
+  const handleBulkDeleteEntries = async (entryIds: number[]) => {
+    if (entryIds.length === 0) return;
+    await apiRequest("/api/entries/bulk-delete", {
+      method: "POST",
+      body: JSON.stringify({ ids: entryIds }),
+    });
+    await loadWorkspace(selectedCycleId);
+  };
+
   const handleToggleCheckoff = async (
     itemId: number,
     monthKey: string,
     isPaid: boolean,
     actualAmount: number | null,
+    isSkipped?: boolean,
   ) => {
     await apiRequest(
       `/api/matrix/${itemId}/checkoff/${encodeURIComponent(monthKey)}`,
       {
         method: "PATCH",
-        body: JSON.stringify({ isPaid, actualAmount }),
+        body: JSON.stringify({ isPaid, actualAmount, isSkipped }),
       },
     );
     await loadWorkspace(selectedCycleId);
@@ -572,6 +666,15 @@ export default function App() {
 
   const handleDeleteMatrixItem = async (itemId: number) => {
     await apiRequest(`/api/matrix/${itemId}`, { method: "DELETE" });
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const handleBulkDeleteMatrixItems = async (itemIds: number[]) => {
+    if (itemIds.length === 0) return;
+    await apiRequest("/api/matrix/bulk-delete", {
+      method: "POST",
+      body: JSON.stringify({ ids: itemIds }),
+    });
     await loadWorkspace(selectedCycleId);
   };
 
@@ -641,6 +744,49 @@ export default function App() {
     await loadWorkspace(selectedCycleId);
   };
 
+  const handleUndoImportBatch = async (batchId: number) => {
+    setUndoingBatchId(batchId);
+    setBannerError(null);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        removedCount: number;
+        target: string;
+        batch: ImportBatchItem;
+      }>(`/api/import/batches/${batchId}/undo`, { method: "POST" });
+      setImportBanner({
+        batch: null,
+        isUndoNotice: true,
+        message: `Undid import "${res.batch.fileName}" — removed ${res.removedCount} imported ${
+          res.target === "matrix" ? "matrix item" : "ledger entr"
+        }${res.target === "matrix" ? (res.removedCount === 1 ? "" : "s") : res.removedCount === 1 ? "y" : "ies"}.`,
+      });
+      await loadWorkspace(selectedCycleId);
+    } catch (err) {
+      setBannerError(
+        err instanceof Error ? err.message : "Failed to undo import batch",
+      );
+    } finally {
+      setUndoingBatchId(null);
+    }
+  };
+
+  const latestLedgerImportBatch = useMemo(
+    () =>
+      (workspace?.importBatches || []).find(
+        (b) => !b.isUndone && b.target === "entries",
+      ) || null,
+    [workspace?.importBatches],
+  );
+
+  const latestMatrixImportBatch = useMemo(
+    () =>
+      (workspace?.importBatches || []).find(
+        (b) => !b.isUndone && b.target === "matrix",
+      ) || null,
+    [workspace?.importBatches],
+  );
+
   const handleTourNavigate = useCallback((tab: TourTargetTab) => {
     setActiveTab(tab);
   }, []);
@@ -706,6 +852,7 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
+    <ConfirmProvider>
     <div className="min-h-screen bg-slate-50 dark:bg-[#090d14] text-slate-900 dark:text-slate-100 flex">
 
       <PullToRefreshSpinner
@@ -753,7 +900,10 @@ export default function App() {
                   }}
                   whileHover={{ x: 3 }}
                   whileTap={{ scale: 0.98 }}
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => {
+                    if (item.id === "matrix") setMatrixDetailItemId(null);
+                    setActiveTab(item.id);
+                  }}
                   className={`relative w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     active
                       ? "text-white"
@@ -822,7 +972,7 @@ export default function App() {
       </aside>
 
       <div className="flex-1 min-w-0 flex flex-col pb-20 md:pb-8">
-        <header className="sticky top-0 z-30 h-14 px-3 sm:px-6 border-b border-slate-200 dark:border-slate-800/80 bg-white/90 dark:bg-[#090d14]/90 backdrop-blur-md grid grid-cols-[1fr_auto_1fr] md:flex md:items-center md:gap-2 no-print">
+        <header className="sticky top-0 z-40 h-14 px-3 sm:px-6 border-b border-slate-200 dark:border-slate-800/80 bg-white/90 dark:bg-[#090d14]/90 backdrop-blur-md grid grid-cols-[1fr_auto_1fr] md:flex md:items-center md:gap-2 no-print">
           <div className="flex items-center min-w-0 justify-self-start">
             <motion.div
               initial={{ opacity: 0, x: -12 }}
@@ -864,6 +1014,10 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 justify-self-end">
+            <PWAHeaderButton
+              pwa={pwa}
+              onOpenModal={(mode) => setPwaModal({ open: true, mode })}
+            />
             <motion.button
               type="button"
               whileHover={{ scale: 1.05 }}
@@ -952,7 +1106,31 @@ export default function App() {
                       </div>
                     </div>
 
-                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                      {!pwa.isInstalled && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            setPwaModal({ open: true, mode: "install" });
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5 shrink-0" />
+                          <span>Install Desktop / Mobile App</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setPwaModal({ open: true, mode: "uninstall" });
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Uninstall / Remove App</span>
+                      </button>
                       <button
                         type="button"
                         onClick={handleSignOut}
@@ -969,7 +1147,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 py-5 space-y-4">
+        <main className="flex-1 min-w-0 max-w-[1360px] w-full mx-auto px-4 sm:px-6 py-5 space-y-4">
           {workspace?.activeTestAccount && (
             <div className="px-4 py-2.5 rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-xs flex flex-wrap items-center justify-between gap-2 no-print">
               <div className="text-amber-900 dark:text-amber-200">
@@ -1005,6 +1183,142 @@ export default function App() {
             </div>
           )}
 
+          {(() => {
+            const pace = workspace?.analytics?.dailyBudgetPace;
+            const warnLevel = pace?.incomeWarningLevel;
+            if (!workspace?.analytics || !pace || !warnLevel || warnLevel === "NONE") {
+              return null;
+            }
+            const warnKey = `${workspace.analytics.cycle.id}:${warnLevel}`;
+            if (dismissedIncomeWarnKey === warnKey) return null;
+            const isExceeded = warnLevel === "EXCEEDED";
+            return (
+              <div
+                role="alert"
+                className={`p-3.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2.5 no-print ${
+                  isExceeded
+                    ? "border-red-300 dark:border-red-800/70 bg-red-50 dark:bg-red-950/35 text-red-800 dark:text-red-200"
+                    : "border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200"
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    {isExceeded ? (
+                      <>
+                        <strong>Income Ceiling Exceeded:</strong>{" "}
+                        {workspace.analytics.cycle.title} has used{" "}
+                        <strong className="font-mono tabular-nums">
+                          {pace.cycleIncomeUsedPct}%
+                        </strong>{" "}
+                        of total income (
+                        <span className="font-mono tabular-nums">
+                          {formatCurrency(
+                            workspace.analytics.summary.totalOutflow,
+                            workspace.preferences,
+                          )}
+                        </span>{" "}
+                        /{" "}
+                        <span className="font-mono tabular-nums">
+                          {formatCurrency(
+                            workspace.analytics.summary.totalIncome,
+                            workspace.preferences,
+                          )}
+                        </span>
+                        ).
+                      </>
+                    ) : (
+                      <>
+                        <strong>95% Total Income Warning:</strong>{" "}
+                        {workspace.analytics.cycle.title} has reached{" "}
+                        <strong className="font-mono tabular-nums">
+                          {pace.cycleIncomeUsedPct}%
+                        </strong>{" "}
+                        of total income —{" "}
+                        <span className="font-mono tabular-nums font-semibold">
+                          {formatCurrency(
+                            Math.max(0, workspace.analytics.summary.remainingBalance),
+                            workspace.preferences,
+                          )}
+                        </span>{" "}
+                        remaining (98% safe cap:{" "}
+                        <span className="font-mono tabular-nums">
+                          {formatCurrency(pace.safeBudgetCap, workspace.preferences)}
+                        </span>
+                        ).
+                      </>
+                    )}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {activeTab !== "ledger" && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("ledger")}
+                      className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer whitespace-nowrap ${
+                        isExceeded
+                          ? "bg-red-600 text-white"
+                          : "bg-amber-600 text-white"
+                      }`}
+                    >
+                      Review Ledger
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDismissedIncomeWarnKey(warnKey)}
+                    aria-label="Dismiss income warning"
+                    className="p-1 opacity-75 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
+          <AnimatePresence>
+            {importBanner && (
+              <motion.div
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.18, ease: FINPULSE_EASE }}
+                className="p-3 rounded-xl border border-emerald-300 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/30 text-xs flex flex-wrap items-center justify-between gap-2 no-print"
+              >
+                <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>{importBanner.message}</span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {importBanner.batch && !importBanner.batch.isUndone && (
+                    <button
+                      type="button"
+                      disabled={undoingBatchId !== null}
+                      onClick={() => handleUndoImportBatch(importBanner.batch!.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>
+                        {undoingBatchId === importBanner.batch.id
+                          ? "Undoing..."
+                          : "Undo Import"}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setImportBanner(null)}
+                    aria-label="Dismiss import notice"
+                    className="p-1 text-emerald-700 dark:text-emerald-300 hover:opacity-75 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           {loadingWorkspace && !workspace ? (
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
               {Array.from({ length: 4 }).map((_, i) => (
@@ -1022,6 +1336,7 @@ export default function App() {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -6 }}
                 transition={{ duration: 0.2, ease: FINPULSE_EASE }}
+                className="min-w-0"
               >
                 {activeTab === "overview" && (
                   <OverviewView
@@ -1042,6 +1357,7 @@ export default function App() {
                     onResetWidgets={handleResetWidgets}
                     onOpenQuickEntry={() => setQuickEntryOpen(true)}
                     onCreateFirstCycle={handleCreateFirstCycle}
+                    onInspectLedger={() => setActiveTab("ledger")}
                   />
                 )}
 
@@ -1060,9 +1376,11 @@ export default function App() {
                     }
                     onCreateCycle={handleCreateCycle}
                     onUpdateCycle={handleUpdateCycle}
+                    onDeleteCycle={handleDeleteCycle}
                     onCloseCycle={handleCloseCycle}
                     onSaveEntry={handleSaveEntry}
                     onDeleteEntry={handleDeleteEntry}
+                    onBulkDeleteEntries={handleBulkDeleteEntries}
                     onOpenImporter={() => setImporterOpen(true)}
                     openCycleModalOnMount={requestCycleModal}
                     onCycleModalOpened={() => setRequestCycleModal(false)}
@@ -1074,6 +1392,9 @@ export default function App() {
                     onPatchWidget={handlePatchWidget}
                     onUpdateWidgets={handleUpdateWidgets}
                     onDeleteWidget={handleDeleteWidget}
+                    latestImportBatch={latestLedgerImportBatch}
+                    onUndoImport={handleUndoImportBatch}
+                    undoingImport={undoingBatchId !== null}
                   />
                 )}
 
@@ -1096,8 +1417,12 @@ export default function App() {
                             onCreateItem={handleCreateMatrixItem}
                             onUpdateItem={handleUpdateMatrixItem}
                             onDeleteItem={handleDeleteMatrixItem}
+                            onBulkDeleteItems={handleBulkDeleteMatrixItems}
                             onOpenImporter={() => setImporterOpen(true)}
                             onOpenItemDetail={(id) => setMatrixDetailItemId(id)}
+                            latestImportBatch={latestMatrixImportBatch}
+                            onUndoImport={handleUndoImportBatch}
+                            undoingImport={undoingBatchId !== null}
                           />
                         );
                       }
@@ -1123,8 +1448,12 @@ export default function App() {
                       onCreateItem={handleCreateMatrixItem}
                       onUpdateItem={handleUpdateMatrixItem}
                       onDeleteItem={handleDeleteMatrixItem}
+                      onBulkDeleteItems={handleBulkDeleteMatrixItems}
                       onOpenImporter={() => setImporterOpen(true)}
                       onOpenItemDetail={(id) => setMatrixDetailItemId(id)}
+                      latestImportBatch={latestMatrixImportBatch}
+                      onUndoImport={handleUndoImportBatch}
+                      undoingImport={undoingBatchId !== null}
                     />
                   ))}
 
@@ -1133,6 +1462,8 @@ export default function App() {
                     analytics={workspace.analytics}
                     overall={workspace.overall}
                     cycles={workspace.cycles}
+                    selectedCycleId={selectedCycleId}
+                    onSelectCycle={(id) => setSelectedCycleId(id)}
                     entries={workspace.entries}
                     types={workspace.types}
                     matrix={workspace.matrix}
@@ -1162,6 +1493,8 @@ export default function App() {
                     onDeleteType={handleDeleteType}
                     onResetWidgets={handleResetWidgets}
                     onClaimInitialRoles={handleClaimInitialRoles}
+                    isAppInstalled={pwa.isInstalled}
+                    onOpenAppModal={(mode) => setPwaModal({ open: true, mode })}
                   />
                 )}
 
@@ -1219,7 +1552,10 @@ export default function App() {
                 ease: FINPULSE_EASE,
               }}
               whileTap={{ scale: 0.9 }}
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => {
+                if (item.id === "matrix") setMatrixDetailItemId(null);
+                setActiveTab(item.id);
+              }}
               className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer min-w-0 ${
                 active
                   ? "text-emerald-600 dark:text-emerald-400"
@@ -1257,7 +1593,7 @@ export default function App() {
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 8 }}
             transition={{ duration: 0.18, ease: FINPULSE_EASE }}
-            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4 shadow-xl"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto overflow-x-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4 shadow-xl"
           >
             <h3 className="font-display text-base font-semibold">
               Quick Ledger Entry
@@ -1265,6 +1601,7 @@ export default function App() {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                if (qeSubmitting) return;
                 // ← NEW: guard when no cycles exist
                 if (!workspace.cycles.length) {
                   setBannerError(
@@ -1283,22 +1620,32 @@ export default function App() {
                   !qeTypeId
                 )
                   return;
-                await handleSaveEntry(cycleId, {
-                  typeId: qeTypeId,
-                  date: qeDate,
-                  name: qeName.trim(),
-                  value: val,
-                  note: qeNote.trim(),
-                });
-                setQeName("");
-                setQeValue("");
-                setQeNote("");
-                setQuickEntryOpen(false);
+                setQeSubmitting(true);
+                setQeError(null);
+                try {
+                  await handleSaveEntry(cycleId, {
+                    typeId: qeTypeId,
+                    date: qeDate,
+                    name: qeName.trim(),
+                    value: val,
+                    note: qeNote.trim(),
+                  });
+                  setQeName("");
+                  setQeValue("");
+                  setQeNote("");
+                  setQuickEntryOpen(false);
+                } catch (err: unknown) {
+                  setQeError(
+                    err instanceof Error ? err.message : "Failed to save entry",
+                  );
+                } finally {
+                  setQeSubmitting(false);
+                }
               }}
-              className="space-y-3.5"
+              className="space-y-3.5 min-w-0"
             >
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     Date
                   </label>
@@ -1307,10 +1654,10 @@ export default function App() {
                     required
                     value={qeDate}
                     onChange={(e) => setQeDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                   />
                 </div>
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     Amount ({workspace.preferences.currencySymbol})
                   </label>
@@ -1322,12 +1669,12 @@ export default function App() {
                     value={qeValue}
                     onChange={(e) => setQeValue(e.target.value)}
                     placeholder="0.00"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono tabular-nums"
                   />
                 </div>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Description
                 </label>
@@ -1337,18 +1684,18 @@ export default function App() {
                   value={qeName}
                   onChange={(e) => setQeName(e.target.value)}
                   placeholder="e.g., Groceries, Fuel, Class Income"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Type & Nature
                 </label>
                 <select
                   value={qeTypeId}
                   onChange={(e) => setQeTypeId(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 >
                   {workspace.types.map((t) => (
                     <option key={t.id} value={t.id}>
@@ -1358,7 +1705,7 @@ export default function App() {
                 </select>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Note (Optional)
                 </label>
@@ -1366,23 +1713,37 @@ export default function App() {
                   type="text"
                   value={qeNote}
                   onChange={(e) => setQeNote(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
+              {qeError && (
+                <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+                  {qeError}
+                </div>
+              )}
+
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setQuickEntryOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+                  disabled={qeSubmitting}
+                  onClick={() => {
+                    setQeError(null);
+                    setQuickEntryOpen(false);
+                  }}
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
+                  disabled={qeSubmitting}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Save Entry
+                  {qeSubmitting && (
+                    <span className="w-3 h-3 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                  )}
+                  <span>{qeSubmitting ? "Saving..." : "Save Entry"}</span>
                 </button>
               </div>
             </form>
@@ -1391,27 +1752,68 @@ export default function App() {
       )}
       </AnimatePresence>
 
-      {importerOpen && workspace && (
-        <SheetImporterModal
-          cycles={workspace.cycles}
-          defaultCycleId={selectedCycleId}
-          onClose={() => setImporterOpen(false)}
-          onImportEntries={async (cycleId, rows) => {
-            await apiRequest("/api/import/sheet", {
-              method: "POST",
-              body: JSON.stringify({ target: "entries", cycleId, rows }),
-            });
-            await loadWorkspace(cycleId);
-          }}
-          onImportMatrix={async (months, matrixRows) => {
-            await apiRequest("/api/import/sheet", {
-              method: "POST",
-              body: JSON.stringify({ target: "matrix", months, matrixRows }),
-            });
-            await loadWorkspace(selectedCycleId);
-          }}
-        />
-      )}
+      <AnimatePresence>
+        {importerOpen && workspace && (
+          <SheetImporterModal
+            cycles={workspace.cycles}
+            defaultCycleId={selectedCycleId}
+            preferredDateFormat={workspace.preferences.dateFormat}
+            importBatches={workspace.importBatches || []}
+            onClose={() => setImporterOpen(false)}
+            onUndoBatch={handleUndoImportBatch}
+            onImportEntries={async (cycleId, rows, fileName) => {
+              const res = await apiRequest<{
+                importedCount: number;
+                target: string;
+                batch?: ImportBatchItem | null;
+              }>("/api/import/sheet", {
+                method: "POST",
+                body: JSON.stringify({
+                  target: "entries",
+                  cycleId,
+                  rows,
+                  fileName,
+                }),
+              });
+              if (selectedCycleId !== cycleId) {
+                skipNextCycleEffectRef.current = true;
+                setSelectedCycleId(cycleId);
+              }
+              await loadWorkspace(cycleId);
+              if (res.batch) {
+                setImportBanner({
+                  batch: res.batch,
+                  message: `${res.batch.summary} (${res.batch.fileName})`,
+                });
+              }
+              return res;
+            }}
+            onImportMatrix={async (months, matrixRows, fileName) => {
+              const res = await apiRequest<{
+                importedCount: number;
+                target: string;
+                batch?: ImportBatchItem | null;
+              }>("/api/import/sheet", {
+                method: "POST",
+                body: JSON.stringify({
+                  target: "matrix",
+                  months,
+                  matrixRows,
+                  fileName,
+                }),
+              });
+              await loadWorkspace(selectedCycleId);
+              if (res.batch) {
+                setImportBanner({
+                  batch: res.batch,
+                  message: `${res.batch.summary} (${res.batch.fileName})`,
+                });
+              }
+              return res;
+            }}
+          />
+        )}
+      </AnimatePresence>
 
       {workspace && (
         <GuidedTourModal
@@ -1421,7 +1823,17 @@ export default function App() {
           onClose={handleCloseTour}
         />
       )}
+
+      <PWAAppModal
+        open={pwaModal.open}
+        initialMode={pwaModal.mode}
+        onClose={() => setPwaModal((prev) => ({ ...prev, open: false }))}
+        pwa={pwa}
+      />
+
+      <OfflineIndicator />
     </div>
+    </ConfirmProvider>
     </MotionConfig>
   );
 }

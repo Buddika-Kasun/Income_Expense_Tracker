@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Plus, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Download, Plus, RotateCcw, Smartphone, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import {
   AVAILABLE_ICON_NAMES,
@@ -12,6 +12,7 @@ import {
   UserPreferences,
   UserProfile,
 } from '../shared/types';
+import { useConfirm } from './ConfirmDialog';
 
 interface CustomizeViewProps {
   user: UserProfile;
@@ -29,10 +30,11 @@ interface CustomizeViewProps {
   onDeleteType: (id: number) => Promise<void>;
   onResetWidgets: () => Promise<void>;
   onClaimInitialRoles?: () => Promise<void>;
+  isAppInstalled?: boolean;
+  onOpenAppModal?: (mode: 'install' | 'uninstall') => void;
 }
 
 export function CustomizeView({
-  user,
   preferences,
   types,
   onUpdatePreferences,
@@ -40,7 +42,8 @@ export function CustomizeView({
   onUpdateType,
   onDeleteType,
   onResetWidgets,
-  onClaimInitialRoles,
+  isAppInstalled,
+  onOpenAppModal,
 }: CustomizeViewProps) {
   const [newName, setNewName] = useState('');
   const [newKind, setNewKind] = useState<TypeNature>('EXPENSE');
@@ -51,8 +54,7 @@ export function CustomizeView({
 
   const [symbol, setSymbol] = useState(preferences.currencySymbol);
   const [code, setCode] = useState(preferences.currencyCode);
-  const [claimingRoles, setClaimingRoles] = useState(false);
-  const [claimError, setClaimError] = useState<string | null>(null);
+  const confirm = useConfirm();
 
   const handleAddType = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,7 +76,13 @@ export function CustomizeView({
     }
   };
 
-  const handleDeleteType = async (id: number) => {
+  const handleDeleteType = async (id: number, name: string) => {
+    const ok = await confirm({
+      title: 'Delete Transaction Type?',
+      description: `Are you sure you want to delete "${name}"? Types currently used in ledger entries or matrix items cannot be deleted.`,
+      confirmText: 'Delete Type',
+    });
+    if (!ok) return;
     setTypeError(null);
     try {
       await onDeleteType(id);
@@ -95,25 +103,25 @@ export function CustomizeView({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {/* Regional Formats, Theme & Pace Preferences */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 min-w-0">
         <div
           data-tour="customize-formats"
-          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4"
+          className="min-w-0 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4"
         >
           <h2 className="font-display text-base font-semibold">Currency & Date Formatting</h2>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+            <div className="space-y-1 min-w-0">
               <label className="block text-xs font-medium text-slate-500">Currency Symbol</label>
-              <div className="flex gap-2">
+              <div className="flex gap-2 min-w-0">
                 <input
                   type="text"
                   value={symbol}
                   onChange={(e) => setSymbol(e.target.value)}
                   maxLength={8}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono"
+                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono"
                 />
                 <button
                   type="button"
@@ -125,14 +133,14 @@ export function CustomizeView({
               </div>
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1 min-w-0">
               <label className="block text-xs font-medium text-slate-500">Currency Code</label>
               <input
                 type="text"
                 value={code}
                 onChange={(e) => setCode(e.target.value.toUpperCase())}
                 maxLength={8}
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono"
+                className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm font-mono"
               />
             </div>
           </div>
@@ -160,8 +168,8 @@ export function CustomizeView({
             ))}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+            <div className="space-y-1 min-w-0">
               <label className="block text-xs font-medium text-slate-500">Symbol Placement</label>
               <select
                 value={preferences.currencyPlacement}
@@ -170,21 +178,21 @@ export function CustomizeView({
                     currencyPlacement: e.target.value as 'prefix' | 'suffix',
                   })
                 }
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
               >
                 <option value="prefix">Prefix ({preferences.currencySymbol} 1,250)</option>
                 <option value="suffix">Suffix (1,250 {preferences.currencySymbol})</option>
               </select>
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1 min-w-0">
               <label className="block text-xs font-medium text-slate-500">Decimal Precision</label>
               <select
                 value={preferences.decimalPlaces}
                 onChange={(e) =>
                   onUpdatePreferences({ decimalPlaces: Number(e.target.value) })
                 }
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
               >
                 <option value={2}>2 decimals (.00)</option>
                 <option value={0}>Whole numbers (0 decimals)</option>
@@ -192,8 +200,8 @@ export function CustomizeView({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+            <div className="space-y-1 min-w-0">
               <label className="block text-xs font-medium text-slate-500">Ledger Date Format</label>
               <select
                 value={preferences.dateFormat}
@@ -202,7 +210,7 @@ export function CustomizeView({
                     dateFormat: e.target.value as UserPreferences['dateFormat'],
                   })
                 }
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
               >
                 <option value="yyyy-MMM-dd">2026-Dec-03</option>
                 <option value="dd/MM/yyyy">03/12/2026</option>
@@ -211,7 +219,7 @@ export function CustomizeView({
               </select>
             </div>
 
-            <div className="space-y-1">
+            <div className="space-y-1 min-w-0">
               <label className="block text-xs font-medium text-slate-500">Matrix Month Format</label>
               <select
                 value={preferences.matrixDateFormat}
@@ -220,7 +228,7 @@ export function CustomizeView({
                     matrixDateFormat: e.target.value as UserPreferences['matrixDateFormat'],
                   })
                 }
-                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
               >
                 <option value="MMM -yyyy">Oct -2026</option>
                 <option value="MM/yyyy">10/2026</option>
@@ -232,7 +240,7 @@ export function CustomizeView({
         {/* Appearance & Behavior */}
         <div
           data-tour="customize-theme"
-          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4"
+          className="min-w-0 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4"
         >
           <h2 className="font-display text-base font-semibold">Theme, Accent & Pace Engine</h2>
 
@@ -295,7 +303,7 @@ export function CustomizeView({
               <div>
                 <div className="text-xs font-semibold">Include Savings in Cycle Pace</div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">
-                  When enabled, fixed savings transfers count toward Salary Usage %. Turn off for
+                  When enabled, fixed savings transfers count toward Total Usage %. Turn off for
                   Consumption-Only pace tracking.
                 </div>
               </div>
@@ -316,7 +324,7 @@ export function CustomizeView({
       {/* Custom Types, Colors & Natures Manager */}
       <div
         data-tour="customize-types"
-        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4"
+        className="min-w-0 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 space-y-4"
       >
         <div>
           <h2 className="font-display text-base font-semibold">Custom Transaction Types & Colors</h2>
@@ -328,7 +336,7 @@ export function CustomizeView({
 
         <form
           onSubmit={handleAddType}
-          className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800"
+          className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800 min-w-0"
         >
           <input
             type="text"
@@ -336,12 +344,12 @@ export function CustomizeView({
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             placeholder="New type name (e.g. Investments, Freelance)"
-            className="sm:col-span-3 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
+            className="w-full min-w-0 max-w-full sm:col-span-3 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
           />
           <select
             value={newKind}
             onChange={(e) => setNewKind(e.target.value as TypeNature)}
-            className="sm:col-span-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
+            className="w-full min-w-0 max-w-full sm:col-span-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
           >
             <option value="EXPENSE">Expense</option>
             <option value="INCOME">Income</option>
@@ -352,7 +360,7 @@ export function CustomizeView({
             disabled={newKind === 'INCOME'}
             onChange={(e) => setNewBucket(e.target.value as BudgetBucket | 'AUTO')}
             aria-label="50/30/20 Rule Bucket"
-            className="sm:col-span-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm disabled:opacity-50"
+            className="w-full min-w-0 max-w-full sm:col-span-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm disabled:opacity-50"
           >
             <option value="AUTO">50/30/20: Auto</option>
             <option value="NEEDS">Needs (50%)</option>
@@ -362,7 +370,7 @@ export function CustomizeView({
           <select
             value={newIcon}
             onChange={(e) => setNewIcon(e.target.value)}
-            className="sm:col-span-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
+            className="w-full min-w-0 max-w-full sm:col-span-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
           >
             {AVAILABLE_ICON_NAMES.map((icon) => (
               <option key={icon} value={icon}>
@@ -381,7 +389,7 @@ export function CustomizeView({
           </div>
           <button
             type="submit"
-            className="sm:col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
+            className="w-full sm:w-auto sm:col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add Type</span>
@@ -400,9 +408,9 @@ export function CustomizeView({
             return (
               <div
                 key={t.id}
-                className="py-3 flex flex-wrap items-center justify-between gap-3"
+                className="py-3 flex flex-wrap items-center justify-between gap-3 min-w-0"
               >
-                <div className="flex items-center gap-3 min-w-[200px] flex-1">
+                <div className="flex items-center gap-3 min-w-0 w-full sm:w-auto sm:min-w-[200px] sm:flex-1">
                   <div
                     className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
                     style={{ backgroundColor: `${t.color}20`, color: t.color }}
@@ -417,18 +425,18 @@ export function CustomizeView({
                         onUpdateType(t.id, { name: e.target.value.trim() });
                       }
                     }}
-                    className="px-2.5 py-1 rounded-md border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-emerald-500 bg-transparent text-sm font-medium focus:outline-none"
+                    className="min-w-0 flex-1 px-2.5 py-1 rounded-md border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-emerald-500 bg-transparent text-sm font-medium focus:outline-none"
                   />
                 </div>
 
-                <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap min-w-0 max-w-full">
                   <select
                     value={t.kind}
                     onChange={(e) =>
                       onUpdateType(t.id, { kind: e.target.value as TypeNature })
                     }
                     aria-label={`Nature for ${t.name}`}
-                    className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
+                    className="max-w-full px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
                   >
                     <option value="INCOME">INCOME</option>
                     <option value="EXPENSE">EXPENSE</option>
@@ -447,7 +455,7 @@ export function CustomizeView({
                         })
                       }
                       aria-label={`50/30/20 bucket for ${t.name}`}
-                      className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
+                      className="max-w-full px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
                     >
                       <option value="AUTO">50/30/20: Auto</option>
                       <option value="NEEDS">Needs (50%)</option>
@@ -460,7 +468,7 @@ export function CustomizeView({
                     value={t.icon}
                     onChange={(e) => onUpdateType(t.id, { icon: e.target.value })}
                     aria-label={`Icon for ${t.name}`}
-                    className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
+                    className="max-w-full px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
                   >
                     {AVAILABLE_ICON_NAMES.map((ic) => (
                       <option key={ic} value={ic}>
@@ -498,7 +506,7 @@ export function CustomizeView({
 
                   <button
                     type="button"
-                    onClick={() => handleDeleteType(t.id)}
+                    onClick={() => handleDeleteType(t.id, t.name)}
                     aria-label={`Delete ${t.name}`}
                     className="p-1.5 rounded border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-red-500 cursor-pointer"
                   >
@@ -565,6 +573,46 @@ export function CustomizeView({
           </div>
         )}
       </div> */}
+
+      {onOpenAppModal && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Smartphone className="w-4 h-4 text-emerald-500" />
+              <h2 className="font-display text-base font-semibold">
+                Desktop &amp; Mobile App Shortcut
+              </h2>
+              {isAppInstalled && (
+                <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-semibold">
+                  Installed
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Install FinPulse as a standalone desktop or mobile shortcut app, or
+              uninstall and clear offline app cache anytime.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onOpenAppModal('install')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold hover:opacity-95 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{isAppInstalled ? 'App Status' : 'Install App'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenAppModal('uninstall')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 text-xs font-semibold hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Uninstall / Remove</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

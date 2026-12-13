@@ -135,6 +135,7 @@ export const fixedCheckoffs = pgTable(
       .notNull(),
     monthKey: text('month_key').notNull(),
     isPaid: boolean('is_paid').notNull().default(false),
+    isSkipped: boolean('is_skipped').notNull().default(false),
     actualAmount: doublePrecision('actual_amount'),
   },
   (table) => [uniqueIndex('fixed_checkoffs_item_month_uidx').on(table.itemId, table.monthKey)]
@@ -201,6 +202,35 @@ export const userFeedbacks = pgTable(
   ]
 );
 
+export const importBatches = pgTable(
+  'import_batches',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    target: text('target').notNull(), // 'entries' | 'matrix'
+    fileName: text('file_name').notNull().default('Spreadsheet Import'),
+    cycleId: integer('cycle_id').references(() => billingCycles.id, {
+      onDelete: 'set null',
+    }),
+    summary: text('summary').notNull().default(''),
+    importedCount: integer('imported_count').notNull().default(0),
+    createdEntryIds: jsonb('created_entry_ids').$type<number[]>().notNull().default([]),
+    matrixSnapshot: jsonb('matrix_snapshot')
+      .$type<{
+        createdItemIds: number[];
+        createdCheckoffIds: number[];
+        addedMonths: string[];
+      } | null>()
+      .default(null),
+    isUndone: boolean('is_undone').notNull().default(false),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    undoneAt: timestamp('undone_at'),
+  },
+  (table) => [index('import_batches_user_created_idx').on(table.userId, table.createdAt)]
+);
+
 // Relations
 export const usersRelations = relations(users, ({ one, many }) => ({
   preferences: one(userPreferences, {
@@ -214,6 +244,7 @@ export const usersRelations = relations(users, ({ one, many }) => ({
   dashboardWidgets: many(dashboardWidgets),
   financialPlans: many(financialPlans),
   feedbacks: many(userFeedbacks),
+  importBatches: many(importBatches),
 }));
 
 export const userFeedbacksRelations = relations(userFeedbacks, ({ one }) => ({

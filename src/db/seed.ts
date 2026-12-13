@@ -503,10 +503,22 @@ const DEFAULT_MATRIX_ITEMS = [
  *
  * Does NOT insert sample cycles, entries, plans, or checkoffs.
  */
+const seededWorkspaceUserIds = new Set<number>();
+const seededScopedWidgetUserIds = new Set<number>();
+
+export function invalidateUserSeedCache(userId: number) {
+  seededWorkspaceUserIds.delete(userId);
+  seededScopedWidgetUserIds.delete(userId);
+}
+
 export async function ensureUserWorkspaceSeeded(userId: number) {
+  if (seededWorkspaceUserIds.has(userId)) {
+    return;
+  }
+
   // 1. Preferences
   const existingPrefs = await db
-    .select()
+    .select({ id: userPreferences.id })
     .from(userPreferences)
     .where(eq(userPreferences.userId, userId));
 
@@ -562,7 +574,7 @@ export async function ensureUserWorkspaceSeeded(userId: number) {
 
   // 3. Dashboard widgets (overview + unadded prebuilt ledger/analytics catalogs)
   const existingOverviewWidgets = await db
-    .select()
+    .select({ id: dashboardWidgets.id })
     .from(dashboardWidgets)
     .where(and(eq(dashboardWidgets.userId, userId), eq(dashboardWidgets.page, "overview")));
 
@@ -588,7 +600,7 @@ export async function ensureUserWorkspaceSeeded(userId: number) {
 
   // 4. Example To-Do matrix items (recurring obligations)
   const existingMatrix = await db
-    .select()
+    .select({ id: fixedMatrixItems.id })
     .from(fixedMatrixItems)
     .where(eq(fixedMatrixItems.userId, userId));
 
@@ -611,6 +623,8 @@ export async function ensureUserWorkspaceSeeded(userId: number) {
     }
   }
 
+  seededWorkspaceUserIds.add(userId);
+
   // Intentionally NOT seeding:
   //   billingCycles, cycleEntries, fixedCheckoffs, financialPlans
   // A fresh user starts with an empty ledger and no checkoff history.
@@ -621,7 +635,11 @@ export async function ensureUserWorkspaceSeeded(userId: number) {
  * Initial pre-built cards start with `isVisible: false` so users explicitly choose
  * which cards to add to their Ledger or Analytics views.
  */
-export async function ensureScopedPredefinedWidgets(userId: number) {
+export async function ensureScopedPredefinedWidgets(userId: number): Promise<boolean> {
+  if (seededScopedWidgetUserIds.has(userId)) {
+    return false;
+  }
+
   const existing = await db
     .select({
       widgetKey: dashboardWidgets.widgetKey,
@@ -650,6 +668,9 @@ export async function ensureScopedPredefinedWidgets(userId: number) {
   if (toInsert.length > 0) {
     await db.insert(dashboardWidgets).values(toInsert);
   }
+
+  seededScopedWidgetUserIds.add(userId);
+  return toInsert.length > 0;
 }
 
 /** Optional: kept for explicit `npm run db:seed` demo runs. Not called on login. */

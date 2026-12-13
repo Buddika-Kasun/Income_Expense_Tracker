@@ -28,6 +28,8 @@ import {
   WidgetPage,
 } from '../shared/types';
 import { CardBuilderModal } from './CardBuilderModal';
+import { CardInfoButton } from './CardInfoButton';
+import { useConfirm } from './ConfirmDialog';
 import { DynamicChartCard } from './DynamicChartCard';
 
 interface ScopedCardsSectionProps {
@@ -107,6 +109,7 @@ export function ScopedCardsSection({
   const [editMode, setEditMode] = useState(false);
   const [builderOpen, setBuilderOpen] = useState(false);
   const [editingWidget, setEditingWidget] = useState<DashboardWidgetItem | null>(null);
+  const confirm = useConfirm();
 
   const pageWidgets = useMemo(
     () =>
@@ -462,9 +465,17 @@ export function ScopedCardsSection({
                       >
                         <div className="space-y-1">
                           <div className="flex items-start justify-between gap-2">
-                            <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                              {w.title}
-                            </span>
+                            <div className="flex items-center gap-1 min-w-0">
+                              <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                {w.title}
+                              </span>
+                              <CardInfoButton
+                                infoKey={String(w.config?.metric || w.config?.dataset || w.widgetKey)}
+                                title={w.title}
+                                builderConfig={w.config}
+                                iconClassName="w-3 h-3"
+                              />
+                            </div>
                             <span className="text-[10px] font-mono text-slate-400 shrink-0">
                               {w.isPredefined ? 'Pre-built' : 'Custom'}
                             </span>
@@ -518,7 +529,14 @@ export function ScopedCardsSection({
                             {!w.isPredefined && (
                               <button
                                 type="button"
-                                onClick={() => onDeleteWidget(w.id)}
+                                onClick={async () => {
+                                  const ok = await confirm({
+                                    title: 'Delete Custom Card?',
+                                    description: `Are you sure you want to permanently delete "${w.title}"? This action cannot be undone.`,
+                                    confirmText: 'Delete Card',
+                                  });
+                                  if (ok) await onDeleteWidget(w.id);
+                                }}
                                 title="Delete custom card permanently"
                                 aria-label={`Delete ${w.title}`}
                                 className="p-1.5 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-500 cursor-pointer"
@@ -599,6 +617,12 @@ export function ScopedCardsSection({
                     <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
                       {widget.title}
                     </span>
+                    <CardInfoButton
+                      infoKey={String(widget.config?.metric || widget.widgetKey)}
+                      title={widget.title}
+                      builderConfig={widget.config}
+                      iconClassName="w-3 h-3"
+                    />
                     {kpi.badge && (
                       <span
                         className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap ${kpi.badge.className}`}
@@ -670,7 +694,14 @@ export function ScopedCardsSection({
                     {!widget.isPredefined && (
                       <button
                         type="button"
-                        onClick={() => onDeleteWidget(widget.id)}
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: 'Delete Custom Card?',
+                            description: `Are you sure you want to permanently delete "${widget.title}"? This action cannot be undone.`,
+                            confirmText: 'Delete Card',
+                          });
+                          if (ok) await onDeleteWidget(widget.id);
+                        }}
                         title="Delete custom card"
                         aria-label={`Delete ${widget.title}`}
                         className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-500 cursor-pointer"
