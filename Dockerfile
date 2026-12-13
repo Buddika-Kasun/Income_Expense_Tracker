@@ -14,7 +14,7 @@ RUN apk add --no-cache python3 make g++ postgresql-client
 COPY package.json package-lock.json* bun.lock* ./
 
 # RUN npm ci
-RUN npm install --ignore-scripts
+RUN npm ci
 
 COPY . .
 
