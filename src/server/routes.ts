@@ -3634,6 +3634,188 @@ apiRouter.delete('/todos/:id', async (req: AuthRequest, res) => {
   }
 });
 
+apiRouter.patch('/todo-schedules/:id', async (req: AuthRequest, res) => {
+  try {
+    const scheduleId = Number(req.params.id);
+    if (!Number.isInteger(scheduleId) || scheduleId <= 0) {
+      return res.status(400).json({ error: 'Invalid schedule ID' });
+    }
+    const userId = getWorkspaceUserId(req);
+
+    const [existing] = await db
+      .select()
+      .from(todoSchedules)
+      .where(and(eq(todoSchedules.id, scheduleId), eq(todoSchedules.userId, userId)));
+    if (!existing) {
+      return res.status(404).json({ error: 'Schedule not found' });
+    }
+
+    const {
+      name,
+      description,
+      typeId,
+      isFrozen,
+      startDate,
+      frequency,
+      customIntervalDays,
+      repeatEndDate,
+      plannedAmount,
+    } = req.body || {};
+
+    if (
+      plannedAmount !== undefined &&
+      Math.abs(Number(plannedAmount) - existing.plannedAmount) >= 0.01
+    ) {
+      return res.status(400).json({
+        error: 'Amount cannot be edited on a main schedule record.',
+      });
+    }
+
+    const cleanName = typeof name === 'string' ? name.trim().slice(0, 120) : existing.name;
+    if (!cleanName) {
+      return res.status(400).json({ error: 'Valid item name is required.' });
+    }
+
+    const cleanDesc =
+      typeof description === 'string' ? description.trim().slice(0, 400) : existing.description;
+    const cleanFrozen = typeof isFrozen === 'boolean' ? isFrozen : existing.isFrozen;
+
+    const targetTypeId = typeId !== undefined ? Number(typeId) : existing.typeId;
+    const [typeRow] = await db
+      .select()
+      .from(customTypes)
+      .where(and(eq(customTypes.id, targetTypeId), eq(customTypes.userId, userId)));
+    if (!typeRow) {
+      return res.status(400).json({ error: 'Selected category was not found.' });
+    }
+
+    const nextStartDate =
+      startDate !== undefined ? String(startDate).trim() : existing.startDate;
+    if (!isValidIsoDate(nextStartDate)) {
+      return res.status(400).json({ error: 'Valid start date (YYYY-MM-DD) is required.' });
+    }
+
+    const validFreqs = new Set<TodoFrequency>(['DAILY', 'WEEKLY', 'MONTHLY', 'CUSTOM']);
+    const nextFreq = (frequency !== undefined ? frequency : existing.frequency) as TodoFrequency;
+    if (!validFreqs.has(nextFreq)) {
+      return res.status(400).json({ error: 'Select a valid repeat frequency.' });
+    }
+
+    const nextInterval =
+      nextFreq === 'CUSTOM'
+        ? Math.floor(
+            Number(
+              customIntervalDays !== undefined
+                ? customIntervalDays
+                : existing.customIntervalDays,
+            ),
+          )
+        : null;
+    if (
+      nextFreq === 'CUSTOM' &&
+      (!nextInterval || !Number.isFinite(nextInterval) || nextInterval < 1 || nextInterval > 3650)
+    ) {
+      return res.status(400).json({ error: 'Custom repeat days must be between 1 and 3650.' });
+    }
+
+    let nextEndDate: string | null = existing.repeatEndDate;
+    if (repeatEndDate !== undefined) {
+      if (repeatEndDate === null || String(repeatEndDate).trim() === '') {
+        nextEndDate = null;
+      } else {
+        if (!isValidIsoDate(repeatEndDate)) {
+          return res.status(400).json({ error: 'Repeat end date must be a valid date.' });
+        }
+        nextEndDate = String(repeatEndDate).trim();
+      }
+    }
+    if (nextEndDate && nextEndDate < nextStartDate) {
+      return res.status(400).json({
+        error: 'Repeat end date cannot be before the schedule start date.',
+      });
+    }
+
+    const cadenceOrStartChanged =
+      nextStartDate !== existing.startDate ||
+      nextFreq !== existing.frequency ||
+      nextInterval !== existing.customIntervalDays;
+    const timingChanged =
+      cadenceOrStartChanged || nextEndDate !== existing.repeatEndDate;
+
+    const existingExcluded = Array.isArray(existing.excludedDates)
+      ? existing.excludedDates
+      : [];
+
+    const [updatedSchedule] = await db
+      .update(todoSchedules)
+      .set({
+        typeId: typeRow.id,
+        name: cleanName,
+        description: cleanDesc,
+        isFrozen: cleanFrozen,
+        startDate: nextStartDate,
+        frequency: nextFreq,
+        customIntervalDays: nextInterval,
+        repeatEndDate: nextEndDate,
+        excludedDates: cadenceOrStartChanged ? [] : existingExcluded,
+      })
+      .where(and(eq(todoSchedules.id, scheduleId), eq(todoSchedules.userId, userId)))
+      .returning();
+
+    // Update all existing records under this schedule without modifying paid dates or amounts
+    const scheduleItems = await db
+      .select()
+      .from(todoItems)
+      .where(and(eq(todoItems.scheduleId, scheduleId), eq(todoItems.userId, userId)));
+
+    await db
+      .update(todoItems)
+      .set({
+        typeId: typeRow.id,
+        name: cleanName,
+        description: cleanDesc,
+        isFrozen: cleanFrozen,
+      })
+      .where(and(eq(todoItems.scheduleId, scheduleId), eq(todoItems.userId, userId)));
+
+    // Keep linked ledger entries for already-paid items in sync (preserving their paid date & value)
+    const noteText = cleanDesc ? `[To-Do] ${cleanDesc}` : '[To-Do]';
+    for (const item of scheduleItems) {
+      if (item.isPaid && item.ledgerEntryId) {
+        await db
+          .update(cycleEntries)
+          .set({
+            typeId: typeRow.id,
+            entryKind: typeRow.kind,
+            name: cleanName,
+            note: noteText,
+          })
+          .where(and(eq(cycleEntries.id, item.ledgerEntryId), eq(cycleEntries.userId, userId)));
+      }
+    }
+
+    // If schedule dates/cadence/end date changed, regenerate unpaid occurrences across covering cycles
+    // while keeping every paid occurrence (and its paid date) intact.
+    if (timingChanged) {
+      await db
+        .delete(todoItems)
+        .where(
+          and(
+            eq(todoItems.scheduleId, scheduleId),
+            eq(todoItems.userId, userId),
+            eq(todoItems.isPaid, false),
+          ),
+        );
+      await syncRecurringTodosForUserCycles(userId);
+    }
+
+    res.json({ schedule: updatedSchedule });
+  } catch (error) {
+    console.error('Update schedule error:', error);
+    res.status(500).json({ error: 'Failed to update main schedule' });
+  }
+});
+
 apiRouter.delete('/todo-schedules/:id', async (req: AuthRequest, res) => {
   try {
     const scheduleId = Number(req.params.id);

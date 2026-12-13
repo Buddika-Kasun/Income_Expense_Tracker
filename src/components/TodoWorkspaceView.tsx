@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ChevronUp,
   ListChecks,
+  Pencil,
   Repeat,
   Snowflake,
   StopCircle,
@@ -19,10 +20,12 @@ import {
   MatrixPayload,
   TodoItemRecord,
   TodoScheduleItem,
+  UpdateTodoSchedulePayload,
   UserPreferences,
 } from '../shared/types';
 import { CardInfoButton } from './CardInfoButton';
 import { useConfirm } from './ConfirmDialog';
+import { EditTodoScheduleModal } from './EditTodoScheduleModal';
 import { MatrixItemDetailView } from './MatrixItemDetailView';
 import { MatrixView } from './MatrixView';
 import { TodoDetailTarget, TodoItemDetailView } from './TodoItemDetailView';
@@ -47,6 +50,10 @@ interface TodoWorkspaceViewProps {
   onUpdateTodo: (todoId: number, payload: UpdateTodoPayload) => Promise<void>;
   onPayTodo: (todoId: number, payload: PayTodoPayload) => Promise<void>;
   onDeleteTodo: (todoId: number) => Promise<void>;
+  onUpdateTodoSchedule: (
+    scheduleId: number,
+    payload: UpdateTodoSchedulePayload,
+  ) => Promise<void>;
   onStopTodoSchedule: (scheduleId: number, deleteUnpaid: boolean) => Promise<void>;
   // Recurring Matrix props
   matrix: MatrixPayload;
@@ -127,6 +134,7 @@ export function TodoWorkspaceView({
   onUpdateTodo,
   onPayTodo,
   onDeleteTodo,
+  onUpdateTodoSchedule,
   onStopTodoSchedule,
   matrix,
   matrixDetailItemId,
@@ -149,7 +157,10 @@ export function TodoWorkspaceView({
   const [subTab, setSubTab] = useState<'scheduled' | 'matrix'>('scheduled');
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonth);
   const [showAllMonths, setShowAllMonths] = useState(false);
-  const [rulesExpanded, setRulesExpanded] = useState(false);
+  const [rulesExpanded, setRulesExpanded] = useState(true);
+  const [editingSchedule, setEditingSchedule] = useState<TodoScheduleItem | null>(
+    null,
+  );
 
   const typeMap = useMemo(() => new Map(types.map((t) => [t.id, t])), [types]);
 
@@ -202,6 +213,13 @@ export function TodoWorkspaceView({
     [todoSchedules],
   );
 
+  const visibleSchedules = useMemo(() => {
+    if (showAllMonths) return activeSchedules;
+    return activeSchedules.filter(
+      (s) => s.startDate.slice(0, 7) <= selectedMonth,
+    );
+  }, [activeSchedules, showAllMonths, selectedMonth]);
+
   const defaultAddDate =
     selectedMonth === currentMonth ? todayIso : `${selectedMonth}-01`;
 
@@ -231,7 +249,7 @@ export function TodoWorkspaceView({
           </p>
         </div>
 
-        <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800">
+        {/*<div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800">
           <button
             type="button"
             onClick={() => setSubTab('scheduled')}
@@ -244,7 +262,7 @@ export function TodoWorkspaceView({
             <CalendarDays className="w-3.5 h-3.5" />
             <span>Scheduled To-Do</span>
           </button>
-          {/*<button
+          <button
             type="button"
             onClick={() => setSubTab('matrix')}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
@@ -255,8 +273,8 @@ export function TodoWorkspaceView({
           >
             <ListChecks className="w-3.5 h-3.5" />
             <span>Recurring Matrix</span>
-          </button>*/}
-        </div>
+          </button>
+        </div>*/}
       </div>
 
       {subTab === 'scheduled' && todoDetailTarget !== null ? (
@@ -272,6 +290,7 @@ export function TodoWorkspaceView({
           onUpdateTodo={onUpdateTodo}
           onPayTodo={onPayTodo}
           onDeleteTodo={onDeleteTodo}
+          onEditSchedule={(sched) => setEditingSchedule(sched)}
         />
       ) : subTab === 'scheduled' ? (
         <div className="space-y-4 min-w-0">
@@ -446,8 +465,8 @@ export function TodoWorkspaceView({
           />
           </div>
 
-          {/* Active Repeat Rules */}
-          {activeSchedules.length > 0 && (
+          {/* Main Repeating Schedules */}
+          {visibleSchedules.length > 0 && (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
               <button
                 type="button"
@@ -457,7 +476,7 @@ export function TodoWorkspaceView({
                 <div className="flex items-center gap-2 min-w-0">
                   <Repeat className="w-4 h-4 text-emerald-500 shrink-0" />
                   <span className="font-display text-sm font-semibold">
-                    Active Repeating Schedules ({activeSchedules.length})
+                    Main Repeating Schedules ({visibleSchedules.length})
                   </span>
                 </div>
                 {rulesExpanded ? (
@@ -469,9 +488,12 @@ export function TodoWorkspaceView({
 
               {rulesExpanded && (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                  {activeSchedules.map((sched) => {
+                  {visibleSchedules.map((sched) => {
                     const t = typeMap.get(sched.typeId);
                     const Icon = getTypeIcon(t?.icon || 'Tag');
+                    const firstLinkedItem = todos.find(
+                      (item) => item.scheduleId === sched.id,
+                    );
                     return (
                       <div
                         key={sched.id}
@@ -479,9 +501,26 @@ export function TodoWorkspaceView({
                       >
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-semibold text-sm text-slate-900 dark:text-slate-100">
-                              {sched.name}
-                            </span>
+                            {firstLinkedItem ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onSelectTodoDetail({
+                                    itemId: firstLinkedItem.id,
+                                    scheduleId: sched.id,
+                                    name: sched.name,
+                                    typeId: sched.typeId,
+                                  })
+                                }
+                                className="font-semibold text-sm text-slate-900 dark:text-slate-100 hover:text-emerald-600 dark:hover:text-emerald-400 text-left cursor-pointer"
+                              >
+                                {sched.name}
+                              </button>
+                            ) : (
+                              <span className="font-semibold text-sm text-slate-900 dark:text-slate-100">
+                                {sched.name}
+                              </span>
+                            )}
                             <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-medium text-slate-700 dark:text-slate-300">
                               {describeScheduleRule(sched)}
                             </span>
@@ -492,6 +531,11 @@ export function TodoWorkspaceView({
                               </span>
                             )}
                           </div>
+                          {sched.description && (
+                            <p className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-xl">
+                              {sched.description}
+                            </p>
+                          )}
                           <div className="flex items-center gap-2 flex-wrap text-slate-500 dark:text-slate-400">
                             <span className="inline-flex items-center gap-1">
                               <Icon
@@ -517,10 +561,18 @@ export function TodoWorkspaceView({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-3 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0">
                           <span className="font-mono text-sm font-semibold tabular-nums">
                             {formatCurrency(sched.plannedAmount, preferences)}
                           </span>
+                          <button
+                            type="button"
+                            onClick={() => setEditingSchedule(sched)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>Edit Schedule</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleStopRule(sched)}
@@ -592,6 +644,14 @@ export function TodoWorkspaceView({
           undoingImport={undoingImport}
         />
       )}
+
+      <EditTodoScheduleModal
+        schedule={editingSchedule}
+        types={types}
+        preferences={preferences}
+        onClose={() => setEditingSchedule(null)}
+        onSave={onUpdateTodoSchedule}
+      />
     </div>
   );
 }

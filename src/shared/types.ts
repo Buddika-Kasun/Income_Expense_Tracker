@@ -257,6 +257,17 @@ export interface TodoScheduleItem {
   isActive: boolean;
 }
 
+export interface UpdateTodoSchedulePayload {
+  name: string;
+  description: string;
+  typeId: number;
+  isFrozen: boolean;
+  startDate: string;
+  frequency: TodoFrequency;
+  customIntervalDays: number | null;
+  repeatEndDate: string | null;
+}
+
 export interface TodoItemRecord {
   id: number;
   userId: number;
