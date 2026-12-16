@@ -504,6 +504,14 @@ export function computeCycleAnalytics(params: {
   const expenseDays = expenseDateSet.size;
   const goodDays = Math.max(0, totalDays - expenseDays);
   const goodDaysPct = totalDays > 0 ? Math.round((goodDays / totalDays) * 100) : 0;
+  const startUtcMs = parseIsoDateUtc(cycle.startDate);
+  const goodDayDates: string[] = [];
+  for (let offset = 0; offset < totalDays; offset++) {
+    const dayIso = formatUtcIso(startUtcMs + offset * 86400000);
+    if (!expenseDateSet.has(dayIso)) {
+      goodDayDates.push(dayIso);
+    }
+  }
 
   const spentDaysPct = Math.min(100, Math.round((totalDays / expectedCycleDays) * 100));
   const salaryUsagePct = totalIncome > 0 ? Math.round((totalOutflow / totalIncome) * 100) : 0;
@@ -1108,6 +1116,7 @@ export function computeCycleAnalytics(params: {
       remainingDaysInCycle,
       expenseDays,
       goodDays,
+      goodDayDates,
       goodDaysPct,
       spentDaysPct,
       salaryUsagePct,

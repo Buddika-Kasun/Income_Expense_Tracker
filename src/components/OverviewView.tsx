@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { CARD_HOVER, FINPULSE_EASE } from "../lib/motion";
 import {
   AlertTriangle,
+  CalendarDays,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -14,9 +15,9 @@ import {
   RotateCcw,
   Trash2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { CardEvalContext, evaluateBuilderKpi } from "../lib/cardBuilder";
-import { formatCurrency } from "../lib/formatters";
+import { formatCurrency, getTodayIsoInTimezone } from "../lib/formatters";
 import { SortButton, useTableSort } from "../lib/tableSort";
 import {
   BillingCycleItem,
@@ -37,6 +38,11 @@ import { CardInfoButton } from "./CardInfoButton";
 import { useConfirm } from "./ConfirmDialog";
 import { DailyBudgetPaceCard } from "./DailyBudgetPaceCard";
 import { DynamicChartCard } from "./DynamicChartCard";
+import {
+  getCycleGoodDayDates,
+  GoodDayGroup,
+  GoodDaysPopover,
+} from "./GoodDaysPopover";
 
 interface OverviewViewProps {
   analytics: CycleAnalyticsPayload | null;
@@ -100,7 +106,33 @@ export function OverviewView({
   const [editMode, setEditMode] = useState(false);
   const [builderOpen, setBuilderOpen] = useState(false);
   const [editingWidget, setEditingWidget] = useState<DashboardWidgetItem | null>(null);
+  const [goodDaysAnchorEl, setGoodDaysAnchorEl] = useState<HTMLElement | null>(null);
+  const [updatingLayout, setUpdatingLayout] = useState(false);
+  const [busyWidgetId, setBusyWidgetId] = useState<number | null>(null);
+  const layoutInFlightRef = useRef(false);
   const confirm = useConfirm();
+
+  const resolvedTodayIso = useMemo(
+    () =>
+      runningAnalytics?.dailyBudgetPace?.todayIso ||
+      analytics?.dailyBudgetPace?.todayIso ||
+      getTodayIsoInTimezone(preferences.timezone),
+    [
+      runningAnalytics?.dailyBudgetPace?.todayIso,
+      analytics?.dailyBudgetPace?.todayIso,
+      preferences.timezone,
+    ],
+  );
+
+  const overallGoodDayGroups = useMemo<GoodDayGroup[]>(() => {
+    return [...cycles]
+      .sort((a, b) => b.startDate.localeCompare(a.startDate) || b.id - a.id)
+      .map((c) => ({
+        label: c.title,
+        dates: getCycleGoodDayDates(c, entries, resolvedTodayIso),
+      }))
+      .filter((g) => g.dates.length > 0);
+  }, [cycles, entries, resolvedTodayIso]);
 
   const overviewWidgets = useMemo(
     () =>
@@ -174,33 +206,85 @@ export function OverviewView({
     );
   }
 
-  const moveWidget = (id: number, direction: -1 | 1) => {
+  const moveWidget = async (id: number, direction: -1 | 1) => {
     const idx = overviewWidgets.findIndex((w) => w.id === id);
     const target = idx + direction;
     if (idx < 0 || target < 0 || target >= overviewWidgets.length) return;
-    const copy = [...overviewWidgets];
-    const [removed] = copy.splice(idx, 1);
-    copy.splice(target, 0, removed);
-    const reordered = copy.map((w, i) => ({ ...w, sortOrder: i }));
-    const otherWidgets = widgets.filter((w) => w.page && w.page !== "overview");
-    onUpdateWidgets([...reordered, ...otherWidgets]);
+    if (layoutInFlightRef.current) return;
+    layoutInFlightRef.current = true;
+    setBusyWidgetId(id);
+    try {
+      const copy = [...overviewWidgets];
+      const [removed] = copy.splice(idx, 1);
+      copy.splice(target, 0, removed);
+      const reordered = copy.map((w, i) => ({ ...w, sortOrder: i }));
+      const otherWidgets = widgets.filter((w) => w.page && w.page !== "overview");
+      await onUpdateWidgets([...reordered, ...otherWidgets]);
+    } finally {
+      layoutInFlightRef.current = false;
+      setBusyWidgetId(null);
+    }
   };
 
-  const changeChartType = (id: number, chartType: ChartVariant) => {
-    const next = widgets.map((w) => (w.id === id ? { ...w, chartType } : w));
-    onUpdateWidgets(next);
+  const changeChartType = async (id: number, chartType: ChartVariant) => {
+    if (layoutInFlightRef.current) return;
+    layoutInFlightRef.current = true;
+    setBusyWidgetId(id);
+    try {
+      const next = widgets.map((w) => (w.id === id ? { ...w, chartType } : w));
+      await onUpdateWidgets(next);
+    } finally {
+      layoutInFlightRef.current = false;
+      setBusyWidgetId(null);
+    }
   };
 
-  const changeColSpan = (id: number, colSpan: number) => {
-    const next = widgets.map((w) => (w.id === id ? { ...w, colSpan } : w));
-    onUpdateWidgets(next);
+  const changeColSpan = async (id: number, colSpan: number) => {
+    if (layoutInFlightRef.current) return;
+    layoutInFlightRef.current = true;
+    setBusyWidgetId(id);
+    try {
+      const next = widgets.map((w) => (w.id === id ? { ...w, colSpan } : w));
+      await onUpdateWidgets(next);
+    } finally {
+      layoutInFlightRef.current = false;
+      setBusyWidgetId(null);
+    }
   };
 
-  const toggleVisibility = (id: number) => {
-    const next = widgets.map((w) =>
-      w.id === id ? { ...w, isVisible: !w.isVisible } : w,
-    );
-    onUpdateWidgets(next);
+  const toggleVisibility = async (id: number) => {
+    if (layoutInFlightRef.current) return;
+    layoutInFlightRef.current = true;
+    setBusyWidgetId(id);
+    try {
+      const next = widgets.map((w) =>
+        w.id === id ? { ...w, isVisible: !w.isVisible } : w,
+      );
+      await onUpdateWidgets(next);
+    } finally {
+      layoutInFlightRef.current = false;
+      setBusyWidgetId(null);
+    }
+  };
+
+  const handleResetLayout = async () => {
+    if (layoutInFlightRef.current || updatingLayout) return;
+    const ok = await confirm({
+      title: "Reset Overview Layout?",
+      description:
+        "Restore all default Overview cards and reset card order, widths, and visibility?",
+      confirmText: "Reset Layout",
+      tone: "warning",
+    });
+    if (!ok) return;
+    layoutInFlightRef.current = true;
+    setUpdatingLayout(true);
+    try {
+      await onResetWidgets();
+    } finally {
+      layoutInFlightRef.current = false;
+      setUpdatingLayout(false);
+    }
   };
 
   const resolveKpiContent = (w: DashboardWidgetItem) => {
@@ -325,11 +409,12 @@ export function OverviewView({
           {editMode && (
             <button
               type="button"
-              onClick={onResetWidgets}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer whitespace-nowrap"
+              disabled={updatingLayout || busyWidgetId !== null}
+              onClick={() => void handleResetLayout()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer whitespace-nowrap disabled:opacity-50"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset Layout</span>
+              <RotateCcw className={`w-3.5 h-3.5 ${updatingLayout ? "animate-spin" : ""}`} />
+              <span>{updatingLayout ? "Resetting..." : "Reset Layout"}</span>
             </button>
           )}
         </div>
@@ -377,10 +462,23 @@ export function OverviewView({
               <button
                 key={w.id}
                 type="button"
-                onClick={() => toggleVisibility(w.id)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-700 dark:text-slate-300 hover:border-emerald-500 cursor-pointer"
+                disabled={updatingLayout || busyWidgetId !== null}
+                onClick={async () => {
+                  const ok = await confirm({
+                    title: "Restore Card to Overview?",
+                    description: `Show "${w.title}" back on the Overview dashboard?`,
+                    confirmText: "Show Card",
+                    tone: "warning",
+                  });
+                  if (ok) await toggleVisibility(w.id);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-700 dark:text-slate-300 hover:border-emerald-500 cursor-pointer disabled:opacity-50"
               >
-                <Eye className="w-3 h-3" />
+                {busyWidgetId === w.id ? (
+                  <span className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                ) : (
+                  <Eye className="w-3 h-3" />
+                )}
                 <span>Show {w.title}</span>
               </button>
             ))}
@@ -408,6 +506,7 @@ export function OverviewView({
                   preferences={preferences}
                   isDark={isDark}
                   editMode={editMode}
+                  disabled={updatingLayout || busyWidgetId !== null}
                   onChangeChartType={changeChartType}
                   onChangeSpan={changeColSpan}
                   onMove={moveWidget}
@@ -426,6 +525,8 @@ export function OverviewView({
             }
 
             const kpi = resolveKpiContent(widget);
+            const isGoodDaysKpi =
+              (widget.config?.metric || widget.widgetKey) === "overall_good_days";
             const spanClass =
               widget.colSpan >= 4
                 ? "md:col-span-2 xl:col-span-4"
@@ -447,7 +548,41 @@ export function OverviewView({
                   ease: FINPULSE_EASE,
                 }}
                 whileHover={CARD_HOVER}
-                className={`${spanClass} rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 flex flex-col justify-between gap-2.5`}
+                role={isGoodDaysKpi && !editMode ? "button" : undefined}
+                tabIndex={isGoodDaysKpi && !editMode ? 0 : undefined}
+                onClick={
+                  isGoodDaysKpi && !editMode
+                    ? (e) => {
+                        const targetEl = e.currentTarget;
+                        setGoodDaysAnchorEl((prev) =>
+                          prev ? null : targetEl,
+                        );
+                      }
+                    : undefined
+                }
+                onKeyDown={
+                  isGoodDaysKpi && !editMode
+                    ? (e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          const targetEl = e.currentTarget;
+                          setGoodDaysAnchorEl((prev) =>
+                            prev ? null : targetEl,
+                          );
+                        }
+                      }
+                    : undefined
+                }
+                title={
+                  isGoodDaysKpi && !editMode
+                    ? "Click to view Good Days dates"
+                    : undefined
+                }
+                className={`${spanClass} rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 sm:p-5 flex flex-col justify-between gap-2.5 ${
+                  isGoodDaysKpi && !editMode
+                    ? "cursor-pointer hover:border-emerald-500/50 transition-colors"
+                    : ""
+                }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-1 min-w-0">
@@ -460,33 +595,63 @@ export function OverviewView({
                       builderConfig={widget.config}
                       iconClassName="w-3 h-3"
                     />
+                    {isGoodDaysKpi && !editMode && (
+                      <CalendarDays className="w-3 h-3 text-emerald-500 shrink-0 ml-0.5" />
+                    )}
                   </div>
 
                   {editMode && (
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => moveWidget(widget.id, -1)}
+                        disabled={updatingLayout || busyWidgetId !== null}
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: "Move Card Earlier?",
+                            description: `Move "${widget.title}" earlier in the layout?`,
+                            confirmText: "Move Card",
+                            tone: "warning",
+                          });
+                          if (ok) await moveWidget(widget.id, -1);
+                        }}
                         aria-label="Move card earlier"
-                        className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                        className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-50"
                       >
                         <ChevronLeft className="w-3 h-3" />
                       </button>
                       <button
                         type="button"
-                        onClick={() => moveWidget(widget.id, 1)}
+                        disabled={updatingLayout || busyWidgetId !== null}
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: "Move Card Later?",
+                            description: `Move "${widget.title}" later in the layout?`,
+                            confirmText: "Move Card",
+                            tone: "warning",
+                          });
+                          if (ok) await moveWidget(widget.id, 1);
+                        }}
                         aria-label="Move card later"
-                        className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                        className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-50"
                       >
                         <ChevronRight className="w-3 h-3" />
                       </button>
                       <select
                         value={widget.colSpan}
-                        onChange={(e) =>
-                          changeColSpan(widget.id, Number(e.target.value))
-                        }
+                        disabled={updatingLayout || busyWidgetId !== null}
+                        onChange={async (e) => {
+                          const nextSpan = Number(e.target.value);
+                          if (nextSpan === widget.colSpan) return;
+                          const ok = await confirm({
+                            title: "Resize Card Width?",
+                            description: `Change "${widget.title}" width to ${nextSpan} column${nextSpan === 1 ? "" : "s"}?`,
+                            confirmText: "Apply Width",
+                            tone: "warning",
+                          });
+                          if (ok) await changeColSpan(widget.id, nextSpan);
+                        }}
                         aria-label="KPI width"
-                        className="px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-transparent text-[10px] font-mono"
+                        className="px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-transparent text-[10px] font-mono disabled:opacity-50"
                       >
                         <option value={1}>1c</option>
                         <option value={2}>2c</option>
@@ -496,37 +661,61 @@ export function OverviewView({
                       {onPatchWidget && (
                         <button
                           type="button"
+                          disabled={updatingLayout || busyWidgetId !== null}
                           onClick={() => {
                             setEditingWidget(widget);
                             setBuilderOpen(true);
                           }}
                           aria-label="Edit KPI"
-                          className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-emerald-600 cursor-pointer"
+                          className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-emerald-600 cursor-pointer disabled:opacity-50"
                         >
                           <Pencil className="w-3 h-3" />
                         </button>
                       )}
                       <button
                         type="button"
-                        onClick={() => toggleVisibility(widget.id)}
+                        disabled={updatingLayout || busyWidgetId !== null}
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: "Hide KPI Card?",
+                            description: `Remove "${widget.title}" from Overview? You can restore it from Hidden Cards anytime.`,
+                            confirmText: "Hide Card",
+                            tone: "warning",
+                          });
+                          if (ok) await toggleVisibility(widget.id);
+                        }}
                         aria-label="Hide KPI"
-                        className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-amber-500 cursor-pointer"
+                        className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-amber-500 cursor-pointer disabled:opacity-50"
                       >
-                        <EyeOff className="w-3 h-3" />
+                        {busyWidgetId === widget.id ? (
+                          <span className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin block" />
+                        ) : (
+                          <EyeOff className="w-3 h-3" />
+                        )}
                       </button>
                       {!widget.isPredefined && (
                         <button
                           type="button"
+                          disabled={updatingLayout || busyWidgetId !== null}
                           onClick={async () => {
+                            if (layoutInFlightRef.current) return;
                             const ok = await confirm({
                               title: "Delete Custom Card?",
                               description: `Are you sure you want to permanently delete "${widget.title}"? This action cannot be undone.`,
                               confirmText: "Delete Card",
                             });
-                            if (ok) await onDeleteWidget(widget.id);
+                            if (!ok) return;
+                            layoutInFlightRef.current = true;
+                            setBusyWidgetId(widget.id);
+                            try {
+                              await onDeleteWidget(widget.id);
+                            } finally {
+                              layoutInFlightRef.current = false;
+                              setBusyWidgetId(null);
+                            }
                           }}
                           aria-label="Delete KPI"
-                          className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-500 cursor-pointer"
+                          className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-50"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
@@ -745,6 +934,15 @@ export function OverviewView({
           }}
         />
       )}
+      <GoodDaysPopover
+        open={goodDaysAnchorEl !== null}
+        anchorEl={goodDaysAnchorEl}
+        onClose={() => setGoodDaysAnchorEl(null)}
+        title="Good Days"
+        subtitle={`Zero-outflow days across ${overall.totalCycles} pay cycles`}
+        groups={overallGoodDayGroups}
+        preferences={preferences}
+      />
     </div>
   );
 }

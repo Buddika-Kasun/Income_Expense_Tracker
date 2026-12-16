@@ -4,6 +4,7 @@ import {
   Activity,
   AreaChart as AreaIcon,
   BarChart2,
+  CalendarDays,
   Download,
   Eye,
   EyeOff,
@@ -19,7 +20,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Area,
   AreaChart,
@@ -67,6 +68,7 @@ import {
 import { CardInfoButton } from "./CardInfoButton";
 import { useConfirm } from "./ConfirmDialog";
 import { DailyBudgetPaceCard } from "./DailyBudgetPaceCard";
+import { getCycleGoodDayDates, GoodDaysPopover } from "./GoodDaysPopover";
 import { ScopedCardsSection } from "./ScopedCardsSection";
 import {
   CreateTodoPayload,
@@ -85,7 +87,7 @@ interface LedgerViewProps {
   types: CustomTypeItem[];
   preferences: UserPreferences;
   isDark: boolean;
-  onTogglePaceMode: (includeSavings: boolean) => void;
+  onTogglePaceMode: (includeSavings: boolean) => Promise<void> | void;
   onCreateCycle: (payload: {
     title: string;
     startDate: string;
@@ -177,6 +179,7 @@ const ALL_ANALYTICS_KEYS = [
   "typeBar",
   "datePivot",
   "dateChart",
+  // "todoSchedule",
 ] as const;
 
 function buildCycleTitle(start: string, end: string): string {
@@ -307,6 +310,13 @@ export function LedgerView({
   const [formTypeId, setFormTypeId] = useState<number>(types[0]?.id || 0);
   const [formNote, setFormNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [entryModalError, setEntryModalError] = useState<string | null>(null);
+  const [deletingEntryId, setDeletingEntryId] = useState<number | null>(null);
+  const [togglingPace, setTogglingPace] = useState(false);
+  const entryInFlightRef = useRef(false);
+  const cycleInFlightRef = useRef(false);
+  const closeInFlightRef = useRef(false);
+  const paceInFlightRef = useRef(false);
 
   // Create / Edit Cycle modal
   const [cycleModalMode, setCycleModalMode] = useState<
@@ -351,6 +361,17 @@ export function LedgerView({
     if (!activeCycle) return [];
     return todos.filter((t) => t.cycleId === activeCycle.id);
   }, [todos, activeCycle]);
+
+  const [goodDaysAnchorEl, setGoodDaysAnchorEl] = useState<HTMLElement | null>(
+    null,
+  );
+  const cycleGoodDayDates = useMemo(() => {
+    if (analytics?.summary?.goodDayDates) {
+      return analytics.summary.goodDayDates;
+    }
+    if (!activeCycle) return [];
+    return getCycleGoodDayDates(activeCycle, cycleEntries, resolvedTodayIso);
+  }, [analytics?.summary?.goodDayDates, activeCycle, cycleEntries, resolvedTodayIso]);
 
   const filteredEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -519,17 +540,23 @@ export function LedgerView({
   };
 
   const handleConfirmDeleteEntry = async (entry: CycleEntryItem) => {
+    if (deletingEntryId !== null || bulkDeletingEntries) return;
     const ok = await confirm({
       title: "Delete Ledger Entry?",
       description: `Are you sure you want to permanently delete "${entry.name}" (${formatCurrency(entry.value, preferences)})? This action cannot be undone.`,
       confirmText: "Delete Entry",
     });
     if (!ok) return;
-    await onDeleteEntry(entry.id);
+    setDeletingEntryId(entry.id);
+    try {
+      await onDeleteEntry(entry.id);
+    } finally {
+      setDeletingEntryId(null);
+    }
   };
 
   const handleConfirmBulkDeleteEntries = async () => {
-    if (selectedEntryIds.length === 0 || bulkDeletingEntries) return;
+    if (selectedEntryIds.length === 0 || bulkDeletingEntries || deletingEntryId !== null) return;
     const count = selectedEntryIds.length;
     const ok = await confirm({
       title: `Delete ${count} Selected ${count === 1 ? "Entry" : "Entries"}?`,
@@ -562,6 +589,7 @@ export function LedgerView({
 
   const openAddEntry = () => {
     setEditingEntry(null);
+    setEntryModalError(null);
     setFormDate(resolvedTodayIso);
     setFormName("");
     setFormValue("");
@@ -573,6 +601,7 @@ export function LedgerView({
 
   const openEditEntry = (entry: CycleEntryItem) => {
     setEditingEntry(entry);
+    setEntryModalError(null);
     setFormDate(entry.date);
     setFormName(entry.name);
     setFormValue(String(entry.value));
@@ -669,11 +698,22 @@ export function LedgerView({
 
   const handleSaveEntrySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeCycle) return;
+    if (!activeCycle || submitting || entryInFlightRef.current) return;
     const val = Number(formValue);
     if (!formName.trim() || !Number.isFinite(val) || val <= 0 || !formTypeId)
       return;
+    if (editingEntry) {
+      const ok = await confirm({
+        title: "Update Ledger Entry?",
+        description: `Save changes to "${formName.trim()}" (${formatCurrency(val, preferences)})?`,
+        confirmText: "Update Entry",
+        tone: "warning",
+      });
+      if (!ok) return;
+    }
+    entryInFlightRef.current = true;
     setSubmitting(true);
+    setEntryModalError(null);
     try {
       await onSaveEntry(activeCycle.id, {
         id: editingEntry?.id,
@@ -684,22 +724,35 @@ export function LedgerView({
         note: formNote.trim(),
       });
       setEntryModalOpen(false);
+    } catch (err: unknown) {
+      setEntryModalError(
+        err instanceof Error ? err.message : "Failed to save ledger entry",
+      );
     } finally {
+      entryInFlightRef.current = false;
       setSubmitting(false);
     }
   };
 
   const exportCsv = () => {
     if (!activeCycle) return;
+    const esc = (raw: string | number) => {
+      let s = String(raw ?? "");
+      if (typeof raw === "string" && /^[=+\-@\t\r]/.test(s) && !/^-\d+(\.\d+)?$/.test(s)) {
+        s = `'${s}`;
+      }
+      if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+      return s;
+    };
     const rows = [
       ["Date", "Name", "Type", "Nature", "Value", "Note"],
       ...filteredEntries.map((e) => [
-        e.date,
-        `"${e.name.replace(/"/g, '""')}"`,
-        `"${(typeMap.get(e.typeId)?.name || "").replace(/"/g, '""')}"`,
-        e.entryKind,
-        String(e.value),
-        `"${e.note.replace(/"/g, '""')}"`,
+        esc(e.date),
+        esc(e.name),
+        esc(typeMap.get(e.typeId)?.name || ""),
+        esc(e.entryKind),
+        esc(String(e.value)),
+        esc(e.note),
       ]),
     ];
     const csv = rows.map((r) => r.join(",")).join("\n");
@@ -870,11 +923,21 @@ export function LedgerView({
             <button
               type="button"
               disabled={undoingImport}
-              onClick={() => onUndoImport(latestImportBatch.id)}
+              onClick={async () => {
+                if (undoingImport) return;
+                const ok = await confirm({
+                  title: "Undo Imported Sheet?",
+                  description: `Remove all ledger entries imported from "${latestImportBatch.fileName}"?`,
+                  confirmText: "Undo Import",
+                  tone: "warning",
+                });
+                if (!ok) return;
+                await onUndoImport(latestImportBatch.id);
+              }}
               title={`Undo "${latestImportBatch.fileName}" (${latestImportBatch.summary})`}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className={`w-3.5 h-3.5 ${undoingImport ? "animate-spin" : ""}`} />
               <span>{undoingImport ? "Undoing..." : "Undo Import"}</span>
             </button>
           )}
@@ -979,8 +1042,26 @@ export function LedgerView({
             <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800">
               <button
                 type="button"
-                onClick={() => onTogglePaceMode(true)}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                disabled={togglingPace}
+                onClick={async () => {
+                  if (preferences.includeSavingsInPace || togglingPace || paceInFlightRef.current) return;
+                  const ok = await confirm({
+                    title: "Switch to Pace: With Savings?",
+                    description: "Include fixed savings transfers when calculating your cycle spending pace?",
+                    confirmText: "Switch Mode",
+                    tone: "warning",
+                  });
+                  if (!ok) return;
+                  paceInFlightRef.current = true;
+                  setTogglingPace(true);
+                  try {
+                    await onTogglePaceMode(true);
+                  } finally {
+                    paceInFlightRef.current = false;
+                    setTogglingPace(false);
+                  }
+                }}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
                   preferences.includeSavingsInPace
                     ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
                     : "text-slate-600 dark:text-slate-400"
@@ -990,8 +1071,26 @@ export function LedgerView({
               </button>
               <button
                 type="button"
-                onClick={() => onTogglePaceMode(false)}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                disabled={togglingPace}
+                onClick={async () => {
+                  if (!preferences.includeSavingsInPace || togglingPace || paceInFlightRef.current) return;
+                  const ok = await confirm({
+                    title: "Switch to Consumption Only?",
+                    description: "Exclude savings transfers from cycle pace calculations and track consumption only?",
+                    confirmText: "Switch Mode",
+                    tone: "warning",
+                  });
+                  if (!ok) return;
+                  paceInFlightRef.current = true;
+                  setTogglingPace(true);
+                  try {
+                    await onTogglePaceMode(false);
+                  } finally {
+                    paceInFlightRef.current = false;
+                    setTogglingPace(false);
+                  }
+                }}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
                   !preferences.includeSavingsInPace
                     ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs"
                     : "text-slate-600 dark:text-slate-400"
@@ -1123,18 +1222,55 @@ export function LedgerView({
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.22, delay: 0.09, ease: FINPULSE_EASE }}
                 whileHover={CARD_HOVER}
-                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between"
+                role="button"
+                tabIndex={0}
+                onClick={(e) => {
+                  const targetEl = e.currentTarget;
+                  setGoodDaysAnchorEl((prev) => (prev ? null : targetEl));
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    const targetEl = e.currentTarget;
+                    setGoodDaysAnchorEl((prev) => (prev ? null : targetEl));
+                  }
+                }}
+                aria-expanded={goodDaysAnchorEl !== null}
+                title="Click to view Good Days dates"
+                className="rounded-xl border border-slate-200 dark:border-slate-800 hover:border-emerald-500/50 bg-white dark:bg-[#111827] p-3.5 flex flex-col justify-between cursor-pointer transition-colors"
               >
                 <div className="flex items-center justify-between gap-1.5">
-                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                    Good Days
-                  </span>
+                  <div className="flex items-center gap-1 min-w-0">
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Good Days
+                    </span>
+                    <CalendarDays className="w-3 h-3 text-emerald-500 shrink-0" />
+                  </div>
                   <CardInfoButton infoKey="ledger_good_days" iconClassName="w-3 h-3" />
                 </div>
-                <span className="font-mono text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
-                  {summary.goodDays}
-                </span>
+                <div className="flex items-baseline justify-between gap-2 mt-1">
+                  <span className="font-mono text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                    {summary.goodDays}
+                  </span>
+                  <span className="text-[10px] font-medium text-emerald-600/80 dark:text-emerald-400/80">
+                    View dates
+                  </span>
+                </div>
               </motion.div>
+
+              <GoodDaysPopover
+                open={goodDaysAnchorEl !== null}
+                anchorEl={goodDaysAnchorEl}
+                onClose={() => setGoodDaysAnchorEl(null)}
+                title="Good Days"
+                subtitle={
+                  activeCycle
+                    ? `${activeCycle.title} · Zero-outflow days`
+                    : "Zero-outflow days"
+                }
+                dates={cycleGoodDayDates}
+                preferences={preferences}
+              />
 
               <motion.div
                 initial={{ opacity: 0, y: 10 }}
@@ -1964,7 +2100,9 @@ export function LedgerView({
           subtitle="Pay/Unpay syncs automatically with this Ledger. Frozen items reserve money away from your daily budget limit."
           emptyMessage="No scheduled To-Do items assigned to this pay cycle yet."
           collapsible={true}
-          defaultCollapsed={false}
+          defaultCollapsed={true}
+          isCollapsed={isHidden("todoSchedule")}
+          onToggleCollapse={() => toggleAnalytics("todoSchedule")}
           suppressOverdueWarnings={activeCycle.status === "CLOSED"}
           onCreateTodo={onCreateTodo}
           onUpdateTodo={onUpdateTodo}
@@ -2217,19 +2355,25 @@ export function LedgerView({
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
+                              disabled={deletingEntryId === entry.id || bulkDeletingEntries}
                               onClick={() => openEditEntry(entry)}
                               aria-label={`Edit ${entry.name}`}
-                              className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                              className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-40"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
                             <button
                               type="button"
+                              disabled={deletingEntryId === entry.id || bulkDeletingEntries}
                               onClick={() => handleConfirmDeleteEntry(entry)}
                               aria-label={`Delete ${entry.name}`}
-                              className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer"
+                              className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-40"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              {deletingEntryId === entry.id ? (
+                                <span className="inline-block w-3.5 h-3.5 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3.5 h-3.5" />
+                              )}
                             </button>
                           </div>
                         </td>
@@ -2314,17 +2458,19 @@ export function LedgerView({
                       <div className="flex items-center justify-end gap-2 no-print">
                         <button
                           type="button"
+                          disabled={deletingEntryId === entry.id || bulkDeletingEntries}
                           onClick={() => openEditEntry(entry)}
-                          className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                          className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-40"
                         >
                           Edit
                         </button>
                         <button
                           type="button"
+                          disabled={deletingEntryId === entry.id || bulkDeletingEntries}
                           onClick={() => handleConfirmDeleteEntry(entry)}
-                          className="text-xs text-red-500 cursor-pointer"
+                          className="text-xs text-red-500 cursor-pointer disabled:opacity-40"
                         >
-                          Delete
+                          {deletingEntryId === entry.id ? "Deleting..." : "Delete"}
                         </button>
                       </div>
                     </div>
@@ -2434,11 +2580,18 @@ export function LedgerView({
                 />
               </div>
 
+              {entryModalError && (
+                <div className="p-2.5 rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+                  {entryModalError}
+                </div>
+              )}
+
               <div className="flex flex-wrap justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={submitting}
                   onClick={() => setEntryModalOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>
@@ -2446,13 +2599,18 @@ export function LedgerView({
                   type="submit"
                   data-coach="entry-submit-btn"
                   disabled={submitting}
-                  className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  {submitting
-                    ? "Saving..."
-                    : editingEntry
-                      ? "Update Entry"
-                      : "Save Entry"}
+                  {submitting && (
+                    <span className="w-3 h-3 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                  )}
+                  <span>
+                    {submitting
+                      ? "Saving..."
+                      : editingEntry
+                        ? "Update Entry"
+                        : "Save Entry"}
+                  </span>
                 </button>
               </div>
             </form>
@@ -2487,7 +2645,17 @@ export function LedgerView({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (!cycleStart || cycleSubmitting || deletingCycle) return;
+                if (!cycleStart || cycleSubmitting || deletingCycle || cycleInFlightRef.current) return;
+                if (cycleModalMode === "edit" && activeCycle) {
+                  const ok = await confirm({
+                    title: "Update Pay Cycle?",
+                    description: `Save changes to "${cycleTitle.trim() || activeCycle.title}"?`,
+                    confirmText: "Save Cycle",
+                    tone: "warning",
+                  });
+                  if (!ok) return;
+                }
+                cycleInFlightRef.current = true;
                 setCycleSubmitting(true);
                 setCycleModalError(null);
                 try {
@@ -2525,6 +2693,7 @@ export function LedgerView({
                       : "Failed to save pay cycle",
                   );
                 } finally {
+                  cycleInFlightRef.current = false;
                   setCycleSubmitting(false);
                 }
               }}
@@ -2780,7 +2949,8 @@ export function LedgerView({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (closeSubmitting || disableCloseConfirm) return;
+                if (closeSubmitting || disableCloseConfirm || closeInFlightRef.current) return;
+                closeInFlightRef.current = true;
                 setCloseSubmitting(true);
                 setCloseModalError(null);
                 try {
@@ -2816,6 +2986,7 @@ export function LedgerView({
                       : "Failed to close cycle",
                   );
                 } finally {
+                  closeInFlightRef.current = false;
                   setCloseSubmitting(false);
                 }
               }}

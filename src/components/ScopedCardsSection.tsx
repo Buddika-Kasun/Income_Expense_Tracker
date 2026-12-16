@@ -10,7 +10,7 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { CardEvalContext, evaluateBuilderKpi } from '../lib/cardBuilder';
 import { formatCurrency } from '../lib/formatters';
 import {
@@ -109,6 +109,8 @@ export function ScopedCardsSection({
   const [editMode, setEditMode] = useState(false);
   const [builderOpen, setBuilderOpen] = useState(false);
   const [editingWidget, setEditingWidget] = useState<DashboardWidgetItem | null>(null);
+  const [busyWidgetId, setBusyWidgetId] = useState<number | null>(null);
+  const inFlightRef = useRef(false);
   const confirm = useConfirm();
 
   const pageWidgets = useMemo(
@@ -348,7 +350,19 @@ export function ScopedCardsSection({
     };
   };
 
-  const moveWidget = (id: number, direction: -1 | 1) => {
+  const runWidgetUpdate = async (id: number, fn: () => Promise<void>) => {
+    if (inFlightRef.current || busyWidgetId !== null) return;
+    inFlightRef.current = true;
+    setBusyWidgetId(id);
+    try {
+      await fn();
+    } finally {
+      inFlightRef.current = false;
+      setBusyWidgetId(null);
+    }
+  };
+
+  const moveWidget = async (id: number, direction: -1 | 1) => {
     const idx = pageWidgets.findIndex((w) => w.id === id);
     const target = idx + direction;
     if (idx < 0 || target < 0 || target >= pageWidgets.length) return;
@@ -357,7 +371,7 @@ export function ScopedCardsSection({
     copy.splice(target, 0, removed);
     const reordered = copy.map((w, i) => ({ ...w, sortOrder: i }));
     const otherWidgets = widgets.filter((w) => w.page !== page);
-    onUpdateWidgets([...otherWidgets, ...reordered]);
+    await runWidgetUpdate(id, () => onUpdateWidgets([...otherWidgets, ...reordered]));
   };
 
   return (
@@ -525,40 +539,61 @@ export function ScopedCardsSection({
                         <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                           <button
                             type="button"
-                            onClick={() => onPatchWidget(w.id, { isVisible: true })}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500 text-slate-950 text-[11px] font-semibold cursor-pointer"
+                            disabled={busyWidgetId !== null}
+                            onClick={async () => {
+                              const ok = await confirm({
+                                title: 'Add Card to Page?',
+                                description: `Pin "${w.title}" onto this page?`,
+                                confirmText: 'Add to Page',
+                                tone: 'warning',
+                              });
+                              if (ok) {
+                                await runWidgetUpdate(w.id, () =>
+                                  onPatchWidget(w.id, { isVisible: true }),
+                                );
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500 text-slate-950 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                           >
-                            <Plus className="w-3 h-3" />
-                            <span>Add to Page</span>
+                            {busyWidgetId === w.id ? (
+                              <span className="w-3 h-3 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                            ) : (
+                              <Plus className="w-3 h-3" />
+                            )}
+                            <span>{busyWidgetId === w.id ? 'Adding...' : 'Add to Page'}</span>
                           </button>
 
                           <div className="flex items-center gap-1">
                             <button
                               type="button"
+                              disabled={busyWidgetId !== null}
                               onClick={() => {
                                 setEditingWidget(w);
                                 setBuilderOpen(true);
                               }}
                               title="Edit card"
                               aria-label={`Edit ${w.title}`}
-                              className="p-1.5 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-emerald-600 cursor-pointer"
+                              className="p-1.5 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-emerald-600 cursor-pointer disabled:opacity-50"
                             >
                               <Pencil className="w-3 h-3" />
                             </button>
                             {!w.isPredefined && (
                               <button
                                 type="button"
+                                disabled={busyWidgetId !== null}
                                 onClick={async () => {
                                   const ok = await confirm({
                                     title: 'Delete Custom Card?',
                                     description: `Are you sure you want to permanently delete "${w.title}"? This action cannot be undone.`,
                                     confirmText: 'Delete Card',
                                   });
-                                  if (ok) await onDeleteWidget(w.id);
+                                  if (ok) {
+                                    await runWidgetUpdate(w.id, () => onDeleteWidget(w.id));
+                                  }
                                 }}
                                 title="Delete custom card permanently"
                                 aria-label={`Delete ${w.title}`}
-                                className="p-1.5 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-500 cursor-pointer"
+                                className="p-1.5 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-50"
                               >
                                 <Trash2 className="w-3 h-3" />
                               </button>
@@ -594,15 +629,22 @@ export function ScopedCardsSection({
                   preferences={preferences}
                   isDark={isDark}
                   editMode={editMode}
-                  onChangeChartType={(id, chartType) => onPatchWidget(id, { chartType })}
-                  onChangeSpan={(id, colSpan) => onPatchWidget(id, { colSpan })}
+                  disabled={busyWidgetId !== null}
+                  onChangeChartType={(id, chartType) =>
+                    runWidgetUpdate(id, () => onPatchWidget(id, { chartType }))
+                  }
+                  onChangeSpan={(id, colSpan) =>
+                    runWidgetUpdate(id, () => onPatchWidget(id, { colSpan }))
+                  }
                   onMove={moveWidget}
-                  onToggleVisibility={(id) => onPatchWidget(id, { isVisible: false })}
+                  onToggleVisibility={(id) =>
+                    runWidgetUpdate(id, () => onPatchWidget(id, { isVisible: false }))
+                  }
                   onEdit={(w) => {
                     setEditingWidget(w);
                     setBuilderOpen(true);
                   }}
-                  onDelete={onDeleteWidget}
+                  onDelete={(id) => runWidgetUpdate(id, () => onDeleteWidget(id))}
                 />
               );
             }
@@ -660,27 +702,58 @@ export function ScopedCardsSection({
                       <>
                         <button
                           type="button"
-                          onClick={() => moveWidget(widget.id, -1)}
+                          disabled={busyWidgetId !== null}
+                          onClick={async () => {
+                            const ok = await confirm({
+                              title: 'Move Card Earlier?',
+                              description: `Move "${widget.title}" earlier in the layout?`,
+                              confirmText: 'Move Card',
+                              tone: 'warning',
+                            });
+                            if (ok) await moveWidget(widget.id, -1);
+                          }}
                           aria-label="Move card earlier"
-                          className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                          className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-50"
                         >
                           <ChevronLeft className="w-3 h-3" />
                         </button>
                         <button
                           type="button"
-                          onClick={() => moveWidget(widget.id, 1)}
+                          disabled={busyWidgetId !== null}
+                          onClick={async () => {
+                            const ok = await confirm({
+                              title: 'Move Card Later?',
+                              description: `Move "${widget.title}" later in the layout?`,
+                              confirmText: 'Move Card',
+                              tone: 'warning',
+                            });
+                            if (ok) await moveWidget(widget.id, 1);
+                          }}
                           aria-label="Move card later"
-                          className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                          className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-50"
                         >
                           <ChevronRight className="w-3 h-3" />
                         </button>
                         <select
                           value={widget.colSpan}
-                          onChange={(e) =>
-                            onPatchWidget(widget.id, { colSpan: Number(e.target.value) })
-                          }
+                          disabled={busyWidgetId !== null}
+                          onChange={async (e) => {
+                            const nextSpan = Number(e.target.value);
+                            if (nextSpan === widget.colSpan) return;
+                            const ok = await confirm({
+                              title: 'Resize Card Width?',
+                              description: `Change "${widget.title}" width to ${nextSpan} column${nextSpan === 1 ? '' : 's'}?`,
+                              confirmText: 'Apply Width',
+                              tone: 'warning',
+                            });
+                            if (ok) {
+                              await runWidgetUpdate(widget.id, () =>
+                                onPatchWidget(widget.id, { colSpan: nextSpan }),
+                              );
+                            }
+                          }}
                           aria-label="Card width"
-                          className="px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-transparent text-[10px] font-mono"
+                          className="px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-transparent text-[10px] font-mono disabled:opacity-50"
                         >
                           <option value={1}>1c</option>
                           <option value={2}>2c</option>
@@ -691,39 +764,60 @@ export function ScopedCardsSection({
                     )}
                     <button
                       type="button"
+                      disabled={busyWidgetId !== null}
                       onClick={() => {
                         setEditingWidget(widget);
                         setBuilderOpen(true);
                       }}
                       title="Edit card"
                       aria-label={`Edit ${widget.title}`}
-                      className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-emerald-600 cursor-pointer"
+                      className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-emerald-600 cursor-pointer disabled:opacity-50"
                     >
                       <Pencil className="w-3 h-3" />
                     </button>
                     <button
                       type="button"
-                      onClick={() => onPatchWidget(widget.id, { isVisible: false })}
+                      disabled={busyWidgetId !== null}
+                      onClick={async () => {
+                        const ok = await confirm({
+                          title: 'Remove Card from Page?',
+                          description: `Hide "${widget.title}" from this page? You can add it back from the Card Library anytime.`,
+                          confirmText: 'Hide Card',
+                          tone: 'warning',
+                        });
+                        if (ok) {
+                          await runWidgetUpdate(widget.id, () =>
+                            onPatchWidget(widget.id, { isVisible: false }),
+                          );
+                        }
+                      }}
                       title="Remove from page"
                       aria-label={`Remove ${widget.title} from page`}
-                      className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-amber-500 cursor-pointer"
+                      className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-amber-500 cursor-pointer disabled:opacity-50"
                     >
-                      <EyeOff className="w-3 h-3" />
+                      {busyWidgetId === widget.id ? (
+                        <span className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin block" />
+                      ) : (
+                        <EyeOff className="w-3 h-3" />
+                      )}
                     </button>
                     {!widget.isPredefined && (
                       <button
                         type="button"
+                        disabled={busyWidgetId !== null}
                         onClick={async () => {
                           const ok = await confirm({
                             title: 'Delete Custom Card?',
                             description: `Are you sure you want to permanently delete "${widget.title}"? This action cannot be undone.`,
                             confirmText: 'Delete Card',
                           });
-                          if (ok) await onDeleteWidget(widget.id);
+                          if (ok) {
+                            await runWidgetUpdate(widget.id, () => onDeleteWidget(widget.id));
+                          }
                         }}
                         title="Delete custom card"
                         aria-label={`Delete ${widget.title}`}
-                        className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-500 cursor-pointer"
+                        className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-50"
                       >
                         <Trash2 className="w-3 h-3" />
                       </button>

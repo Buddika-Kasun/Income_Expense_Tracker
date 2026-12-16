@@ -11,7 +11,7 @@ import {
   Snowflake,
   StopCircle,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { formatCurrency, formatDisplayDate, getTypeIcon } from '../lib/formatters';
 import {
   BillingCycleItem,
@@ -157,10 +157,12 @@ export function TodoWorkspaceView({
   const [subTab, setSubTab] = useState<'scheduled' | 'matrix'>('scheduled');
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonth);
   const [showAllMonths, setShowAllMonths] = useState(false);
-  const [rulesExpanded, setRulesExpanded] = useState(true);
+  const [rulesExpanded, setRulesExpanded] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<TodoScheduleItem | null>(
     null,
   );
+  const [stoppingScheduleId, setStoppingScheduleId] = useState<number | null>(null);
+  const stopInFlightRef = useRef(false);
 
   const typeMap = useMemo(() => new Map(types.map((t) => [t.id, t])), [types]);
 
@@ -216,14 +218,20 @@ export function TodoWorkspaceView({
   const visibleSchedules = useMemo(() => {
     if (showAllMonths) return activeSchedules;
     return activeSchedules.filter(
-      (s) => s.startDate.slice(0, 7) <= selectedMonth,
+      (s) =>
+        s.startDate.slice(0, 7) <= selectedMonth ||
+        todos.some(
+          (t) =>
+            t.scheduleId === s.id && t.plannedDate.slice(0, 7) === selectedMonth,
+        ),
     );
-  }, [activeSchedules, showAllMonths, selectedMonth]);
+  }, [activeSchedules, showAllMonths, selectedMonth, todos]);
 
   const defaultAddDate =
     selectedMonth === currentMonth ? todayIso : `${selectedMonth}-01`;
 
   const handleStopRule = async (sched: TodoScheduleItem) => {
+    if (stopInFlightRef.current || stoppingScheduleId !== null) return;
     const deleteUnpaid = await confirm({
       title: `Stop "${sched.name}" Repeat Rule?`,
       description:
@@ -232,7 +240,14 @@ export function TodoWorkspaceView({
       cancelText: 'Cancel',
     });
     if (!deleteUnpaid) return;
-    await onStopTodoSchedule(sched.id, true);
+    stopInFlightRef.current = true;
+    setStoppingScheduleId(sched.id);
+    try {
+      await onStopTodoSchedule(sched.id, true);
+    } finally {
+      stopInFlightRef.current = false;
+      setStoppingScheduleId(null);
+    }
   };
 
   return (
@@ -567,19 +582,27 @@ export function TodoWorkspaceView({
                           </span>
                           <button
                             type="button"
+                            disabled={stoppingScheduleId !== null}
                             onClick={() => setEditingSchedule(sched)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
                           >
                             <Pencil className="w-3.5 h-3.5" />
                             <span>Edit Schedule</span>
                           </button>
                           <button
                             type="button"
+                            disabled={stoppingScheduleId !== null}
                             onClick={() => handleStopRule(sched)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer disabled:opacity-50"
                           >
-                            <StopCircle className="w-3.5 h-3.5" />
-                            <span>Stop Repeat</span>
+                            {stoppingScheduleId === sched.id ? (
+                              <span className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                            ) : (
+                              <StopCircle className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {stoppingScheduleId === sched.id ? 'Stopping...' : 'Stop Repeat'}
+                            </span>
                           </button>
                         </div>
                       </div>

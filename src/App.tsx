@@ -40,6 +40,7 @@ import { DevView } from "./components/DevView";
 import { GuidedTourModal, TourTargetTab } from "./components/GuidedTourModal";
 import { LedgerView } from "./components/LedgerView";
 import { ManualView } from "./components/ManualView";
+import { TermsConditionsView } from "./components/TermsConditionsView";
 import { CoachStepId, OnboardingCoach } from "./components/OnboardingCoach";
 import { OverviewView } from "./components/OverviewView";
 import { SheetImporterModal } from "./components/SheetImporterModal";
@@ -51,6 +52,7 @@ import {
 } from "./components/TodoSection";
 import { TodoDetailTarget } from "./components/TodoItemDetailView";
 import { TodoWorkspaceView } from "./components/TodoWorkspaceView";
+import { WelcomeSplashScreen } from "./components/WelcomeSplashScreen";
 import {
   apiRequest,
   setAuthTokenProvider,
@@ -76,7 +78,7 @@ import {
 } from "./shared/types";
 import { usePullToRefresh } from "./lib/usePullToRefresh";
 import { PullToRefreshSpinner } from "./components/PullToRefreshSpinner";
-import { ConfirmProvider } from "./components/ConfirmDialog";
+import { ConfirmProvider, useConfirm } from "./components/ConfirmDialog";
 import { usePWAInstall } from "./lib/usePWAInstall";
 import {
   PWAAppModal,
@@ -85,6 +87,39 @@ import {
 } from "./components/PWAInstallControl";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 
+function ConfirmUndoImportButton({
+  batch,
+  disabled,
+  isUndoing,
+  onConfirmUndo,
+}: {
+  batch: ImportBatchItem;
+  disabled: boolean;
+  isUndoing: boolean;
+  onConfirmUndo: (batchId: number) => Promise<void>;
+}) {
+  const confirm = useConfirm();
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={async () => {
+        const ok = await confirm({
+          title: "Undo Spreadsheet Import?",
+          description: `Revert "${batch.fileName}" (${batch.summary})? All entries or items created by this import will be removed.`,
+          confirmText: "Undo Import",
+          tone: "warning",
+        });
+        if (ok) await onConfirmUndo(batch.id);
+      }}
+      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+    >
+      <RotateCcw className={`w-3 h-3 ${isUndoing ? "animate-spin" : ""}`} />
+      <span>{isUndoing ? "Undoing..." : "Undo Import"}</span>
+    </button>
+  );
+}
+
 type ActiveTab =
   | "overview"
   | "ledger"
@@ -92,6 +127,7 @@ type ActiveTab =
   | "analytics"
   | "customize"
   | "manual"
+  | "terms"
   | "admin"
   | "dev";
 
@@ -163,6 +199,8 @@ export default function App() {
 
   const loadSeqRef = useRef(0);
   const skipNextCycleEffectRef = useRef(false);
+  const qeInFlightRef = useRef(false);
+  const undoInFlightRef = useRef(false);
 
   const [importerOpen, setImporterOpen] = useState(false);
   const [importBanner, setImportBanner] = useState<{
@@ -424,32 +462,75 @@ export default function App() {
 
   const handleUpdatePreferences = async (patch: Partial<UserPreferences>) => {
     if (!workspace) return;
-    setWorkspace({
-      ...workspace,
-      preferences: { ...workspace.preferences, ...patch },
-    });
-    await apiRequest("/api/preferences", {
-      method: "PATCH",
-      body: JSON.stringify(patch),
-    });
-    await loadWorkspace(selectedCycleId);
+    const prevPreferences = workspace.preferences;
+    const needsAnalyticsReload =
+      patch.includeSavingsInPace !== undefined ||
+      patch.timezone !== undefined ||
+      patch.country !== undefined;
+    setWorkspace((prev) =>
+      prev
+        ? {
+            ...prev,
+            preferences: { ...prev.preferences, ...patch },
+          }
+        : prev,
+    );
+    try {
+      const updatedPrefs = await apiRequest<UserPreferences>("/api/preferences", {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      setWorkspace((prev) =>
+        prev ? { ...prev, preferences: updatedPrefs } : prev,
+      );
+      if (needsAnalyticsReload) {
+        await loadWorkspace(selectedCycleId);
+      }
+    } catch (err) {
+      setWorkspace((prev) =>
+        prev ? { ...prev, preferences: prevPreferences } : prev,
+      );
+      throw err;
+    }
   };
 
   const handleToggleTheme = () => {
     const nextTheme: ThemeMode = resolvedDark ? "light" : "dark";
     setLocalTheme(nextTheme);
     if (workspace) {
-      handleUpdatePreferences({ theme: nextTheme });
+      setWorkspace((prev) =>
+        prev
+          ? {
+              ...prev,
+              preferences: { ...prev.preferences, theme: nextTheme },
+            }
+          : prev,
+      );
+      apiRequest<UserPreferences>("/api/preferences", {
+        method: "PATCH",
+        body: JSON.stringify({ theme: nextTheme }),
+      }).catch(() => {
+        // Keep responsive local toggle even if transient error occurs
+      });
     }
   };
 
   const handleUpdateWidgets = async (nextWidgets: DashboardWidgetItem[]) => {
     if (!workspace) return;
-    setWorkspace({ ...workspace, widgets: nextWidgets });
-    await apiRequest("/api/widgets/layout", {
-      method: "PUT",
-      body: JSON.stringify({ widgets: nextWidgets }),
-    });
+    const prevWidgets = workspace.widgets;
+    setWorkspace((prev) => (prev ? { ...prev, widgets: nextWidgets } : prev));
+    try {
+      const saved = await apiRequest<DashboardWidgetItem[]>("/api/widgets/layout", {
+        method: "PUT",
+        body: JSON.stringify({ widgets: nextWidgets }),
+      });
+      if (Array.isArray(saved)) {
+        setWorkspace((prev) => (prev ? { ...prev, widgets: saved } : prev));
+      }
+    } catch (err) {
+      setWorkspace((prev) => (prev ? { ...prev, widgets: prevWidgets } : prev));
+      throw err;
+    }
   };
 
   const handleAddWidget = async (payload: {
@@ -460,11 +541,13 @@ export default function App() {
     page?: WidgetPage;
     config: SafeCardConfig;
   }) => {
-    await apiRequest("/api/widgets", {
+    const created = await apiRequest<DashboardWidgetItem>("/api/widgets", {
       method: "POST",
       body: JSON.stringify(payload),
     });
-    await loadWorkspace(selectedCycleId);
+    setWorkspace((prev) =>
+      prev ? { ...prev, widgets: [...prev.widgets, created] } : prev,
+    );
   };
 
   const handlePatchWidget = async (
@@ -477,24 +560,45 @@ export default function App() {
       config?: SafeCardConfig;
     },
   ) => {
-    await apiRequest(`/api/widgets/${id}`, {
+    const updated = await apiRequest<DashboardWidgetItem>(`/api/widgets/${id}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
     });
-    await loadWorkspace(selectedCycleId);
+    setWorkspace((prev) =>
+      prev
+        ? {
+            ...prev,
+            widgets: prev.widgets.map((w) => (w.id === id ? updated : w)),
+          }
+        : prev,
+    );
   };
 
   const handleDeleteWidget = async (id: number) => {
     await apiRequest(`/api/widgets/${id}`, { method: "DELETE" });
-    await loadWorkspace(selectedCycleId);
+    setWorkspace((prev) =>
+      prev
+        ? { ...prev, widgets: prev.widgets.filter((w) => w.id !== id) }
+        : prev,
+    );
   };
 
   const handleResetWidgets = async () => {
-    await apiRequest("/api/widgets/reset", {
+    const inserted = await apiRequest<DashboardWidgetItem[]>("/api/widgets/reset", {
       method: "POST",
       body: JSON.stringify({ page: "overview" }),
     });
-    await loadWorkspace(selectedCycleId);
+    setWorkspace((prev) =>
+      prev
+        ? {
+            ...prev,
+            widgets: [
+              ...inserted,
+              ...prev.widgets.filter((w) => w.page !== "overview"),
+            ],
+          }
+        : prev,
+    );
   };
 
   const handleCreateCycle = async (payload: {
@@ -796,6 +900,32 @@ export default function App() {
     await loadWorkspace(selectedCycleId);
   };
 
+  const applyPlanStateUpdate = (nextPlans: FinancialPlanItem[]) => {
+    const sorted = [...nextPlans].sort(
+      (a, b) => a.targetDate.localeCompare(b.targetDate) || a.id - b.id,
+    );
+    const plansTotalTarget = sorted.reduce((acc, p) => acc + p.targetAmount, 0);
+    const plansTotalSaved = sorted.reduce((acc, p) => acc + p.currentAmount, 0);
+    const plansCompletionPct =
+      plansTotalTarget > 0
+        ? Math.min(100, Math.round((plansTotalSaved / plansTotalTarget) * 100))
+        : 0;
+    setWorkspace((prev) =>
+      prev
+        ? {
+            ...prev,
+            plans: sorted,
+            overall: {
+              ...prev.overall,
+              plansTotalTarget,
+              plansTotalSaved,
+              plansCompletionPct,
+            },
+          }
+        : prev,
+    );
+  };
+
   const handleCreatePlan = async (payload: {
     title: string;
     targetAmount: number;
@@ -804,27 +934,31 @@ export default function App() {
     color: string;
     note: string;
   }) => {
-    await apiRequest("/api/plans", {
+    const created = await apiRequest<FinancialPlanItem>("/api/plans", {
       method: "POST",
       body: JSON.stringify(payload),
     });
-    await loadWorkspace(selectedCycleId);
+    applyPlanStateUpdate([...(workspace?.plans || []), created]);
   };
 
   const handleUpdatePlan = async (
     id: number,
     payload: Partial<FinancialPlanItem>,
   ) => {
-    await apiRequest(`/api/plans/${id}`, {
+    const updated = await apiRequest<FinancialPlanItem>(`/api/plans/${id}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
     });
-    await loadWorkspace(selectedCycleId);
+    applyPlanStateUpdate(
+      (workspace?.plans || []).map((p) => (p.id === id ? updated : p)),
+    );
   };
 
   const handleDeletePlan = async (id: number) => {
     await apiRequest(`/api/plans/${id}`, { method: "DELETE" });
-    await loadWorkspace(selectedCycleId);
+    applyPlanStateUpdate(
+      (workspace?.plans || []).filter((p) => p.id !== id),
+    );
   };
 
   const handleClaimInitialRoles = async () => {
@@ -833,6 +967,8 @@ export default function App() {
   };
 
   const handleUndoImportBatch = async (batchId: number) => {
+    if (undoInFlightRef.current || undoingBatchId !== null) return;
+    undoInFlightRef.current = true;
     setUndoingBatchId(batchId);
     setBannerError(null);
     try {
@@ -855,6 +991,7 @@ export default function App() {
         err instanceof Error ? err.message : "Failed to undo import batch",
       );
     } finally {
+      undoInFlightRef.current = false;
       setUndoingBatchId(null);
     }
   };
@@ -928,9 +1065,7 @@ export default function App() {
   if (!authReady) {
     return (
       <MotionConfig reducedMotion="user">
-        <div className="min-h-screen bg-slate-50 dark:bg-[#090d14] flex items-center justify-center">
-          <div className="w-6 h-6 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-        </div>
+        <WelcomeSplashScreen statusMessage="Welcome! Checking your session..." />
       </MotionConfig>
     );
   }
@@ -1101,8 +1236,10 @@ export default function App() {
               </span>
             </motion.div>
             <span className="hidden md:inline text-sm font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
-              {visibleNavItems.find((i) => i.id === activeTab)?.label ||
-                "Overview"}
+              {activeTab === "terms"
+                ? "Terms & Conditions"
+                : visibleNavItems.find((i) => i.id === activeTab)?.label ||
+                  "Overview"}
             </span>
           </div>
 
@@ -1412,19 +1549,12 @@ export default function App() {
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   {importBanner.batch && !importBanner.batch.isUndone && (
-                    <button
-                      type="button"
+                    <ConfirmUndoImportButton
+                      batch={importBanner.batch}
                       disabled={undoingBatchId !== null}
-                      onClick={() => handleUndoImportBatch(importBanner.batch!.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>
-                        {undoingBatchId === importBanner.batch.id
-                          ? "Undoing..."
-                          : "Undo Import"}
-                      </span>
-                    </button>
+                      isUndoing={undoingBatchId === importBanner.batch.id}
+                      onConfirmUndo={handleUndoImportBatch}
+                    />
                   )}
                   <button
                     type="button"
@@ -1440,14 +1570,11 @@ export default function App() {
           </AnimatePresence>
 
           {loadingWorkspace && !workspace ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <div
-                  key={i}
-                  className="h-28 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] animate-pulse"
-                />
-              ))}
-            </div>
+            <WelcomeSplashScreen
+              compact={true}
+              userName={firebaseUser.displayName}
+              statusMessage="Loading your pay cycles, ledger entries, and analytics..."
+            />
           ) : workspace ? (
             <AnimatePresence mode="wait">
               <motion.div
@@ -1613,6 +1740,28 @@ export default function App() {
                     onStartTour={handleStartManualTour}
                     onStartSetupCoach={handleStartSetupCoach}
                     onNavigateTab={(tab) => setActiveTab(tab)}
+                    onOpenTerms={() => {
+                      setActiveTab("terms");
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                  />
+                )}
+
+                {activeTab === "terms" && (
+                  <TermsConditionsView
+                    backLabel="Back to Help & Manual"
+                    onBack={() => {
+                      setActiveTab("manual");
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    onOpenFeedback={() => {
+                      setActiveTab("manual");
+                      setTimeout(() => {
+                        document
+                          .getElementById("user-feedback")
+                          ?.scrollIntoView({ behavior: "smooth" });
+                      }, 220);
+                    }}
                   />
                 )}
 
@@ -1720,7 +1869,7 @@ export default function App() {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (qeSubmitting) return;
+                if (qeSubmitting || qeInFlightRef.current) return;
                 // ← NEW: guard when no cycles exist
                 if (!workspace.cycles.length) {
                   setBannerError(
@@ -1739,6 +1888,7 @@ export default function App() {
                   !qeTypeId
                 )
                   return;
+                qeInFlightRef.current = true;
                 setQeSubmitting(true);
                 setQeError(null);
                 try {
@@ -1758,6 +1908,7 @@ export default function App() {
                     err instanceof Error ? err.message : "Failed to save entry",
                   );
                 } finally {
+                  qeInFlightRef.current = false;
                   setQeSubmitting(false);
                 }
               }}

@@ -11,6 +11,7 @@ import {
   PieChart as PieIcon,
   Trash2,
 } from 'lucide-react';
+import { useRef, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -57,12 +58,13 @@ interface DynamicChartCardProps {
   preferences: UserPreferences;
   isDark: boolean;
   editMode: boolean;
-  onChangeChartType: (id: number, chartType: ChartVariant) => void;
-  onChangeSpan: (id: number, colSpan: number) => void;
-  onMove: (id: number, direction: -1 | 1) => void;
-  onToggleVisibility: (id: number) => void;
+  disabled?: boolean;
+  onChangeChartType: (id: number, chartType: ChartVariant) => Promise<void> | void;
+  onChangeSpan: (id: number, colSpan: number) => Promise<void> | void;
+  onMove: (id: number, direction: -1 | 1) => Promise<void> | void;
+  onToggleVisibility: (id: number) => Promise<void> | void;
   onEdit?: (widget: DashboardWidgetItem) => void;
-  onDelete: (id: number) => void;
+  onDelete: (id: number) => Promise<void> | void;
 }
 
 const CHART_SWITCHER_OPTIONS: Array<{ value: ChartVariant; label: string; icon: typeof BarChart2 }> = [
@@ -85,6 +87,7 @@ export function DynamicChartCard({
   preferences,
   isDark,
   editMode,
+  disabled = false,
   onChangeChartType,
   onChangeSpan,
   onMove,
@@ -93,6 +96,34 @@ export function DynamicChartCard({
   onDelete,
 }: DynamicChartCardProps) {
   const confirm = useConfirm();
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
+  const isBusy = disabled || busyAction !== null;
+
+  const runAction = async (
+    actionKey: string,
+    confirmOpts: {
+      title: string;
+      description: string;
+      confirmText: string;
+      tone?: 'danger' | 'warning';
+    } | null,
+    fn: () => Promise<void> | void,
+  ) => {
+    if (inFlightRef.current || isBusy) return;
+    if (confirmOpts) {
+      const ok = await confirm(confirmOpts);
+      if (!ok) return;
+    }
+    inFlightRef.current = true;
+    setBusyAction(actionKey);
+    try {
+      await fn();
+    } finally {
+      inFlightRef.current = false;
+      setBusyAction(null);
+    }
+  };
   const datasetKey = String(widget.config?.dataset || 'daily_velocity');
   const isBuilderCard = widget.config?.source === 'builder';
   const gridStroke = isDark ? 'rgba(148, 163, 184, 0.12)' : 'rgba(15, 23, 42, 0.08)';
@@ -293,16 +324,33 @@ export function DynamicChartCard({
                 <button
                   key={opt.value}
                   type="button"
-                  onClick={() => onChangeChartType(widget.id, opt.value)}
+                  disabled={isBusy}
+                  onClick={() => {
+                    if (active) return;
+                    void runAction(
+                      `chart-${opt.value}`,
+                      {
+                        title: 'Change Chart Style?',
+                        description: `Switch "${widget.title}" to ${opt.label} chart view?`,
+                        confirmText: `Use ${opt.label}`,
+                        tone: 'warning',
+                      },
+                      () => onChangeChartType(widget.id, opt.value),
+                    );
+                  }}
                   title={`Switch to ${opt.label} chart`}
                   aria-label={`Switch to ${opt.label} chart`}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
                     active
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                       : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  {busyAction === `chart-${opt.value}` ? (
+                    <span className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                  ) : (
+                    <Icon className="w-3.5 h-3.5" />
+                  )}
                   <span className="hidden sm:inline">{opt.label}</span>
                 </button>
               );
@@ -313,27 +361,65 @@ export function DynamicChartCard({
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => onMove(widget.id, -1)}
+                disabled={isBusy}
+                onClick={() =>
+                  void runAction(
+                    'move-left',
+                    {
+                      title: 'Move Card Earlier?',
+                      description: `Move "${widget.title}" earlier in the layout?`,
+                      confirmText: 'Move Card',
+                      tone: 'warning',
+                    },
+                    () => onMove(widget.id, -1),
+                  )
+                }
                 title="Move earlier"
                 aria-label="Move card earlier"
-                className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-50"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
-                onClick={() => onMove(widget.id, 1)}
+                disabled={isBusy}
+                onClick={() =>
+                  void runAction(
+                    'move-right',
+                    {
+                      title: 'Move Card Later?',
+                      description: `Move "${widget.title}" later in the layout?`,
+                      confirmText: 'Move Card',
+                      tone: 'warning',
+                    },
+                    () => onMove(widget.id, 1),
+                  )
+                }
                 title="Move later"
                 aria-label="Move card later"
-                className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-50"
               >
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
               <select
                 value={widget.colSpan}
-                onChange={(e) => onChangeSpan(widget.id, Number(e.target.value))}
+                disabled={isBusy}
+                onChange={(e) => {
+                  const nextSpan = Number(e.target.value);
+                  if (nextSpan === widget.colSpan) return;
+                  void runAction(
+                    'span',
+                    {
+                      title: 'Resize Card Width?',
+                      description: `Change "${widget.title}" width to ${nextSpan} column${nextSpan === 1 ? '' : 's'}?`,
+                      confirmText: 'Apply Width',
+                      tone: 'warning',
+                    },
+                    () => onChangeSpan(widget.id, nextSpan),
+                  );
+                }}
                 aria-label="Card column width"
-                className="px-1.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-transparent text-[11px] font-mono"
+                className="px-1.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-transparent text-[11px] font-mono disabled:opacity-50"
               >
                 <option value={1}>1 col</option>
                 <option value={2}>2 col</option>
@@ -343,39 +429,64 @@ export function DynamicChartCard({
               {onEdit && (
                 <button
                   type="button"
+                  disabled={isBusy}
                   onClick={() => onEdit(widget)}
                   title="Edit card"
                   aria-label="Edit card"
-                  className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-emerald-600 cursor-pointer"
+                  className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-emerald-600 cursor-pointer disabled:opacity-50"
                 >
                   <Pencil className="w-3.5 h-3.5" />
                 </button>
               )}
               <button
                 type="button"
-                onClick={() => onToggleVisibility(widget.id)}
+                disabled={isBusy}
+                onClick={() =>
+                  void runAction(
+                    'hide',
+                    {
+                      title: 'Hide Chart Card?',
+                      description: `Remove "${widget.title}" from this page? You can restore it later from the hidden cards tray/library.`,
+                      confirmText: 'Hide Card',
+                      tone: 'warning',
+                    },
+                    () => onToggleVisibility(widget.id),
+                  )
+                }
                 title="Remove from page"
                 aria-label="Remove from page"
-                className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-amber-500 cursor-pointer"
+                className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-amber-500 cursor-pointer disabled:opacity-50"
               >
-                <EyeOff className="w-3.5 h-3.5" />
+                {busyAction === 'hide' ? (
+                  <span className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin block" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5" />
+                )}
               </button>
               {!widget.isPredefined && (
                 <button
                   type="button"
-                  onClick={async () => {
-                    const ok = await confirm({
-                      title: 'Delete Custom Chart?',
-                      description: `Are you sure you want to permanently delete "${widget.title}"? This action cannot be undone.`,
-                      confirmText: 'Delete Chart',
-                    });
-                    if (ok) await onDelete(widget.id);
-                  }}
+                  disabled={isBusy}
+                  onClick={() =>
+                    void runAction(
+                      'delete',
+                      {
+                        title: 'Delete Custom Chart?',
+                        description: `Are you sure you want to permanently delete "${widget.title}"? This action cannot be undone.`,
+                        confirmText: 'Delete Chart',
+                      },
+                      () => onDelete(widget.id),
+                    )
+                  }
                   title="Delete custom card"
                   aria-label="Delete custom card"
-                  className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-500 cursor-pointer"
+                  className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-50"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  {busyAction === 'delete' ? (
+                    <span className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin block" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
                 </button>
               )}
             </div>
