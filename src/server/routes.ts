@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, ne, or, sql } from 'drizzle-orm';
 import { Router } from 'express';
 import { db } from '../db/index.ts';
 import {
@@ -22,6 +22,7 @@ import {
   PREBUILT_LEDGER_WIDGETS,
   ensureScopedPredefinedWidgets,
   ensureUserWorkspaceSeeded,
+  invalidateUserSeedCache,
   seedSampleDataset,
 } from '../db/seed.ts';
 import {
@@ -53,6 +54,7 @@ import {
 import {
   AuthRequest,
   getEnvRoleAllowlists,
+  markInitialRolesClaimed,
   requireAdmin,
   requireAuth,
   requireDev,
@@ -64,6 +66,28 @@ apiRouter.use(requireAuth);
 
 function getWorkspaceUserId(req: AuthRequest): number {
   return req.effectiveUserId ?? req.dbUser!.id;
+}
+
+function parsePositiveInt(val: unknown): number | null {
+  const n = Number(val);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+const DISALLOWED_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeActiveMonthsList(raw: unknown): string[] | null {
+  if (!Array.isArray(raw)) return null;
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue;
+    const trimmed = entry.trim().slice(0, 32);
+    if (!trimmed || DISALLOWED_OBJECT_KEYS.has(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    cleaned.push(trimmed);
+    if (cleaned.length >= 120) break;
+  }
+  return cleaned;
 }
 
 async function loadMatrixForUser(userId: number, activeMonths: string[]): Promise<MatrixPayload> {
@@ -276,13 +300,21 @@ function computeNextRepeatDate(
 }
 
 async function syncRecurringTodosForUserCycles(userId: number): Promise<number> {
-  const [cycles, schedules, items] = await Promise.all([
+  const [cycles, schedules] = await Promise.all([
     db.select().from(billingCycles).where(eq(billingCycles.userId, userId)),
-    db.select().from(todoSchedules).where(eq(todoSchedules.userId, userId)),
-    db.select().from(todoItems).where(eq(todoItems.userId, userId)),
+    db
+      .select()
+      .from(todoSchedules)
+      .where(
+        and(
+          eq(todoSchedules.userId, userId),
+          eq(todoSchedules.isActive, true),
+          eq(todoSchedules.scheduleType, 'REPEAT'),
+        ),
+      ),
   ]);
 
-  if (cycles.length === 0) return 0;
+  if (cycles.length === 0 || schedules.length === 0) return 0;
 
   let maxCycleEnd = '';
   for (const c of cycles) {
@@ -292,6 +324,12 @@ async function syncRecurringTodosForUserCycles(userId: number): Promise<number> 
     }
   }
   if (!maxCycleEnd) return 0;
+
+  const scheduleIds = schedules.map((s) => s.id);
+  const items = await db
+    .select({ scheduleId: todoItems.scheduleId, plannedDate: todoItems.plannedDate })
+    .from(todoItems)
+    .where(and(eq(todoItems.userId, userId), inArray(todoItems.scheduleId, scheduleIds)));
 
   const existingBySchedule = new Map<number, Set<string>>();
   for (const item of items) {
@@ -426,7 +464,10 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
     const workspaceUserId = getWorkspaceUserId(req);
     const cycleIdParam = req.query.cycleId ? Number(req.query.cycleId) : null;
 
-    await syncRecurringTodosForUserCycles(workspaceUserId);
+    await Promise.all([
+      syncRecurringTodosForUserCycles(workspaceUserId),
+      ensureScopedPredefinedWidgets(workspaceUserId),
+    ]);
 
     const [prefs, types, cycles, entries, widgets, plans, recentImportBatches, todoData] = await Promise.all([
       getUserPrefs(workspaceUserId),
@@ -471,15 +512,7 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
     const typedEntries = entries as CycleEntryItem[];
     const typedPlans = plans as FinancialPlanItem[];
 
-    const insertedScopedWidgets = await ensureScopedPredefinedWidgets(workspaceUserId);
-
-    let finalWidgets = insertedScopedWidgets
-      ? await db
-          .select()
-          .from(dashboardWidgets)
-          .where(eq(dashboardWidgets.userId, workspaceUserId))
-          .orderBy(asc(dashboardWidgets.sortOrder), asc(dashboardWidgets.id))
-      : widgets;
+    let finalWidgets = widgets;
 
     const overviewWidgets = finalWidgets.filter((w) => w.page === 'overview');
     const legacyKeys = new Set([
@@ -634,32 +667,30 @@ apiRouter.post('/cycles', async (req: AuthRequest, res) => {
     }
 
     const { title, startDate, endDate, expectedEnd, status } = req.body || {};
-    if (!startDate || typeof startDate !== 'string') {
-      return res.status(400).json({ error: 'Start date is required.' });
+    if (!isValidIsoDate(startDate)) {
+      return res.status(400).json({ error: 'Valid start date (YYYY-MM-DD) is required.' });
     }
-    const cleanStart = String(startDate).slice(0, 10);
+    const cleanStart = startDate.trim();
     const cycleStatus = status === 'CLOSED' ? 'CLOSED' : 'RUNNING';
 
     let cleanExpectedEnd =
-      typeof expectedEnd === 'string' && /^\d{4}-\d{2}-\d{2}/.test(expectedEnd.trim())
-        ? expectedEnd.trim().slice(0, 10)
-        : '';
+      isValidIsoDate(expectedEnd) ? expectedEnd.trim() : '';
     if (!cleanExpectedEnd) {
-      if (cycleStatus === 'CLOSED' && endDate) {
-        cleanExpectedEnd = String(endDate).slice(0, 10);
+      if (cycleStatus === 'CLOSED' && isValidIsoDate(endDate)) {
+        cleanExpectedEnd = endDate.trim();
       } else {
         cleanExpectedEnd = addOneMonthSameDay(cleanStart);
       }
     }
 
-    const cleanEnd =
-      cycleStatus === 'CLOSED'
-        ? String(endDate || cleanExpectedEnd).slice(0, 10)
-        : null;
+    let cleanEnd: string | null = null;
+    if (cycleStatus === 'CLOSED') {
+      cleanEnd = isValidIsoDate(endDate) ? endDate.trim() : cleanExpectedEnd;
+    }
 
     const cleanTitle =
       typeof title === 'string' && title.trim()
-        ? title.trim()
+        ? title.trim().slice(0, 120)
         : cycleStatus === 'CLOSED'
           ? `${cleanStart} to ${cleanEnd}`
           : `${cleanStart} to Current`;
@@ -685,7 +716,10 @@ apiRouter.post('/cycles', async (req: AuthRequest, res) => {
 
 apiRouter.patch('/cycles/:id', async (req: AuthRequest, res) => {
   try {
-    const cycleId = Number(req.params.id);
+    const cycleId = parsePositiveInt(req.params.id);
+    if (!cycleId) {
+      return res.status(400).json({ error: 'Invalid billing cycle ID' });
+    }
     const userId = getWorkspaceUserId(req);
     const { title, startDate, endDate, expectedEnd, status } = req.body || {};
 
@@ -718,14 +752,11 @@ apiRouter.patch('/cycles/:id', async (req: AuthRequest, res) => {
       }
     }
     const nextStart =
-      typeof startDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(startDate)
-        ? startDate.slice(0, 10)
-        : existing.startDate;
+      isValidIsoDate(startDate) ? startDate.trim() : existing.startDate;
 
-    const hasExplicitExpected =
-      typeof expectedEnd === 'string' && /^\d{4}-\d{2}-\d{2}/.test(expectedEnd.trim());
+    const hasExplicitExpected = isValidIsoDate(expectedEnd);
     let nextExpected = hasExplicitExpected
-      ? expectedEnd.trim().slice(0, 10)
+      ? expectedEnd.trim()
       : existing.expectedEnd;
 
     let nextEnd: string | null = existing.endDate;
@@ -735,17 +766,18 @@ apiRouter.patch('/cycles/:id', async (req: AuthRequest, res) => {
         nextExpected = addOneMonthSameDay(nextStart);
       }
     } else {
-      nextEnd =
-        typeof endDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(endDate)
-          ? endDate.slice(0, 10)
-          : existing.endDate || nextExpected;
+      nextEnd = isValidIsoDate(endDate)
+        ? endDate.trim()
+        : existing.endDate || nextExpected;
       if (expectedEnd === undefined && nextEnd) {
         nextExpected = nextEnd;
       }
     }
 
     const nextTitle =
-      typeof title === 'string' && title.trim() ? title.trim() : existing.title;
+      typeof title === 'string' && title.trim()
+        ? title.trim().slice(0, 120)
+        : existing.title;
 
     const [updated] = await db
       .update(billingCycles)
@@ -794,7 +826,9 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
     }
 
     const prefs = await getUserPrefs(userId);
-    const closeDate = String(endDate || getTodayIsoInTimezone(prefs.timezone)).slice(0, 10);
+    const closeDate = isValidIsoDate(endDate)
+      ? endDate.trim()
+      : getTodayIsoInTimezone(prefs.timezone);
 
     const resolvedAction: 'CARRY_FORWARD' | 'SAVING' | 'NONE' =
       closingAction === 'SAVING' || closingAction === 'CARRY_FORWARD' || closingAction === 'NONE'
@@ -803,126 +837,139 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
           ? 'CARRY_FORWARD'
           : 'NONE';
 
-    const userTypes = await db
-      .select()
-      .from(customTypes)
-      .where(eq(customTypes.userId, userId))
-      .orderBy(asc(customTypes.sortOrder), asc(customTypes.id));
-
-    if (resolvedAction === 'SAVING') {
-      const requestedAmt =
-        typeof savingAmount === 'number' && Number.isFinite(savingAmount)
-          ? savingAmount
-          : typeof rolloverBalance === 'number' && Number.isFinite(rolloverBalance)
-            ? rolloverBalance
-            : 0;
-      const roundedSaving = Math.round(requestedAmt * 100) / 100;
-
-      if (roundedSaving > 0) {
-        let targetSavingType =
-          savingTypeId !== undefined && savingTypeId !== null
-            ? userTypes.find((t) => t.id === Number(savingTypeId) && t.kind === 'SAVINGS')
-            : undefined;
-
-        if (!targetSavingType) {
-          targetSavingType =
-            userTypes.find((t) => t.kind === 'SAVINGS' && t.name.toLowerCase().includes('saving')) ||
-            userTypes.find((t) => t.kind === 'SAVINGS');
-        }
-
-        if (!targetSavingType) {
-          const [createdType] = await db
-            .insert(customTypes)
-            .values({
-              userId,
-              name: 'Savings',
-              kind: 'SAVINGS',
-              icon: 'PiggyBank',
-              color: '#0ea5e9',
-              budgetBucket: 'SAVINGS_DEBT',
-              sortOrder: userTypes.length + 1,
-              isActive: true,
-            })
-            .returning();
-          targetSavingType = createdType;
-        }
-
-        await db.insert(cycleEntries).values({
-          userId,
-          cycleId,
-          typeId: targetSavingType.id,
-          entryKind: 'SAVINGS',
-          date: closeDate,
-          name: 'Cycle Closing Savings',
-          value: roundedSaving,
-          note: `Saved remaining balance on close of ${existing[0].title}`,
-        });
-      }
-    }
-
-    const [updated] = await db
-      .update(billingCycles)
-      .set({
-        status: 'CLOSED',
-        endDate: closeDate,
-      })
-      .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, userId)))
-      .returning();
-
-    let createdNext = null;
     if (createNextCycle) {
       const otherRunning = await db
         .select({ id: billingCycles.id, title: billingCycles.title })
         .from(billingCycles)
-        .where(and(eq(billingCycles.userId, userId), eq(billingCycles.status, 'RUNNING')))
+        .where(
+          and(
+            eq(billingCycles.userId, userId),
+            eq(billingCycles.status, 'RUNNING'),
+            ne(billingCycles.id, cycleId),
+          ),
+        )
         .limit(1);
       if (otherRunning[0]) {
         return res.status(409).json({
           error: `Cannot start next running cycle while "${otherRunning[0].title}" is still running.`,
         });
       }
-      const nextStart = closeDate;
-      const nextExpectedEnd = addOneMonthSameDay(nextStart);
-      const title =
-        typeof nextTitle === 'string' && nextTitle.trim()
-          ? nextTitle.trim()
-          : `${nextStart} to Current`;
+    }
 
-      const [nextCycle] = await db
-        .insert(billingCycles)
-        .values({
-          userId,
-          title,
-          startDate: nextStart,
-          expectedEnd: nextExpectedEnd,
-          endDate: null,
-          status: 'RUNNING',
-        })
-        .returning();
-      createdNext = nextCycle;
+    const userTypes = await db
+      .select()
+      .from(customTypes)
+      .where(eq(customTypes.userId, userId))
+      .orderBy(asc(customTypes.sortOrder), asc(customTypes.id));
 
-      if (
-        resolvedAction === 'CARRY_FORWARD' &&
-        typeof rolloverBalance === 'number' &&
-        rolloverBalance > 0
-      ) {
-        const incomeType =
-          userTypes.find((t) => t.kind === 'INCOME' && t.name === 'Others') ||
-          userTypes.find((t) => t.kind === 'INCOME');
-        if (incomeType) {
-          await db.insert(cycleEntries).values({
+    const { updated, createdNext } = await db.transaction(async (tx) => {
+      if (resolvedAction === 'SAVING') {
+        const requestedAmt =
+          typeof savingAmount === 'number' && Number.isFinite(savingAmount)
+            ? savingAmount
+            : typeof rolloverBalance === 'number' && Number.isFinite(rolloverBalance)
+              ? rolloverBalance
+              : 0;
+        const roundedSaving = Math.round(requestedAmt * 100) / 100;
+
+        if (roundedSaving > 0) {
+          let targetSavingType =
+            savingTypeId !== undefined && savingTypeId !== null
+              ? userTypes.find((t) => t.id === Number(savingTypeId) && t.kind === 'SAVINGS')
+              : undefined;
+
+          if (!targetSavingType) {
+            targetSavingType =
+              userTypes.find((t) => t.kind === 'SAVINGS' && t.name.toLowerCase().includes('saving')) ||
+              userTypes.find((t) => t.kind === 'SAVINGS');
+          }
+
+          if (!targetSavingType) {
+            const [createdType] = await tx
+              .insert(customTypes)
+              .values({
+                userId,
+                name: 'Savings',
+                kind: 'SAVINGS',
+                icon: 'PiggyBank',
+                color: '#0ea5e9',
+                budgetBucket: 'SAVINGS_DEBT',
+                sortOrder: userTypes.length + 1,
+                isActive: true,
+              })
+              .returning();
+            targetSavingType = createdType;
+          }
+
+          await tx.insert(cycleEntries).values({
             userId,
-            cycleId: nextCycle.id,
-            typeId: incomeType.id,
-            entryKind: 'INCOME',
-            date: nextStart,
-            name: 'Previous Cycle Rollover',
-            value: Math.round(rolloverBalance * 100) / 100,
-            note: `Carried forward from ${existing[0].title}`,
+            cycleId,
+            typeId: targetSavingType.id,
+            entryKind: 'SAVINGS',
+            date: closeDate,
+            name: 'Cycle Closing Savings',
+            value: roundedSaving,
+            note: `Saved remaining balance on close of ${existing[0].title}`,
           });
         }
       }
-    }
+
+      const [closedRow] = await tx
+        .update(billingCycles)
+        .set({
+          status: 'CLOSED',
+          endDate: closeDate,
+        })
+        .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, userId)))
+        .returning();
+
+      let nextRow = null;
+      if (createNextCycle) {
+        const nextStart = closeDate;
+        const nextExpectedEnd = addOneMonthSameDay(nextStart);
+        const cleanNextTitle =
+          typeof nextTitle === 'string' && nextTitle.trim()
+            ? nextTitle.trim().slice(0, 120)
+            : `${nextStart} to Current`;
+
+        const [nextCycle] = await tx
+          .insert(billingCycles)
+          .values({
+            userId,
+            title: cleanNextTitle,
+            startDate: nextStart,
+            expectedEnd: nextExpectedEnd,
+            endDate: null,
+            status: 'RUNNING',
+          })
+          .returning();
+        nextRow = nextCycle;
+
+        if (
+          resolvedAction === 'CARRY_FORWARD' &&
+          typeof rolloverBalance === 'number' &&
+          rolloverBalance > 0
+        ) {
+          const incomeType =
+            userTypes.find((t) => t.kind === 'INCOME' && t.name === 'Others') ||
+            userTypes.find((t) => t.kind === 'INCOME');
+          if (incomeType) {
+            await tx.insert(cycleEntries).values({
+              userId,
+              cycleId: nextCycle.id,
+              typeId: incomeType.id,
+              entryKind: 'INCOME',
+              date: nextStart,
+              name: 'Previous Cycle Rollover',
+              value: Math.round(rolloverBalance * 100) / 100,
+              note: `Carried forward from ${existing[0].title}`,
+            });
+          }
+        }
+      }
+
+      return { updated: closedRow, createdNext: nextRow };
+    });
 
     await syncRecurringTodosForUserCycles(userId);
     res.json({ closedCycle: updated, nextCycle: createdNext });
@@ -934,44 +981,44 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
 
 apiRouter.delete('/cycles/:id', async (req: AuthRequest, res) => {
   try {
-    const cycleId = Number(req.params.id);
-    if (!Number.isInteger(cycleId) || cycleId <= 0) {
+    const cycleId = parsePositiveInt(req.params.id);
+    if (!cycleId) {
       return res.status(400).json({ error: 'Invalid cycle ID' });
     }
     const userId = getWorkspaceUserId(req);
 
-    // Ensure the cycle exists and belongs to the user before cleanup
     const [existingCycle] = await db
       .select({ id: billingCycles.id })
       .from(billingCycles)
       .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, userId)));
     if (!existingCycle) return res.status(404).json({ error: 'Cycle not found' });
 
-    // Remove scheduled To-Do items belonging to this cycle (without excluding dates on repeat rules,
-    // so re-creating a cycle covering those dates automatically re-creates them) and any linked ledger entries
-    const cycleTodoRows = await db
-      .select({ id: todoItems.id, ledgerEntryId: todoItems.ledgerEntryId })
-      .from(todoItems)
-      .where(and(eq(todoItems.cycleId, cycleId), eq(todoItems.userId, userId)));
+    const deleted = await db.transaction(async (tx) => {
+      const cycleTodoRows = await tx
+        .select({ id: todoItems.id, ledgerEntryId: todoItems.ledgerEntryId })
+        .from(todoItems)
+        .where(and(eq(todoItems.cycleId, cycleId), eq(todoItems.userId, userId)));
 
-    const linkedEntryIds = cycleTodoRows
-      .map((r) => r.ledgerEntryId)
-      .filter((id): id is number => typeof id === 'number' && id > 0);
+      const linkedEntryIds = cycleTodoRows
+        .map((r) => r.ledgerEntryId)
+        .filter((id): id is number => typeof id === 'number' && id > 0);
 
-    await db
-      .delete(todoItems)
-      .where(and(eq(todoItems.cycleId, cycleId), eq(todoItems.userId, userId)));
+      await tx
+        .delete(todoItems)
+        .where(and(eq(todoItems.cycleId, cycleId), eq(todoItems.userId, userId)));
 
-    if (linkedEntryIds.length > 0) {
-      await db
-        .delete(cycleEntries)
-        .where(and(eq(cycleEntries.userId, userId), inArray(cycleEntries.id, linkedEntryIds)));
-    }
+      if (linkedEntryIds.length > 0) {
+        await tx
+          .delete(cycleEntries)
+          .where(and(eq(cycleEntries.userId, userId), inArray(cycleEntries.id, linkedEntryIds)));
+      }
 
-    const deleted = await db
-      .delete(billingCycles)
-      .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, userId)))
-      .returning();
+      return tx
+        .delete(billingCycles)
+        .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, userId)))
+        .returning();
+    });
+
     if (!deleted[0]) return res.status(404).json({ error: 'Cycle not found' });
     res.json({ ok: true });
   } catch (error) {
@@ -982,7 +1029,10 @@ apiRouter.delete('/cycles/:id', async (req: AuthRequest, res) => {
 
 apiRouter.get('/cycles/:id/analytics', async (req: AuthRequest, res) => {
   try {
-    const cycleId = Number(req.params.id);
+    const cycleId = parsePositiveInt(req.params.id);
+    if (!cycleId) {
+      return res.status(400).json({ error: 'Invalid cycle ID' });
+    }
     const userId = getWorkspaceUserId(req);
     const [prefs, types, cycles, entries, todoData] = await Promise.all([
       getUserPrefs(userId),
@@ -1014,25 +1064,31 @@ apiRouter.get('/cycles/:id/analytics', async (req: AuthRequest, res) => {
 // Entries CRUD
 apiRouter.post('/cycles/:id/entries', async (req: AuthRequest, res) => {
   try {
-    const cycleId = Number(req.params.id);
+    const cycleId = parsePositiveInt(req.params.id);
+    if (!cycleId) {
+      return res.status(400).json({ error: 'Invalid cycle ID' });
+    }
     const userId = getWorkspaceUserId(req);
     const { typeId, date, name, value, note } = req.body || {};
 
-    const numVal = Number(value);
-    if (!typeId || !date || !name || !Number.isFinite(numVal) || numVal <= 0) {
+    const cleanTypeId = parsePositiveInt(typeId);
+    const cleanName = typeof name === 'string' ? name.trim().slice(0, 120) : '';
+    const numVal = Math.round(Number(value) * 100) / 100;
+    if (!cleanTypeId || !isValidIsoDate(date) || !cleanName || !Number.isFinite(numVal) || numVal <= 0) {
       return res.status(400).json({ error: 'Valid type, date, name, and positive value are required.' });
     }
 
-    const [cycleRow] = await db
-      .select()
-      .from(billingCycles)
-      .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, userId)));
+    const [[cycleRow], [typeRow]] = await Promise.all([
+      db
+        .select()
+        .from(billingCycles)
+        .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, userId))),
+      db
+        .select()
+        .from(customTypes)
+        .where(and(eq(customTypes.id, cleanTypeId), eq(customTypes.userId, userId))),
+    ]);
     if (!cycleRow) return res.status(404).json({ error: 'Cycle not found' });
-
-    const [typeRow] = await db
-      .select()
-      .from(customTypes)
-      .where(and(eq(customTypes.id, Number(typeId)), eq(customTypes.userId, userId)));
     if (!typeRow) return res.status(400).json({ error: 'Selected type not found' });
 
     const [created] = await db
@@ -1042,10 +1098,10 @@ apiRouter.post('/cycles/:id/entries', async (req: AuthRequest, res) => {
         cycleId,
         typeId: typeRow.id,
         entryKind: typeRow.kind,
-        date: String(date).slice(0, 10),
-        name: String(name).trim(),
+        date: date.trim(),
+        name: cleanName,
         value: numVal,
-        note: typeof note === 'string' ? note.trim() : '',
+        note: typeof note === 'string' ? note.trim().slice(0, 400) : '',
       })
       .returning();
 
@@ -1058,7 +1114,10 @@ apiRouter.post('/cycles/:id/entries', async (req: AuthRequest, res) => {
 
 apiRouter.patch('/entries/:entryId', async (req: AuthRequest, res) => {
   try {
-    const entryId = Number(req.params.entryId);
+    const entryId = parsePositiveInt(req.params.entryId);
+    if (!entryId) {
+      return res.status(400).json({ error: 'Invalid entry ID' });
+    }
     const userId = getWorkspaceUserId(req);
     const { typeId, date, name, value, note } = req.body || {};
 
@@ -1071,43 +1130,52 @@ apiRouter.patch('/entries/:entryId', async (req: AuthRequest, res) => {
     let nextTypeId = existing.typeId;
     let nextKind = existing.entryKind;
     if (typeId !== undefined) {
+      const cleanTypeId = parsePositiveInt(typeId);
+      if (!cleanTypeId) return res.status(400).json({ error: 'Invalid type' });
       const [typeRow] = await db
         .select()
         .from(customTypes)
-        .where(and(eq(customTypes.id, Number(typeId)), eq(customTypes.userId, userId)));
+        .where(and(eq(customTypes.id, cleanTypeId), eq(customTypes.userId, userId)));
       if (!typeRow) return res.status(400).json({ error: 'Invalid type' });
       nextTypeId = typeRow.id;
       nextKind = typeRow.kind;
     }
 
-    const nextValue = value !== undefined ? Number(value) : existing.value;
+    const nextValue = value !== undefined ? Math.round(Number(value) * 100) / 100 : existing.value;
     if (!Number.isFinite(nextValue) || nextValue <= 0) {
       return res.status(400).json({ error: 'Value must be a positive number' });
     }
 
-    const [updated] = await db
-      .update(cycleEntries)
-      .set({
-        typeId: nextTypeId,
-        entryKind: nextKind,
-        date: date ? String(date).slice(0, 10) : existing.date,
-        name: typeof name === 'string' && name.trim() ? name.trim() : existing.name,
-        value: nextValue,
-        note: typeof note === 'string' ? note.trim() : existing.note,
-      })
-      .where(and(eq(cycleEntries.id, entryId), eq(cycleEntries.userId, userId)))
-      .returning();
+    if (date !== undefined && !isValidIsoDate(date)) {
+      return res.status(400).json({ error: 'Invalid entry date' });
+    }
 
-    // Sync back to any linked To-Do item so Ledger edits stay aligned
-    await db
-      .update(todoItems)
-      .set({
-        typeId: updated.typeId,
-        name: updated.name,
-        actualDate: updated.date,
-        actualAmount: updated.value,
-      })
-      .where(and(eq(todoItems.ledgerEntryId, entryId), eq(todoItems.userId, userId)));
+    const updated = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(cycleEntries)
+        .set({
+          typeId: nextTypeId,
+          entryKind: nextKind,
+          date: isValidIsoDate(date) ? date.trim() : existing.date,
+          name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : existing.name,
+          value: nextValue,
+          note: typeof note === 'string' ? note.trim().slice(0, 400) : existing.note,
+        })
+        .where(and(eq(cycleEntries.id, entryId), eq(cycleEntries.userId, userId)))
+        .returning();
+
+      await tx
+        .update(todoItems)
+        .set({
+          typeId: row.typeId,
+          name: row.name,
+          actualDate: row.date,
+          actualAmount: row.value,
+        })
+        .where(and(eq(todoItems.ledgerEntryId, entryId), eq(todoItems.userId, userId)));
+
+      return row;
+    });
 
     res.json(updated);
   } catch (error) {
@@ -1118,24 +1186,28 @@ apiRouter.patch('/entries/:entryId', async (req: AuthRequest, res) => {
 
 apiRouter.delete('/entries/:entryId', async (req: AuthRequest, res) => {
   try {
-    const entryId = Number(req.params.entryId);
+    const entryId = parsePositiveInt(req.params.entryId);
+    if (!entryId) {
+      return res.status(400).json({ error: 'Invalid entry ID' });
+    }
     const userId = getWorkspaceUserId(req);
 
-    // If linked to a To-Do item, revert that To-Do item back to unpaid & its original planned date
-    await db
-      .update(todoItems)
-      .set({
-        isPaid: false,
-        actualDate: null,
-        actualAmount: null,
-        ledgerEntryId: null,
-      })
-      .where(and(eq(todoItems.ledgerEntryId, entryId), eq(todoItems.userId, userId)));
+    const deleted = await db.transaction(async (tx) => {
+      await tx
+        .update(todoItems)
+        .set({
+          isPaid: false,
+          actualDate: null,
+          actualAmount: null,
+          ledgerEntryId: null,
+        })
+        .where(and(eq(todoItems.ledgerEntryId, entryId), eq(todoItems.userId, userId)));
 
-    const deleted = await db
-      .delete(cycleEntries)
-      .where(and(eq(cycleEntries.id, entryId), eq(cycleEntries.userId, userId)))
-      .returning();
+      return tx
+        .delete(cycleEntries)
+        .where(and(eq(cycleEntries.id, entryId), eq(cycleEntries.userId, userId)))
+        .returning();
+    });
     if (!deleted[0]) return res.status(404).json({ error: 'Entry not found' });
     res.json({ ok: true });
   } catch (error) {
@@ -1154,25 +1226,27 @@ apiRouter.post('/entries/bulk-delete', async (req: AuthRequest, res) => {
           .map((id) => Number(id))
           .filter((id): id is number => Number.isInteger(id) && id > 0),
       ),
-    );
+    ).slice(0, 1000);
     if (ids.length === 0) {
       return res.status(400).json({ error: 'At least one valid entry ID is required.' });
     }
 
-    await db
-      .update(todoItems)
-      .set({
-        isPaid: false,
-        actualDate: null,
-        actualAmount: null,
-        ledgerEntryId: null,
-      })
-      .where(and(eq(todoItems.userId, userId), inArray(todoItems.ledgerEntryId, ids)));
+    const deleted = await db.transaction(async (tx) => {
+      await tx
+        .update(todoItems)
+        .set({
+          isPaid: false,
+          actualDate: null,
+          actualAmount: null,
+          ledgerEntryId: null,
+        })
+        .where(and(eq(todoItems.userId, userId), inArray(todoItems.ledgerEntryId, ids)));
 
-    const deleted = await db
-      .delete(cycleEntries)
-      .where(and(eq(cycleEntries.userId, userId), inArray(cycleEntries.id, ids)))
-      .returning({ id: cycleEntries.id });
+      return tx
+        .delete(cycleEntries)
+        .where(and(eq(cycleEntries.userId, userId), inArray(cycleEntries.id, ids)))
+        .returning({ id: cycleEntries.id });
+    });
     res.json({ ok: true, deletedCount: deleted.length });
   } catch (error) {
     console.error('Bulk delete entries error:', error);
@@ -1211,96 +1285,144 @@ apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
     };
 
     if (target === 'matrix' && Array.isArray(matrixRows)) {
+      if (matrixRows.length > 2500) {
+        return res.status(400).json({ error: 'Spreadsheet import exceeds maximum 2,500 rows limit.' });
+      }
       const prefs = await getUserPrefs(userId);
-      const incomingMonths = Array.isArray(months)
-        ? months.map((m) => String(m).trim()).filter(Boolean)
-        : [];
+      const incomingMonths = sanitizeActiveMonthsList(months) ?? [];
       const addedMonths = incomingMonths.filter((m) => !prefs.activeMonths.includes(m));
-      const mergedMonths = Array.from(new Set([...prefs.activeMonths, ...incomingMonths]));
-      await db
-        .update(userPreferences)
-        .set({ activeMonths: mergedMonths, updatedAt: new Date() })
-        .where(eq(userPreferences.userId, userId));
+      const mergedMonths = Array.from(new Set([...prefs.activeMonths, ...incomingMonths])).slice(0, 120);
 
-      const createdItemIds: number[] = [];
-      const createdCheckoffIds: number[] = [];
+      const itemsToInsert: Array<{
+        userId: number;
+        typeId: number;
+        name: string;
+        plannedValue: number;
+        isActive: boolean;
+        sortOrder: number;
+        checks: Record<string, unknown> | null;
+      }> = [];
+
       for (let i = 0; i < matrixRows.length; i++) {
         const row = matrixRows[i];
-        const name = String(row.name || '').trim();
-        const plannedValue = Number(row.plannedValue);
+        if (!row || typeof row !== 'object') continue;
+        const name = String(row.name || '').trim().slice(0, 120);
+        const plannedValue = Math.round(Number(row.plannedValue) * 100) / 100;
         if (!name || !Number.isFinite(plannedValue) || plannedValue <= 0) continue;
 
-        const t = findOrDefaultType(row.typeName || (name.toLowerCase().includes('saving') ? 'Savings' : 'Housing and Utilities'));
-        const [item] = await db
-          .insert(fixedMatrixItems)
-          .values({
-            userId,
-            typeId: t.id,
-            name,
-            plannedValue,
-            isActive: true,
-            sortOrder: 100 + i,
-          })
-          .returning();
-        createdItemIds.push(item.id);
+        const t = findOrDefaultType(
+          typeof row.typeName === 'string' ? row.typeName : (name.toLowerCase().includes('saving') ? 'Savings' : 'Housing and Utilities'),
+        );
+        itemsToInsert.push({
+          userId,
+          typeId: t.id,
+          name,
+          plannedValue,
+          isActive: true,
+          sortOrder: 100 + i,
+          checks: row.checks && typeof row.checks === 'object' && !Array.isArray(row.checks) ? row.checks : null,
+        });
+      }
 
-        if (row.checks && typeof row.checks === 'object') {
-          for (const [mKey, val] of Object.entries(row.checks)) {
-            const [checkoff] = await db
-              .insert(fixedCheckoffs)
-              .values({
+      const { createdItemIds, batchPayload } = await db.transaction(async (tx) => {
+        await tx
+          .update(userPreferences)
+          .set({ activeMonths: mergedMonths, updatedAt: new Date() })
+          .where(eq(userPreferences.userId, userId));
+
+        let itemIds: number[] = [];
+        let checkoffIds: number[] = [];
+
+        if (itemsToInsert.length > 0) {
+          const insertedItems = await tx
+            .insert(fixedMatrixItems)
+            .values(
+              itemsToInsert.map(({ checks: _c, ...rest }) => rest),
+            )
+            .returning({ id: fixedMatrixItems.id });
+          itemIds = insertedItems.map((it) => it.id);
+
+          const checkoffsToInsert: Array<{
+            userId: number;
+            itemId: number;
+            monthKey: string;
+            isPaid: boolean;
+            actualAmount: number | null;
+          }> = [];
+
+          for (let i = 0; i < insertedItems.length; i++) {
+            const checksObj = itemsToInsert[i]?.checks;
+            if (!checksObj) continue;
+            for (const [mKey, val] of Object.entries(checksObj)) {
+              const cleanKey = mKey.trim().slice(0, 32);
+              if (!cleanKey || DISALLOWED_OBJECT_KEYS.has(cleanKey)) continue;
+              checkoffsToInsert.push({
                 userId,
-                itemId: item.id,
-                monthKey: mKey,
+                itemId: insertedItems[i].id,
+                monthKey: cleanKey,
                 isPaid: Boolean(val),
                 actualAmount: null,
-              })
+              });
+            }
+          }
+
+          if (checkoffsToInsert.length > 0) {
+            const insertedCheckoffs = await tx
+              .insert(fixedCheckoffs)
+              .values(checkoffsToInsert)
               .returning({ id: fixedCheckoffs.id });
-            if (checkoff) createdCheckoffIds.push(checkoff.id);
+            checkoffIds = insertedCheckoffs.map((c) => c.id);
           }
         }
-      }
 
-      let batchPayload = null;
-      if (createdItemIds.length > 0 || addedMonths.length > 0) {
-        const [batch] = await db
-          .insert(importBatches)
-          .values({
-            userId,
-            target: 'matrix',
-            fileName: cleanFileName,
-            cycleId: null,
-            summary: `${createdItemIds.length} matrix item${createdItemIds.length === 1 ? '' : 's'} imported`,
-            importedCount: createdItemIds.length,
-            createdEntryIds: [],
-            matrixSnapshot: {
-              createdItemIds,
-              createdCheckoffIds,
-              addedMonths,
-            },
-          })
-          .returning();
-        batchPayload = {
-          id: batch.id,
-          target: 'matrix' as const,
-          fileName: batch.fileName,
-          cycleId: batch.cycleId,
-          summary: batch.summary,
-          importedCount: batch.importedCount,
-          isUndone: batch.isUndone,
-          createdAt: batch.createdAt.toISOString(),
-          undoneAt: null,
-        };
-      }
+        let createdBatch = null;
+        if (itemIds.length > 0 || addedMonths.length > 0) {
+          const [batch] = await tx
+            .insert(importBatches)
+            .values({
+              userId,
+              target: 'matrix',
+              fileName: cleanFileName,
+              cycleId: null,
+              summary: `${itemIds.length} matrix item${itemIds.length === 1 ? '' : 's'} imported`,
+              importedCount: itemIds.length,
+              createdEntryIds: [],
+              matrixSnapshot: {
+                createdItemIds: itemIds,
+                createdCheckoffIds: checkoffIds,
+                addedMonths,
+              },
+            })
+            .returning();
+          createdBatch = {
+            id: batch.id,
+            target: 'matrix' as const,
+            fileName: batch.fileName,
+            cycleId: batch.cycleId,
+            summary: batch.summary,
+            importedCount: batch.importedCount,
+            isUndone: batch.isUndone,
+            createdAt: batch.createdAt.toISOString(),
+            undoneAt: null,
+          };
+        }
+
+        return { createdItemIds: itemIds, batchPayload: createdBatch };
+      });
 
       return res.json({ importedCount: createdItemIds.length, target: 'matrix', batch: batchPayload });
     }
 
     if (target === 'entries' && Array.isArray(rows) && cycleId) {
+      if (rows.length > 2500) {
+        return res.status(400).json({ error: 'Spreadsheet import exceeds maximum 2,500 rows limit.' });
+      }
+      const cleanCycleId = parsePositiveInt(cycleId);
+      if (!cleanCycleId) return res.status(400).json({ error: 'Invalid target cycle ID' });
       const [cycleRow] = await db
         .select()
         .from(billingCycles)
-        .where(and(eq(billingCycles.id, Number(cycleId)), eq(billingCycles.userId, userId)));
+        .where(and(eq(billingCycles.id, cleanCycleId), eq(billingCycles.userId, userId)));
       if (!cycleRow) return res.status(404).json({ error: 'Target cycle not found' });
 
       const toInsert: Array<{
@@ -1315,14 +1437,18 @@ apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
       }> = [];
 
       for (const r of rows) {
-        const val = Number(r.value);
-        const name = String(r.name || '').trim();
+        if (!r || typeof r !== 'object') continue;
+        const val = Math.round(Number(r.value) * 100) / 100;
+        const name = String(r.name || '').trim().slice(0, 120);
         const rawDate = typeof r.date === 'string' ? r.date.trim() : '';
-        const date = /^\d{4}-\d{2}-\d{2}/.test(rawDate)
-          ? rawDate.slice(0, 10)
+        const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+          ? rawDate
           : cycleRow.startDate;
         if (!name || !Number.isFinite(val) || val <= 0) continue;
-        const t = findOrDefaultType(r.typeName, r.entryKind);
+        const t = findOrDefaultType(
+          typeof r.typeName === 'string' ? r.typeName : undefined,
+          typeof r.entryKind === 'string' ? r.entryKind : undefined,
+        );
         toInsert.push({
           userId,
           cycleId: cycleRow.id,
@@ -1331,44 +1457,51 @@ apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
           date,
           name,
           value: val,
-          note: String(r.note || '').trim(),
+          note: String(r.note || '').trim().slice(0, 400),
         });
       }
 
       let insertedIds: number[] = [];
       let batchPayload = null;
       if (toInsert.length > 0) {
-        const inserted = await db
-          .insert(cycleEntries)
-          .values(toInsert)
-          .returning({ id: cycleEntries.id });
-        insertedIds = inserted.map((x) => x.id);
+        const result = await db.transaction(async (tx) => {
+          const inserted = await tx
+            .insert(cycleEntries)
+            .values(toInsert)
+            .returning({ id: cycleEntries.id });
+          const ids = inserted.map((x) => x.id);
 
-        const [batch] = await db
-          .insert(importBatches)
-          .values({
-            userId,
-            target: 'entries',
-            fileName: cleanFileName,
-            cycleId: cycleRow.id,
-            summary: `${insertedIds.length} entr${insertedIds.length === 1 ? 'y' : 'ies'} imported into ${cycleRow.title}`,
-            importedCount: insertedIds.length,
-            createdEntryIds: insertedIds,
-            matrixSnapshot: null,
-          })
-          .returning();
+          const [batch] = await tx
+            .insert(importBatches)
+            .values({
+              userId,
+              target: 'entries',
+              fileName: cleanFileName,
+              cycleId: cycleRow.id,
+              summary: `${ids.length} entr${ids.length === 1 ? 'y' : 'ies'} imported into ${cycleRow.title}`,
+              importedCount: ids.length,
+              createdEntryIds: ids,
+              matrixSnapshot: null,
+            })
+            .returning();
 
-        batchPayload = {
-          id: batch.id,
-          target: 'entries' as const,
-          fileName: batch.fileName,
-          cycleId: batch.cycleId,
-          summary: batch.summary,
-          importedCount: batch.importedCount,
-          isUndone: batch.isUndone,
-          createdAt: batch.createdAt.toISOString(),
-          undoneAt: null,
-        };
+          return {
+            ids,
+            batch: {
+              id: batch.id,
+              target: 'entries' as const,
+              fileName: batch.fileName,
+              cycleId: batch.cycleId,
+              summary: batch.summary,
+              importedCount: batch.importedCount,
+              isUndone: batch.isUndone,
+              createdAt: batch.createdAt.toISOString(),
+              undoneAt: null,
+            },
+          };
+        });
+        insertedIds = result.ids;
+        batchPayload = result.batch;
       }
       return res.json({ importedCount: insertedIds.length, target: 'entries', batch: batchPayload });
     }
@@ -1412,8 +1545,8 @@ apiRouter.get('/import/batches', async (req: AuthRequest, res) => {
 apiRouter.post('/import/batches/:batchId/undo', async (req: AuthRequest, res) => {
   try {
     const userId = getWorkspaceUserId(req);
-    const batchId = Number(req.params.batchId);
-    if (!Number.isFinite(batchId)) {
+    const batchId = parsePositiveInt(req.params.batchId);
+    if (!batchId) {
       return res.status(400).json({ error: 'Invalid import batch ID' });
     }
 
@@ -1429,54 +1562,58 @@ apiRouter.post('/import/batches/:batchId/undo', async (req: AuthRequest, res) =>
       return res.status(409).json({ error: 'This import has already been undone.' });
     }
 
-    let removedCount = 0;
+    const { removedCount, updated } = await db.transaction(async (tx) => {
+      let count = 0;
 
-    if (batch.target === 'entries') {
-      const entryIds = Array.isArray(batch.createdEntryIds) ? batch.createdEntryIds : [];
-      if (entryIds.length > 0) {
-        const deleted = await db
-          .delete(cycleEntries)
-          .where(and(eq(cycleEntries.userId, userId), inArray(cycleEntries.id, entryIds)))
-          .returning({ id: cycleEntries.id });
-        removedCount = deleted.length;
+      if (batch.target === 'entries') {
+        const entryIds = Array.isArray(batch.createdEntryIds) ? batch.createdEntryIds : [];
+        if (entryIds.length > 0) {
+          const deleted = await tx
+            .delete(cycleEntries)
+            .where(and(eq(cycleEntries.userId, userId), inArray(cycleEntries.id, entryIds)))
+            .returning({ id: cycleEntries.id });
+          count = deleted.length;
+        }
+      } else if (batch.target === 'matrix') {
+        const snap = batch.matrixSnapshot;
+        if (snap?.createdCheckoffIds?.length) {
+          await tx
+            .delete(fixedCheckoffs)
+            .where(and(eq(fixedCheckoffs.userId, userId), inArray(fixedCheckoffs.id, snap.createdCheckoffIds)));
+        }
+        if (snap?.createdItemIds?.length) {
+          const deletedItems = await tx
+            .delete(fixedMatrixItems)
+            .where(and(eq(fixedMatrixItems.userId, userId), inArray(fixedMatrixItems.id, snap.createdItemIds)))
+            .returning({ id: fixedMatrixItems.id });
+          count = deletedItems.length;
+        }
+        if (snap?.addedMonths?.length) {
+          const prefs = await getUserPrefs(userId);
+          const remainingCheckoffs = await tx
+            .select({ monthKey: fixedCheckoffs.monthKey })
+            .from(fixedCheckoffs)
+            .where(eq(fixedCheckoffs.userId, userId));
+          const usedMonths = new Set(remainingCheckoffs.map((c) => c.monthKey));
+          const addedSet = new Set(
+            snap.addedMonths.filter((m) => !usedMonths.has(m))
+          );
+          const nextMonths = prefs.activeMonths.filter((m) => !addedSet.has(m));
+          await tx
+            .update(userPreferences)
+            .set({ activeMonths: nextMonths, updatedAt: new Date() })
+            .where(eq(userPreferences.userId, userId));
+        }
       }
-    } else if (batch.target === 'matrix') {
-      const snap = batch.matrixSnapshot;
-      if (snap?.createdCheckoffIds?.length) {
-        await db
-          .delete(fixedCheckoffs)
-          .where(and(eq(fixedCheckoffs.userId, userId), inArray(fixedCheckoffs.id, snap.createdCheckoffIds)));
-      }
-      if (snap?.createdItemIds?.length) {
-        const deletedItems = await db
-          .delete(fixedMatrixItems)
-          .where(and(eq(fixedMatrixItems.userId, userId), inArray(fixedMatrixItems.id, snap.createdItemIds)))
-          .returning({ id: fixedMatrixItems.id });
-        removedCount = deletedItems.length;
-      }
-      if (snap?.addedMonths?.length) {
-        const prefs = await getUserPrefs(userId);
-        const remainingCheckoffs = await db
-          .select({ monthKey: fixedCheckoffs.monthKey })
-          .from(fixedCheckoffs)
-          .where(eq(fixedCheckoffs.userId, userId));
-        const usedMonths = new Set(remainingCheckoffs.map((c) => c.monthKey));
-        const addedSet = new Set(
-          snap.addedMonths.filter((m) => !usedMonths.has(m))
-        );
-        const nextMonths = prefs.activeMonths.filter((m) => !addedSet.has(m));
-        await db
-          .update(userPreferences)
-          .set({ activeMonths: nextMonths, updatedAt: new Date() })
-          .where(eq(userPreferences.userId, userId));
-      }
-    }
 
-    const [updated] = await db
-      .update(importBatches)
-      .set({ isUndone: true, undoneAt: new Date() })
-      .where(and(eq(importBatches.id, batchId), eq(importBatches.userId, userId)))
-      .returning();
+      const [batchRow] = await tx
+        .update(importBatches)
+        .set({ isUndone: true, undoneAt: new Date() })
+        .where(and(eq(importBatches.id, batchId), eq(importBatches.userId, userId)))
+        .returning();
+
+      return { removedCount: count, updated: batchRow };
+    });
 
     res.json({
       ok: true,
@@ -1517,18 +1654,20 @@ apiRouter.post('/matrix', async (req: AuthRequest, res) => {
   try {
     const userId = getWorkspaceUserId(req);
     const { name, plannedValue, typeId } = req.body || {};
-    const numVal = Number(plannedValue);
-    if (!name || !typeId || !Number.isFinite(numVal) || numVal <= 0) {
+    const cleanTypeId = parsePositiveInt(typeId);
+    const cleanName = typeof name === 'string' ? name.trim().slice(0, 120) : '';
+    const numVal = Math.round(Number(plannedValue) * 100) / 100;
+    if (!cleanName || !cleanTypeId || !Number.isFinite(numVal) || numVal <= 0) {
       return res.status(400).json({ error: 'Item name, type, and positive planned value are required.' });
     }
     const [typeRow] = await db
       .select()
       .from(customTypes)
-      .where(and(eq(customTypes.id, Number(typeId)), eq(customTypes.userId, userId)));
+      .where(and(eq(customTypes.id, cleanTypeId), eq(customTypes.userId, userId)));
     if (!typeRow) return res.status(400).json({ error: 'Type not found' });
 
     const existing = await db
-      .select()
+      .select({ id: fixedMatrixItems.id })
       .from(fixedMatrixItems)
       .where(eq(fixedMatrixItems.userId, userId));
 
@@ -1537,7 +1676,7 @@ apiRouter.post('/matrix', async (req: AuthRequest, res) => {
       .values({
         userId,
         typeId: typeRow.id,
-        name: String(name).trim(),
+        name: cleanName,
         plannedValue: numVal,
         isActive: true,
         sortOrder: existing.length + 1,
@@ -1553,7 +1692,8 @@ apiRouter.post('/matrix', async (req: AuthRequest, res) => {
 
 apiRouter.patch('/matrix/:itemId', async (req: AuthRequest, res) => {
   try {
-    const itemId = Number(req.params.itemId);
+    const itemId = parsePositiveInt(req.params.itemId);
+    if (!itemId) return res.status(400).json({ error: 'Invalid matrix item ID' });
     const userId = getWorkspaceUserId(req);
     const { name, plannedValue, isActive, typeId } = req.body || {};
 
@@ -1563,16 +1703,28 @@ apiRouter.patch('/matrix/:itemId', async (req: AuthRequest, res) => {
       .where(and(eq(fixedMatrixItems.id, itemId), eq(fixedMatrixItems.userId, userId)));
     if (!existing) return res.status(404).json({ error: 'Matrix item not found' });
 
+    let nextTypeId = existing.typeId;
+    if (typeId !== undefined) {
+      const cleanTypeId = parsePositiveInt(typeId);
+      if (!cleanTypeId) return res.status(400).json({ error: 'Invalid category type' });
+      const [typeRow] = await db
+        .select({ id: customTypes.id })
+        .from(customTypes)
+        .where(and(eq(customTypes.id, cleanTypeId), eq(customTypes.userId, userId)));
+      if (!typeRow) return res.status(400).json({ error: 'Selected category type not found' });
+      nextTypeId = typeRow.id;
+    }
+
     const [updated] = await db
       .update(fixedMatrixItems)
       .set({
-        name: typeof name === 'string' && name.trim() ? name.trim() : existing.name,
+        name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : existing.name,
         plannedValue:
           plannedValue !== undefined && Number.isFinite(Number(plannedValue)) && Number(plannedValue) > 0
-            ? Number(plannedValue)
+            ? Math.round(Number(plannedValue) * 100) / 100
             : existing.plannedValue,
         isActive: typeof isActive === 'boolean' ? isActive : existing.isActive,
-        typeId: typeId !== undefined ? Number(typeId) : existing.typeId,
+        typeId: nextTypeId,
       })
       .where(and(eq(fixedMatrixItems.id, itemId), eq(fixedMatrixItems.userId, userId)))
       .returning();
@@ -1586,7 +1738,8 @@ apiRouter.patch('/matrix/:itemId', async (req: AuthRequest, res) => {
 
 apiRouter.delete('/matrix/:itemId', async (req: AuthRequest, res) => {
   try {
-    const itemId = Number(req.params.itemId);
+    const itemId = parsePositiveInt(req.params.itemId);
+    if (!itemId) return res.status(400).json({ error: 'Invalid matrix item ID' });
     const deleted = await db
       .delete(fixedMatrixItems)
       .where(and(eq(fixedMatrixItems.id, itemId), eq(fixedMatrixItems.userId, getWorkspaceUserId(req))))
@@ -1608,7 +1761,7 @@ apiRouter.post('/matrix/bulk-delete', async (req: AuthRequest, res) => {
           .map((id) => Number(id))
           .filter((id): id is number => Number.isInteger(id) && id > 0),
       ),
-    );
+    ).slice(0, 1000);
     if (ids.length === 0) {
       return res.status(400).json({ error: 'At least one valid matrix item ID is required.' });
     }
@@ -1626,7 +1779,8 @@ apiRouter.post('/matrix/bulk-delete', async (req: AuthRequest, res) => {
 apiRouter.delete("/matrix/months/:monthKey", async (req: AuthRequest, res) => {
   try {
     const userId = getWorkspaceUserId(req);
-    const monthKey = decodeURIComponent(req.params.monthKey);
+    const monthKey = decodeURIComponent(req.params.monthKey).trim().slice(0, 32);
+    if (!monthKey) return res.status(400).json({ error: 'Invalid month key' });
 
     const [prefs] = await db
       .select()
@@ -1638,21 +1792,21 @@ apiRouter.delete("/matrix/months/:monthKey", async (req: AuthRequest, res) => {
     }
 
     const next = (prefs.activeMonths ?? []).filter((m) => m !== monthKey);
-    await db
-      .update(userPreferences)
-      .set({ activeMonths: next, updatedAt: new Date() })
-      .where(eq(userPreferences.userId, userId));
+    await db.transaction(async (tx) => {
+      await tx
+        .update(userPreferences)
+        .set({ activeMonths: next, updatedAt: new Date() })
+        .where(eq(userPreferences.userId, userId));
 
-    // Also purge checkoffs for this month so they don't reappear if the
-    // month is added back later.
-    await db
-      .delete(fixedCheckoffs)
-      .where(
-        and(
-          eq(fixedCheckoffs.userId, userId),
-          eq(fixedCheckoffs.monthKey, monthKey),
-        ),
-      );
+      await tx
+        .delete(fixedCheckoffs)
+        .where(
+          and(
+            eq(fixedCheckoffs.userId, userId),
+            eq(fixedCheckoffs.monthKey, monthKey),
+          ),
+        );
+    });
 
     res.json({ ok: true, activeMonths: next });
   } catch (error) {
@@ -1663,8 +1817,10 @@ apiRouter.delete("/matrix/months/:monthKey", async (req: AuthRequest, res) => {
 
 apiRouter.patch('/matrix/:itemId/checkoff/:monthKey', async (req: AuthRequest, res) => {
   try {
-    const itemId = Number(req.params.itemId);
-    const monthKey = decodeURIComponent(req.params.monthKey);
+    const itemId = parsePositiveInt(req.params.itemId);
+    if (!itemId) return res.status(400).json({ error: 'Invalid matrix item ID' });
+    const monthKey = decodeURIComponent(req.params.monthKey).trim().slice(0, 32);
+    if (!monthKey) return res.status(400).json({ error: 'Invalid month key' });
     const userId = getWorkspaceUserId(req);
     const { isPaid, actualAmount, isSkipped } = req.body || {};
 
@@ -1681,7 +1837,9 @@ apiRouter.patch('/matrix/:itemId/checkoff/:monthKey', async (req: AuthRequest, r
         ? null
         : Number(actualAmount);
     const safeActual =
-      parsedActual !== null && Number.isFinite(parsedActual) ? parsedActual : null;
+      parsedActual !== null && Number.isFinite(parsedActual) && parsedActual >= 0
+        ? Math.round(parsedActual * 100) / 100
+        : null;
 
     const [upserted] = await db
       .insert(fixedCheckoffs)
@@ -1716,7 +1874,7 @@ apiRouter.post('/matrix/months', async (req: AuthRequest, res) => {
     const { monthKey } = req.body || {};
     const prefs = await getUserPrefs(userId);
 
-    let nextMonth = typeof monthKey === 'string' && monthKey.trim() ? monthKey.trim() : '';
+    let nextMonth = typeof monthKey === 'string' && monthKey.trim() ? monthKey.trim().slice(0, 32) : '';
     if (!nextMonth) {
       const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
       const last = prefs.activeMonths[prefs.activeMonths.length - 1] || 'Dec -2026';
@@ -1734,6 +1892,9 @@ apiRouter.post('/matrix/months', async (req: AuthRequest, res) => {
 
     if (prefs.activeMonths.includes(nextMonth)) {
       return res.json({ activeMonths: prefs.activeMonths });
+    }
+    if (prefs.activeMonths.length >= 120) {
+      return res.status(400).json({ error: 'Maximum number of active month columns reached.' });
     }
 
     const updatedMonths = [...prefs.activeMonths, nextMonth];
@@ -1768,11 +1929,12 @@ apiRouter.post('/types', async (req: AuthRequest, res) => {
   try {
     const userId = getWorkspaceUserId(req);
     const { kind, name, color, icon, budgetBucket } = req.body || {};
-    if (!name || !['INCOME', 'EXPENSE', 'SAVINGS'].includes(kind)) {
+    const cleanName = typeof name === 'string' ? name.trim().slice(0, 80) : '';
+    if (!cleanName || !['INCOME', 'EXPENSE', 'SAVINGS'].includes(kind)) {
       return res.status(400).json({ error: 'Valid name and nature (INCOME/EXPENSE/SAVINGS) are required.' });
     }
     const existing = await db
-      .select()
+      .select({ id: customTypes.id })
       .from(customTypes)
       .where(eq(customTypes.userId, userId));
 
@@ -1788,9 +1950,9 @@ apiRouter.post('/types', async (req: AuthRequest, res) => {
       .values({
         userId,
         kind,
-        name: String(name).trim(),
+        name: cleanName,
         color: typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color) ? color : '#3b82f6',
-        icon: typeof icon === 'string' && icon.trim() ? icon.trim() : 'Tag',
+        icon: typeof icon === 'string' && icon.trim() ? icon.trim().slice(0, 40) : 'Tag',
         sortOrder: existing.length + 1,
         isActive: true,
         budgetBucket: validBucket,
@@ -1806,7 +1968,8 @@ apiRouter.post('/types', async (req: AuthRequest, res) => {
 
 apiRouter.patch('/types/:id', async (req: AuthRequest, res) => {
   try {
-    const typeId = Number(req.params.id);
+    const typeId = parsePositiveInt(req.params.id);
+    if (!typeId) return res.status(400).json({ error: 'Invalid type ID' });
     const userId = getWorkspaceUserId(req);
     const { name, color, icon, kind, sortOrder, isActive, budgetBucket } = req.body || {};
 
@@ -1823,26 +1986,35 @@ apiRouter.patch('/types/:id', async (req: AuthRequest, res) => {
           ? budgetBucket
           : existing.budgetBucket;
 
-    const [updated] = await db
-      .update(customTypes)
-      .set({
-        name: typeof name === 'string' && name.trim() ? name.trim() : existing.name,
-        color: typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color) ? color : existing.color,
-        icon: typeof icon === 'string' && icon.trim() ? icon.trim() : existing.icon,
-        kind: ['INCOME', 'EXPENSE', 'SAVINGS'].includes(kind) ? kind : existing.kind,
-        sortOrder: typeof sortOrder === 'number' ? sortOrder : existing.sortOrder,
-        isActive: typeof isActive === 'boolean' ? isActive : existing.isActive,
-        budgetBucket: nextBucket,
-      })
-      .where(and(eq(customTypes.id, typeId), eq(customTypes.userId, userId)))
-      .returning();
+    const nextSortOrder =
+      typeof sortOrder === 'number' && Number.isInteger(sortOrder) && sortOrder >= 0 && sortOrder <= 10000
+        ? sortOrder
+        : existing.sortOrder;
 
-    if (kind && kind !== existing.kind) {
-      await db
-        .update(cycleEntries)
-        .set({ entryKind: kind })
-        .where(and(eq(cycleEntries.typeId, typeId), eq(cycleEntries.userId, userId)));
-    }
+    const updated = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(customTypes)
+        .set({
+          name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : existing.name,
+          color: typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color) ? color : existing.color,
+          icon: typeof icon === 'string' && icon.trim() ? icon.trim().slice(0, 40) : existing.icon,
+          kind: ['INCOME', 'EXPENSE', 'SAVINGS'].includes(kind) ? kind : existing.kind,
+          sortOrder: nextSortOrder,
+          isActive: typeof isActive === 'boolean' ? isActive : existing.isActive,
+          budgetBucket: nextBucket,
+        })
+        .where(and(eq(customTypes.id, typeId), eq(customTypes.userId, userId)))
+        .returning();
+
+      if (kind && ['INCOME', 'EXPENSE', 'SAVINGS'].includes(kind) && kind !== existing.kind) {
+        await tx
+          .update(cycleEntries)
+          .set({ entryKind: kind })
+          .where(and(eq(cycleEntries.typeId, typeId), eq(cycleEntries.userId, userId)));
+      }
+
+      return row;
+    });
 
     res.json(updated);
   } catch (error) {
@@ -1853,30 +2025,32 @@ apiRouter.patch('/types/:id', async (req: AuthRequest, res) => {
 
 apiRouter.delete('/types/:id', async (req: AuthRequest, res) => {
   try {
-    const typeId = Number(req.params.id);
+    const typeId = parsePositiveInt(req.params.id);
+    if (!typeId) return res.status(400).json({ error: 'Invalid type ID' });
     const userId = getWorkspaceUserId(req);
 
-    const usedInEntries = await db
-      .select()
-      .from(cycleEntries)
-      .where(and(eq(cycleEntries.typeId, typeId), eq(cycleEntries.userId, userId)));
-
-    const usedInMatrix = await db
-      .select()
-      .from(fixedMatrixItems)
-      .where(and(eq(fixedMatrixItems.typeId, typeId), eq(fixedMatrixItems.userId, userId)));
-
-    const usedInTodos = await db
-      .select({ id: todoItems.id })
-      .from(todoItems)
-      .where(and(eq(todoItems.typeId, typeId), eq(todoItems.userId, userId)))
-      .limit(1);
-
-    const usedInSchedules = await db
-      .select({ id: todoSchedules.id })
-      .from(todoSchedules)
-      .where(and(eq(todoSchedules.typeId, typeId), eq(todoSchedules.userId, userId)))
-      .limit(1);
+    const [usedInEntries, usedInMatrix, usedInTodos, usedInSchedules] = await Promise.all([
+      db
+        .select({ id: cycleEntries.id })
+        .from(cycleEntries)
+        .where(and(eq(cycleEntries.typeId, typeId), eq(cycleEntries.userId, userId)))
+        .limit(1),
+      db
+        .select({ id: fixedMatrixItems.id })
+        .from(fixedMatrixItems)
+        .where(and(eq(fixedMatrixItems.typeId, typeId), eq(fixedMatrixItems.userId, userId)))
+        .limit(1),
+      db
+        .select({ id: todoItems.id })
+        .from(todoItems)
+        .where(and(eq(todoItems.typeId, typeId), eq(todoItems.userId, userId)))
+        .limit(1),
+      db
+        .select({ id: todoSchedules.id })
+        .from(todoSchedules)
+        .where(and(eq(todoSchedules.typeId, typeId), eq(todoSchedules.userId, userId)))
+        .limit(1),
+    ]);
 
     if (
       usedInEntries.length > 0 ||
@@ -1889,9 +2063,11 @@ apiRouter.delete('/types/:id', async (req: AuthRequest, res) => {
       });
     }
 
-    await db
+    const deleted = await db
       .delete(customTypes)
-      .where(and(eq(customTypes.id, typeId), eq(customTypes.userId, userId)));
+      .where(and(eq(customTypes.id, typeId), eq(customTypes.userId, userId)))
+      .returning({ id: customTypes.id });
+    if (!deleted[0]) return res.status(404).json({ error: 'Type not found' });
     res.json({ ok: true });
   } catch (error) {
     console.error('Delete type error:', error);
@@ -1914,6 +2090,7 @@ apiRouter.patch('/preferences', async (req: AuthRequest, res) => {
       typeof body.timezone === 'string' && body.timezone.trim() && isValidTimeZone(body.timezone.trim())
         ? body.timezone.trim().slice(0, 64)
         : current.timezone;
+    const nextActiveMonths = sanitizeActiveMonthsList(body.activeMonths) ?? current.activeMonths;
 
     const [updated] = await db
       .update(userPreferences)
@@ -1951,7 +2128,7 @@ apiRouter.patch('/preferences', async (req: AuthRequest, res) => {
           typeof body.hasCompletedTour === 'boolean'
             ? body.hasCompletedTour
             : current.hasCompletedTour,
-        activeMonths: Array.isArray(body.activeMonths) ? body.activeMonths : current.activeMonths,
+        activeMonths: nextActiveMonths,
         updatedAt: new Date(),
       })
       .where(eq(userPreferences.userId, userId))
@@ -1983,33 +2160,42 @@ apiRouter.put('/widgets/layout', async (req: AuthRequest, res) => {
   try {
     const userId = getWorkspaceUserId(req);
     const { widgets } = req.body || {};
-    if (!Array.isArray(widgets)) {
+    if (!Array.isArray(widgets) || widgets.length > 100) {
       return res.status(400).json({ error: 'Invalid widgets layout payload' });
     }
 
-    for (let i = 0; i < widgets.length; i++) {
-      const w = widgets[i];
-      if (!w || typeof w.id !== 'number') continue;
-      await db
-        .update(dashboardWidgets)
-        .set({
-          title: typeof w.title === 'string' && w.title.trim() ? w.title.trim() : undefined,
-          chartType: ['bar', 'stacked_bar', 'line', 'area', 'donut'].includes(w.chartType)
-            ? w.chartType
-            : undefined,
-          colSpan: [1, 2, 3, 4].includes(w.colSpan) ? w.colSpan : undefined,
-          sortOrder: i,
-          isVisible: typeof w.isVisible === 'boolean' ? w.isVisible : undefined,
-          config: w.config && typeof w.config === 'object' ? w.config : undefined,
-        })
-        .where(and(eq(dashboardWidgets.id, w.id), eq(dashboardWidgets.userId, userId)));
-    }
+    const updated = await db.transaction(async (tx) => {
+      const updates: Array<Promise<unknown>> = [];
+      for (let i = 0; i < widgets.length; i++) {
+        const w = widgets[i];
+        const wId = parsePositiveInt(w?.id);
+        if (!w || !wId) continue;
+        updates.push(
+          tx
+            .update(dashboardWidgets)
+            .set({
+              title: typeof w.title === 'string' && w.title.trim() ? w.title.trim().slice(0, 80) : undefined,
+              chartType: ['bar', 'stacked_bar', 'line', 'area', 'donut'].includes(w.chartType)
+                ? w.chartType
+                : undefined,
+              colSpan: [1, 2, 3, 4].includes(w.colSpan) ? w.colSpan : undefined,
+              sortOrder: i,
+              isVisible: typeof w.isVisible === 'boolean' ? w.isVisible : undefined,
+              config: w.config && typeof w.config === 'object' ? sanitizeWidgetConfig(w.config) : undefined,
+            })
+            .where(and(eq(dashboardWidgets.id, wId), eq(dashboardWidgets.userId, userId))),
+        );
+      }
+      if (updates.length > 0) {
+        await Promise.all(updates);
+      }
 
-    const updated = await db
-      .select()
-      .from(dashboardWidgets)
-      .where(eq(dashboardWidgets.userId, userId))
-      .orderBy(asc(dashboardWidgets.sortOrder), asc(dashboardWidgets.id));
+      return tx
+        .select()
+        .from(dashboardWidgets)
+        .where(eq(dashboardWidgets.userId, userId))
+        .orderBy(asc(dashboardWidgets.sortOrder), asc(dashboardWidgets.id));
+    });
 
     res.json(updated);
   } catch (error) {
@@ -2078,7 +2264,7 @@ apiRouter.post('/widgets', async (req: AuthRequest, res) => {
     const targetPage =
       page === 'ledger' || page === 'analytics' || page === 'overview' ? page : 'overview';
     const existing = await db
-      .select()
+      .select({ id: dashboardWidgets.id })
       .from(dashboardWidgets)
       .where(and(eq(dashboardWidgets.userId, userId), eq(dashboardWidgets.page, targetPage)));
 
@@ -2113,7 +2299,8 @@ apiRouter.post('/widgets', async (req: AuthRequest, res) => {
 
 apiRouter.patch('/widgets/:id', async (req: AuthRequest, res) => {
   try {
-    const id = Number(req.params.id);
+    const id = parsePositiveInt(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid card ID' });
     const userId = getWorkspaceUserId(req);
     const { title, chartType, colSpan, isVisible, config, sortOrder } = req.body || {};
 
@@ -2130,6 +2317,11 @@ apiRouter.patch('/widgets/:id', async (req: AuthRequest, res) => {
           : sanitizeWidgetConfig(config)
         : existing.config;
 
+    const nextSortOrder =
+      typeof sortOrder === 'number' && Number.isInteger(sortOrder) && sortOrder >= 0 && sortOrder <= 10000
+        ? sortOrder
+        : existing.sortOrder;
+
     const [updated] = await db
       .update(dashboardWidgets)
       .set({
@@ -2139,7 +2331,7 @@ apiRouter.patch('/widgets/:id', async (req: AuthRequest, res) => {
           : existing.chartType,
         colSpan: [1, 2, 3, 4].includes(Number(colSpan)) ? Number(colSpan) : existing.colSpan,
         isVisible: typeof isVisible === 'boolean' ? isVisible : existing.isVisible,
-        sortOrder: typeof sortOrder === 'number' ? sortOrder : existing.sortOrder,
+        sortOrder: nextSortOrder,
         config: nextConfig,
       })
       .where(and(eq(dashboardWidgets.id, id), eq(dashboardWidgets.userId, userId)))
@@ -2154,7 +2346,8 @@ apiRouter.patch('/widgets/:id', async (req: AuthRequest, res) => {
 
 apiRouter.delete('/widgets/:id', async (req: AuthRequest, res) => {
   try {
-    const id = Number(req.params.id);
+    const id = parsePositiveInt(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid card ID' });
     const userId = getWorkspaceUserId(req);
     const [existing] = await db
       .select()
@@ -2187,10 +2380,6 @@ apiRouter.post('/widgets/reset', async (req: AuthRequest, res) => {
     const page =
       req.body?.page === 'ledger' || req.body?.page === 'analytics' ? req.body.page : 'overview';
 
-    await db
-      .delete(dashboardWidgets)
-      .where(and(eq(dashboardWidgets.userId, userId), eq(dashboardWidgets.page, page)));
-
     const sourceList =
       page === 'ledger'
         ? PREBUILT_LEDGER_WIDGETS
@@ -2198,24 +2387,30 @@ apiRouter.post('/widgets/reset', async (req: AuthRequest, res) => {
           ? PREBUILT_ANALYTICS_WIDGETS
           : DEFAULT_WIDGETS;
 
-    const inserted = await db
-      .insert(dashboardWidgets)
-      .values(
-        sourceList.map((w) => ({
-          userId,
-          widgetKey: w.widgetKey,
-          kind: w.kind,
-          title: w.title,
-          chartType: w.chartType,
-          colSpan: w.colSpan,
-          sortOrder: w.sortOrder,
-          isVisible: w.isVisible,
-          page,
-          isPredefined: true,
-          config: w.config,
-        }))
-      )
-      .returning();
+    const inserted = await db.transaction(async (tx) => {
+      await tx
+        .delete(dashboardWidgets)
+        .where(and(eq(dashboardWidgets.userId, userId), eq(dashboardWidgets.page, page)));
+
+      return tx
+        .insert(dashboardWidgets)
+        .values(
+          sourceList.map((w) => ({
+            userId,
+            widgetKey: w.widgetKey,
+            kind: w.kind,
+            title: w.title,
+            chartType: w.chartType,
+            colSpan: w.colSpan,
+            sortOrder: w.sortOrder,
+            isVisible: w.isVisible,
+            page,
+            isPredefined: true,
+            config: w.config,
+          }))
+        )
+        .returning();
+    });
     res.json(inserted);
   } catch (error) {
     console.error('Reset widgets error:', error);
@@ -2241,21 +2436,22 @@ apiRouter.get('/plans', async (req: AuthRequest, res) => {
 apiRouter.post('/plans', async (req: AuthRequest, res) => {
   try {
     const { title, targetAmount, currentAmount, targetDate, color, note } = req.body || {};
-    const targetNum = Number(targetAmount);
-    const currentNum = Number(currentAmount || 0);
-    if (!title || !Number.isFinite(targetNum) || targetNum <= 0 || !targetDate) {
-      return res.status(400).json({ error: 'Title, positive target amount, and target date are required' });
+    const cleanTitle = typeof title === 'string' ? title.trim().slice(0, 120) : '';
+    const targetNum = Math.round(Number(targetAmount) * 100) / 100;
+    const currentNum = Math.round(Number(currentAmount || 0) * 100) / 100;
+    if (!cleanTitle || !Number.isFinite(targetNum) || targetNum <= 0 || !isValidIsoDate(targetDate)) {
+      return res.status(400).json({ error: 'Title, positive target amount, and valid target date are required' });
     }
     const [created] = await db
       .insert(financialPlans)
       .values({
         userId: getWorkspaceUserId(req),
-        title: String(title).trim(),
+        title: cleanTitle,
         targetAmount: targetNum,
         currentAmount: Number.isFinite(currentNum) && currentNum >= 0 ? currentNum : 0,
-        targetDate: String(targetDate).slice(0, 10),
+        targetDate: targetDate.trim(),
         color: typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color) ? color : '#10b981',
-        note: typeof note === 'string' ? note.trim() : '',
+        note: typeof note === 'string' ? note.trim().slice(0, 400) : '',
       })
       .returning();
     res.status(201).json(created);
@@ -2267,7 +2463,8 @@ apiRouter.post('/plans', async (req: AuthRequest, res) => {
 
 apiRouter.patch('/plans/:id', async (req: AuthRequest, res) => {
   try {
-    const planId = Number(req.params.id);
+    const planId = parsePositiveInt(req.params.id);
+    if (!planId) return res.status(400).json({ error: 'Invalid financial plan ID' });
     const userId = getWorkspaceUserId(req);
     const { title, targetAmount, currentAmount, targetDate, color, note } = req.body || {};
 
@@ -2277,21 +2474,27 @@ apiRouter.patch('/plans/:id', async (req: AuthRequest, res) => {
       .where(and(eq(financialPlans.id, planId), eq(financialPlans.userId, userId)));
     if (!existing) return res.status(404).json({ error: 'Financial plan not found' });
 
+    const parsedTarget = targetAmount !== undefined ? Math.round(Number(targetAmount) * 100) / 100 : existing.targetAmount;
+    const parsedCurrent = currentAmount !== undefined ? Math.round(Number(currentAmount) * 100) / 100 : existing.currentAmount;
+    if (!Number.isFinite(parsedTarget) || parsedTarget <= 0) {
+      return res.status(400).json({ error: 'Target amount must be a positive number.' });
+    }
+    if (!Number.isFinite(parsedCurrent) || parsedCurrent < 0) {
+      return res.status(400).json({ error: 'Saved amount must be zero or positive.' });
+    }
+    if (targetDate !== undefined && !isValidIsoDate(targetDate)) {
+      return res.status(400).json({ error: 'Invalid target date' });
+    }
+
     const [updated] = await db
       .update(financialPlans)
       .set({
-        title: typeof title === 'string' && title.trim() ? title.trim() : existing.title,
-        targetAmount:
-          targetAmount !== undefined && Number(targetAmount) > 0
-            ? Number(targetAmount)
-            : existing.targetAmount,
-        currentAmount:
-          currentAmount !== undefined && Number(currentAmount) >= 0
-            ? Number(currentAmount)
-            : existing.currentAmount,
-        targetDate: targetDate ? String(targetDate).slice(0, 10) : existing.targetDate,
+        title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 120) : existing.title,
+        targetAmount: parsedTarget,
+        currentAmount: parsedCurrent,
+        targetDate: isValidIsoDate(targetDate) ? targetDate.trim() : existing.targetDate,
         color: typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color) ? color : existing.color,
-        note: typeof note === 'string' ? note.trim() : existing.note,
+        note: typeof note === 'string' ? note.trim().slice(0, 400) : existing.note,
       })
       .where(and(eq(financialPlans.id, planId), eq(financialPlans.userId, userId)))
       .returning();
@@ -2305,10 +2508,13 @@ apiRouter.patch('/plans/:id', async (req: AuthRequest, res) => {
 
 apiRouter.delete('/plans/:id', async (req: AuthRequest, res) => {
   try {
-    const planId = Number(req.params.id);
-    await db
+    const planId = parsePositiveInt(req.params.id);
+    if (!planId) return res.status(400).json({ error: 'Invalid financial plan ID' });
+    const deleted = await db
       .delete(financialPlans)
-      .where(and(eq(financialPlans.id, planId), eq(financialPlans.userId, getWorkspaceUserId(req))));
+      .where(and(eq(financialPlans.id, planId), eq(financialPlans.userId, getWorkspaceUserId(req))))
+      .returning({ id: financialPlans.id });
+    if (!deleted[0]) return res.status(404).json({ error: 'Financial plan not found' });
     res.json({ ok: true });
   } catch (error) {
     console.error('Delete plan error:', error);
@@ -2337,22 +2543,32 @@ apiRouter.post('/roles/claim-initial', async (req: AuthRequest, res) => {
       });
     }
 
-    const existingClaimed = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(or(eq(users.isAdminClaimed, true), eq(users.isDevClaimed, true)));
+    const claimed = await db.transaction(async (tx) => {
+      const existingClaimed = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(or(eq(users.isAdminClaimed, true), eq(users.isDevClaimed, true)))
+        .limit(1);
 
-    if (existingClaimed.length > 0) {
+      if (existingClaimed.length > 0) {
+        return false;
+      }
+
+      await tx
+        .update(users)
+        .set({ isAdminClaimed: true, isDevClaimed: true })
+        .where(eq(users.id, req.dbUser!.id));
+      return true;
+    });
+
+    if (!claimed) {
+      markInitialRolesClaimed();
       return res.status(409).json({
         error: 'Initial preview Admin/Dev roles have already been claimed.',
       });
     }
 
-    await db
-      .update(users)
-      .set({ isAdminClaimed: true, isDevClaimed: true })
-      .where(eq(users.id, req.dbUser!.id));
-
+    markInitialRolesClaimed();
     res.json({ ok: true, isAdmin: true, isDev: true });
   } catch (error) {
     console.error('Claim initial roles error:', error);
@@ -2714,13 +2930,15 @@ apiRouter.post('/dev/test-accounts', requireDev, async (req: AuthRequest, res) =
     await ensureUserWorkspaceSeeded(created.id);
 
     if (seedSample === false) {
-      await db.delete(todoItems).where(eq(todoItems.userId, created.id));
-      await db.delete(todoSchedules).where(eq(todoSchedules.userId, created.id));
-      await db.delete(cycleEntries).where(eq(cycleEntries.userId, created.id));
-      await db.delete(billingCycles).where(eq(billingCycles.userId, created.id));
-      await db.delete(fixedCheckoffs).where(eq(fixedCheckoffs.userId, created.id));
-      await db.delete(fixedMatrixItems).where(eq(fixedMatrixItems.userId, created.id));
-      await db.delete(financialPlans).where(eq(financialPlans.userId, created.id));
+      await db.transaction(async (tx) => {
+        await tx.delete(todoItems).where(eq(todoItems.userId, created.id));
+        await tx.delete(todoSchedules).where(eq(todoSchedules.userId, created.id));
+        await tx.delete(cycleEntries).where(eq(cycleEntries.userId, created.id));
+        await tx.delete(billingCycles).where(eq(billingCycles.userId, created.id));
+        await tx.delete(fixedCheckoffs).where(eq(fixedCheckoffs.userId, created.id));
+        await tx.delete(fixedMatrixItems).where(eq(fixedMatrixItems.userId, created.id));
+        await tx.delete(financialPlans).where(eq(financialPlans.userId, created.id));
+      });
     }
 
     res.status(201).json(created);
@@ -2732,8 +2950,8 @@ apiRouter.post('/dev/test-accounts', requireDev, async (req: AuthRequest, res) =
 
 apiRouter.delete('/dev/test-accounts/:id', requireDev, async (req: AuthRequest, res) => {
   try {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id) || id <= 0) {
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
       return res.status(400).json({ error: 'Invalid QA test account ID' });
     }
     const deleted = await db
@@ -2743,6 +2961,7 @@ apiRouter.delete('/dev/test-accounts/:id', requireDev, async (req: AuthRequest, 
     if (!deleted[0]) {
       return res.status(404).json({ error: 'QA test account not found' });
     }
+    invalidateUserSeedCache(id);
     res.json({ ok: true });
   } catch (error) {
     console.error('Delete QA test account error:', error);
@@ -2903,10 +3122,13 @@ apiRouter.post('/dev/reset-sample', requireDev, async (req: AuthRequest, res) =>
     }
     const targetUserId = resolved.account.id;
 
-    await db.delete(cycleEntries).where(eq(cycleEntries.userId, targetUserId));
-    await db.delete(billingCycles).where(eq(billingCycles.userId, targetUserId));
-    await db.delete(fixedCheckoffs).where(eq(fixedCheckoffs.userId, targetUserId));
-    await db.delete(fixedMatrixItems).where(eq(fixedMatrixItems.userId, targetUserId));
+    await db.transaction(async (tx) => {
+      await tx.delete(cycleEntries).where(eq(cycleEntries.userId, targetUserId));
+      await tx.delete(billingCycles).where(eq(billingCycles.userId, targetUserId));
+      await tx.delete(fixedCheckoffs).where(eq(fixedCheckoffs.userId, targetUserId));
+      await tx.delete(fixedMatrixItems).where(eq(fixedMatrixItems.userId, targetUserId));
+    });
+    invalidateUserSeedCache(targetUserId);
     await seedSampleDataset(targetUserId);
     res.json({ ok: true, targetUserId });
   } catch (error) {
@@ -2924,13 +3146,16 @@ apiRouter.post('/dev/wipe-data', requireDev, async (req: AuthRequest, res) => {
     }
     const targetUserId = resolved.account.id;
 
-    await db.delete(todoItems).where(eq(todoItems.userId, targetUserId));
-    await db.delete(todoSchedules).where(eq(todoSchedules.userId, targetUserId));
-    await db.delete(cycleEntries).where(eq(cycleEntries.userId, targetUserId));
-    await db.delete(billingCycles).where(eq(billingCycles.userId, targetUserId));
-    await db.delete(fixedCheckoffs).where(eq(fixedCheckoffs.userId, targetUserId));
-    await db.delete(fixedMatrixItems).where(eq(fixedMatrixItems.userId, targetUserId));
-    await db.delete(financialPlans).where(eq(financialPlans.userId, targetUserId));
+    await db.transaction(async (tx) => {
+      await tx.delete(todoItems).where(eq(todoItems.userId, targetUserId));
+      await tx.delete(todoSchedules).where(eq(todoSchedules.userId, targetUserId));
+      await tx.delete(cycleEntries).where(eq(cycleEntries.userId, targetUserId));
+      await tx.delete(billingCycles).where(eq(billingCycles.userId, targetUserId));
+      await tx.delete(fixedCheckoffs).where(eq(fixedCheckoffs.userId, targetUserId));
+      await tx.delete(fixedMatrixItems).where(eq(fixedMatrixItems.userId, targetUserId));
+      await tx.delete(financialPlans).where(eq(financialPlans.userId, targetUserId));
+    });
+    invalidateUserSeedCache(targetUserId);
     res.json({ ok: true, targetUserId });
   } catch (error) {
     console.error('Dev wipe data error:', error);
@@ -3332,7 +3557,11 @@ apiRouter.patch('/todos/:id', async (req: AuthRequest, res) => {
       actualDate,
       actualAmount,
       isFrozen,
+      updateScope,
     } = req.body || {};
+
+    const applyFutureScope =
+      updateScope === 'THIS_AND_FUTURE' && existing.scheduleId !== null;
 
     let nextTypeId = existing.typeId;
     let nextKind: string | null = null;
@@ -3409,6 +3638,182 @@ apiRouter.patch('/todos/:id', async (req: AuthRequest, res) => {
         });
       }
       nextCycleId = cov.id;
+    }
+
+    const dateShiftedOnUnpaid =
+      !existing.isPaid && nextPlannedDate !== existing.plannedDate;
+
+    if (applyFutureScope && existing.scheduleId !== null) {
+      const [parentSched] = await db
+        .select()
+        .from(todoSchedules)
+        .where(
+          and(eq(todoSchedules.id, existing.scheduleId), eq(todoSchedules.userId, userId)),
+        );
+
+      if (
+        dateShiftedOnUnpaid &&
+        parentSched?.repeatEndDate &&
+        nextPlannedDate > parentSched.repeatEndDate
+      ) {
+        return res.status(400).json({
+          error: 'Expected date cannot be after the schedule repeat end date.',
+        });
+      }
+
+      const seriesPlannedAmount =
+        plannedAmount !== undefined
+          ? nextPlannedAmount
+          : parentSched?.plannedAmount ?? existing.plannedAmount;
+      const noteText = nextDescription ? `[To-Do] ${nextDescription}` : '[To-Do]';
+
+      const updated = await db.transaction(async (tx) => {
+        const [selfUpdated] = await tx
+          .update(todoItems)
+          .set({
+            typeId: nextTypeId,
+            name: nextName,
+            description: nextDescription,
+            plannedDate: nextPlannedDate,
+            plannedAmount: existing.isPaid ? existing.plannedAmount : nextPlannedAmount,
+            actualDate: nextActualDate,
+            actualAmount: nextActualAmount,
+            isFrozen: nextFrozen,
+            cycleId: nextCycleId,
+          })
+          .where(and(eq(todoItems.id, todoId), eq(todoItems.userId, userId)))
+          .returning();
+
+        if (selfUpdated.isPaid && selfUpdated.ledgerEntryId) {
+          const entryAmount = selfUpdated.actualAmount ?? selfUpdated.plannedAmount;
+          const entryDate = selfUpdated.actualDate || selfUpdated.plannedDate;
+          await tx
+            .update(cycleEntries)
+            .set({
+              typeId: selfUpdated.typeId,
+              entryKind: nextKind || 'EXPENSE',
+              name: selfUpdated.name,
+              date: entryDate,
+              value: entryAmount,
+              note: noteText,
+            })
+            .where(
+              and(
+                eq(cycleEntries.id, selfUpdated.ledgerEntryId),
+                eq(cycleEntries.userId, userId),
+              ),
+            );
+        }
+
+        const futureSiblings = await tx
+          .select()
+          .from(todoItems)
+          .where(
+            and(
+              eq(todoItems.userId, userId),
+              eq(todoItems.scheduleId, existing.scheduleId!),
+              gte(todoItems.plannedDate, existing.plannedDate),
+              ne(todoItems.id, todoId),
+            ),
+          );
+
+        const futurePaidLedgerIds = futureSiblings
+          .filter((it) => it.isPaid && typeof it.ledgerEntryId === 'number' && it.ledgerEntryId > 0)
+          .map((it) => it.ledgerEntryId as number);
+        const futureUnpaidIds = futureSiblings
+          .filter((it) => !it.isPaid)
+          .map((it) => it.id);
+        const futurePaidIds = futureSiblings
+          .filter((it) => it.isPaid)
+          .map((it) => it.id);
+
+        if (dateShiftedOnUnpaid) {
+          if (futureUnpaidIds.length > 0) {
+            await tx
+              .delete(todoItems)
+              .where(and(eq(todoItems.userId, userId), inArray(todoItems.id, futureUnpaidIds)));
+          }
+          if (futurePaidIds.length > 0) {
+            await tx
+              .update(todoItems)
+              .set({
+                typeId: nextTypeId,
+                name: nextName,
+                description: nextDescription,
+                isFrozen: nextFrozen,
+              })
+              .where(and(eq(todoItems.userId, userId), inArray(todoItems.id, futurePaidIds)));
+          }
+        } else {
+          if (futureUnpaidIds.length > 0) {
+            await tx
+              .update(todoItems)
+              .set({
+                typeId: nextTypeId,
+                name: nextName,
+                description: nextDescription,
+                plannedAmount: seriesPlannedAmount,
+                isFrozen: nextFrozen,
+              })
+              .where(and(eq(todoItems.userId, userId), inArray(todoItems.id, futureUnpaidIds)));
+          }
+          if (futurePaidIds.length > 0) {
+            await tx
+              .update(todoItems)
+              .set({
+                typeId: nextTypeId,
+                name: nextName,
+                description: nextDescription,
+                isFrozen: nextFrozen,
+              })
+              .where(and(eq(todoItems.userId, userId), inArray(todoItems.id, futurePaidIds)));
+          }
+        }
+
+        if (futurePaidLedgerIds.length > 0) {
+          await tx
+            .update(cycleEntries)
+            .set({
+              typeId: nextTypeId,
+              entryKind: nextKind || 'EXPENSE',
+              name: nextName,
+              note: noteText,
+            })
+            .where(
+              and(
+                eq(cycleEntries.userId, userId),
+                inArray(cycleEntries.id, futurePaidLedgerIds),
+              ),
+            );
+        }
+
+        if (parentSched) {
+          await tx
+            .update(todoSchedules)
+            .set({
+              typeId: nextTypeId,
+              name: nextName,
+              description: nextDescription,
+              plannedAmount: seriesPlannedAmount,
+              isFrozen: nextFrozen,
+              ...(dateShiftedOnUnpaid
+                ? {
+                    startDate: nextPlannedDate,
+                    excludedDates: [],
+                  }
+                : {}),
+            })
+            .where(and(eq(todoSchedules.id, parentSched.id), eq(todoSchedules.userId, userId)));
+        }
+
+        return selfUpdated;
+      });
+
+      if (dateShiftedOnUnpaid) {
+        await syncRecurringTodosForUserCycles(userId);
+      }
+
+      return res.json(updated);
     }
 
     // Update ONLY this single occurrence — never modifies todoSchedules or sibling items
@@ -3746,43 +4151,45 @@ apiRouter.patch('/todo-schedules/:id', async (req: AuthRequest, res) => {
       ? existing.excludedDates
       : [];
 
-    const [updatedSchedule] = await db
-      .update(todoSchedules)
-      .set({
-        typeId: typeRow.id,
-        name: cleanName,
-        description: cleanDesc,
-        isFrozen: cleanFrozen,
-        startDate: nextStartDate,
-        frequency: nextFreq,
-        customIntervalDays: nextInterval,
-        repeatEndDate: nextEndDate,
-        excludedDates: cadenceOrStartChanged ? [] : existingExcluded,
-      })
-      .where(and(eq(todoSchedules.id, scheduleId), eq(todoSchedules.userId, userId)))
-      .returning();
+    const updatedSchedule = await db.transaction(async (tx) => {
+      const [schedRow] = await tx
+        .update(todoSchedules)
+        .set({
+          typeId: typeRow.id,
+          name: cleanName,
+          description: cleanDesc,
+          isFrozen: cleanFrozen,
+          startDate: nextStartDate,
+          frequency: nextFreq,
+          customIntervalDays: nextInterval,
+          repeatEndDate: nextEndDate,
+          excludedDates: cadenceOrStartChanged ? [] : existingExcluded,
+        })
+        .where(and(eq(todoSchedules.id, scheduleId), eq(todoSchedules.userId, userId)))
+        .returning();
 
-    // Update all existing records under this schedule without modifying paid dates or amounts
-    const scheduleItems = await db
-      .select()
-      .from(todoItems)
-      .where(and(eq(todoItems.scheduleId, scheduleId), eq(todoItems.userId, userId)));
+      const scheduleItems = await tx
+        .select({ id: todoItems.id, isPaid: todoItems.isPaid, ledgerEntryId: todoItems.ledgerEntryId })
+        .from(todoItems)
+        .where(and(eq(todoItems.scheduleId, scheduleId), eq(todoItems.userId, userId)));
 
-    await db
-      .update(todoItems)
-      .set({
-        typeId: typeRow.id,
-        name: cleanName,
-        description: cleanDesc,
-        isFrozen: cleanFrozen,
-      })
-      .where(and(eq(todoItems.scheduleId, scheduleId), eq(todoItems.userId, userId)));
+      await tx
+        .update(todoItems)
+        .set({
+          typeId: typeRow.id,
+          name: cleanName,
+          description: cleanDesc,
+          isFrozen: cleanFrozen,
+        })
+        .where(and(eq(todoItems.scheduleId, scheduleId), eq(todoItems.userId, userId)));
 
-    // Keep linked ledger entries for already-paid items in sync (preserving their paid date & value)
-    const noteText = cleanDesc ? `[To-Do] ${cleanDesc}` : '[To-Do]';
-    for (const item of scheduleItems) {
-      if (item.isPaid && item.ledgerEntryId) {
-        await db
+      const linkedEntryIds = scheduleItems
+        .filter((it) => it.isPaid && typeof it.ledgerEntryId === 'number' && it.ledgerEntryId > 0)
+        .map((it) => it.ledgerEntryId as number);
+
+      if (linkedEntryIds.length > 0) {
+        const noteText = cleanDesc ? `[To-Do] ${cleanDesc}` : '[To-Do]';
+        await tx
           .update(cycleEntries)
           .set({
             typeId: typeRow.id,
@@ -3790,22 +4197,25 @@ apiRouter.patch('/todo-schedules/:id', async (req: AuthRequest, res) => {
             name: cleanName,
             note: noteText,
           })
-          .where(and(eq(cycleEntries.id, item.ledgerEntryId), eq(cycleEntries.userId, userId)));
+          .where(and(eq(cycleEntries.userId, userId), inArray(cycleEntries.id, linkedEntryIds)));
       }
-    }
 
-    // If schedule dates/cadence/end date changed, regenerate unpaid occurrences across covering cycles
-    // while keeping every paid occurrence (and its paid date) intact.
+      if (timingChanged) {
+        await tx
+          .delete(todoItems)
+          .where(
+            and(
+              eq(todoItems.scheduleId, scheduleId),
+              eq(todoItems.userId, userId),
+              eq(todoItems.isPaid, false),
+            ),
+          );
+      }
+
+      return schedRow;
+    });
+
     if (timingChanged) {
-      await db
-        .delete(todoItems)
-        .where(
-          and(
-            eq(todoItems.scheduleId, scheduleId),
-            eq(todoItems.userId, userId),
-            eq(todoItems.isPaid, false),
-          ),
-        );
       await syncRecurringTodosForUserCycles(userId);
     }
 

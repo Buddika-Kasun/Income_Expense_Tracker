@@ -468,6 +468,7 @@ export interface CycleAnalyticsPayload {
     remainingDaysInCycle: number;
     expenseDays: number;
     goodDays: number;
+    goodDayDates: string[];
     goodDaysPct: number;
     spentDaysPct: number;
     salaryUsagePct: number;

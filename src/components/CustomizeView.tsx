@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Check, Download, Globe, Plus, RotateCcw, Smartphone, Trash2, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AVAILABLE_ICON_NAMES,
   COUNTRY_TIMEZONE_PRESETS,
@@ -80,6 +80,11 @@ export function CustomizeView({
   const [accentDraft, setAccentDraft] = useState(preferences.accentColor);
   const [paceSavingsDraft, setPaceSavingsDraft] = useState(preferences.includeSavingsInPace);
   const [savingAppearance, setSavingAppearance] = useState(false);
+  const [addingType, setAddingType] = useState(false);
+  const [deletingTypeId, setDeletingTypeId] = useState<number | null>(null);
+  const [reorderingTypeId, setReorderingTypeId] = useState<number | null>(null);
+  const [resettingWidgets, setResettingWidgets] = useState(false);
+  const inFlightRef = useRef(false);
 
   const confirm = useConfirm();
 
@@ -139,7 +144,15 @@ export function CustomizeView({
     timezone !== (preferences.timezone || 'Asia/Colombo');
 
   const handleSaveRegional = async () => {
-    if (!symbol.trim() || !code.trim() || savingRegional) return;
+    if (!symbol.trim() || !code.trim() || savingRegional || inFlightRef.current) return;
+    const ok = await confirm({
+      title: 'Save Country, Timezone & Formatting?',
+      description: `Apply updated regional formatting (${country}, ${timezone}, ${code.trim().toUpperCase()}) across your workspace?`,
+      confirmText: 'Save Changes',
+      tone: 'warning',
+    });
+    if (!ok) return;
+    inFlightRef.current = true;
     setSavingRegional(true);
     try {
       await onUpdatePreferences({
@@ -153,6 +166,7 @@ export function CustomizeView({
         timezone,
       });
     } finally {
+      inFlightRef.current = false;
       setSavingRegional(false);
     }
   };
@@ -174,7 +188,15 @@ export function CustomizeView({
     paceSavingsDraft !== preferences.includeSavingsInPace;
 
   const handleSaveAppearance = async () => {
-    if (savingAppearance) return;
+    if (savingAppearance || inFlightRef.current) return;
+    const ok = await confirm({
+      title: 'Save Appearance & Pace Changes?',
+      description: 'Apply the updated theme, accent color, and cycle pace preference?',
+      confirmText: 'Save Changes',
+      tone: 'warning',
+    });
+    if (!ok) return;
+    inFlightRef.current = true;
     setSavingAppearance(true);
     try {
       await onUpdatePreferences({
@@ -183,6 +205,7 @@ export function CustomizeView({
         includeSavingsInPace: paceSavingsDraft,
       });
     } finally {
+      inFlightRef.current = false;
       setSavingAppearance(false);
     }
   };
@@ -236,7 +259,15 @@ export function CustomizeView({
 
   const handleConfirmSaveType = async (t: CustomTypeItem) => {
     const d = getDraft(t);
-    if (!d.name.trim() || savingTypeId === t.id) return;
+    if (!d.name.trim() || savingTypeId === t.id || inFlightRef.current) return;
+    const ok = await confirm({
+      title: 'Update Transaction Type?',
+      description: `Save your edits to "${d.name.trim()}" (${d.kind})? Existing entries using this category will reflect the updated label, color, and icon.`,
+      confirmText: 'Save Type',
+      tone: 'warning',
+    });
+    if (!ok) return;
+    inFlightRef.current = true;
     setSavingTypeId(t.id);
     setTypeError(null);
     try {
@@ -260,6 +291,7 @@ export function CustomizeView({
     } catch (err: unknown) {
       setTypeError(err instanceof Error ? err.message : 'Failed to save type changes');
     } finally {
+      inFlightRef.current = false;
       setSavingTypeId(null);
     }
   };
@@ -279,7 +311,9 @@ export function CustomizeView({
 
   const handleAddType = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) return;
+    if (!newName.trim() || addingType || inFlightRef.current) return;
+    inFlightRef.current = true;
+    setAddingType(true);
     setTypeError(null);
     try {
       await onCreateType({
@@ -294,33 +328,75 @@ export function CustomizeView({
       setNewBucket('AUTO');
     } catch (err: unknown) {
       setTypeError(err instanceof Error ? err.message : 'Failed to create type');
+    } finally {
+      inFlightRef.current = false;
+      setAddingType(false);
     }
   };
 
   const handleDeleteType = async (id: number, name: string) => {
+    if (deletingTypeId !== null || inFlightRef.current) return;
     const ok = await confirm({
       title: 'Delete Transaction Type?',
       description: `Are you sure you want to delete "${name}"? Types currently used in ledger entries or matrix items cannot be deleted.`,
       confirmText: 'Delete Type',
     });
     if (!ok) return;
+    inFlightRef.current = true;
+    setDeletingTypeId(id);
     setTypeError(null);
     try {
       await onDeleteType(id);
     } catch (err: unknown) {
       setTypeError(err instanceof Error ? err.message : 'Cannot delete type in use');
+    } finally {
+      inFlightRef.current = false;
+      setDeletingTypeId(null);
     }
   };
 
   const handleReorderType = async (idx: number, dir: -1 | 1) => {
     const target = idx + dir;
-    if (target < 0 || target >= types.length) return;
+    if (target < 0 || target >= types.length || reorderingTypeId !== null || inFlightRef.current) return;
     const current = types[idx];
     const swap = types[target];
-    await Promise.all([
-      onUpdateType(current.id, { sortOrder: swap.sortOrder }),
-      onUpdateType(swap.id, { sortOrder: current.sortOrder }),
-    ]);
+    const ok = await confirm({
+      title: 'Reorder Transaction Type?',
+      description: `Move "${current.name}" ${dir < 0 ? 'up' : 'down'} past "${swap.name}"?`,
+      confirmText: 'Reorder',
+      tone: 'warning',
+    });
+    if (!ok) return;
+    inFlightRef.current = true;
+    setReorderingTypeId(current.id);
+    try {
+      await Promise.all([
+        onUpdateType(current.id, { sortOrder: swap.sortOrder }),
+        onUpdateType(swap.id, { sortOrder: current.sortOrder }),
+      ]);
+    } finally {
+      inFlightRef.current = false;
+      setReorderingTypeId(null);
+    }
+  };
+
+  const handleResetOverviewLayout = async () => {
+    if (resettingWidgets || inFlightRef.current) return;
+    const ok = await confirm({
+      title: 'Restore Default Dashboard Layout?',
+      description: 'Reset your Overview cards and chart positions back to the default FinPulse layout?',
+      confirmText: 'Restore Default',
+      tone: 'warning',
+    });
+    if (!ok) return;
+    inFlightRef.current = true;
+    setResettingWidgets(true);
+    try {
+      await onResetWidgets();
+    } finally {
+      inFlightRef.current = false;
+      setResettingWidgets(false);
+    }
   };
 
   const NewPreviewIcon = getTypeIcon(newIcon);
@@ -639,11 +715,14 @@ export function CustomizeView({
 
             <button
               type="button"
-              onClick={onResetWidgets}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              disabled={resettingWidgets}
+              onClick={handleResetOverviewLayout}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Restore Default Dashboard Layout</span>
+              <RotateCcw className={`w-3.5 h-3.5 ${resettingWidgets ? 'animate-spin' : ''}`} />
+              <span>
+                {resettingWidgets ? 'Restoring Layout...' : 'Restore Default Dashboard Layout'}
+              </span>
             </button>
           </div>
         </div>
@@ -726,10 +805,15 @@ export function CustomizeView({
           </div>
           <button
             type="submit"
-            className="w-full sm:w-auto sm:col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
+            disabled={addingType || !newName.trim()}
+            className="w-full sm:w-auto sm:col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Type</span>
+            {addingType ? (
+              <span className="w-3.5 h-3.5 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+            ) : (
+              <Plus className="w-3.5 h-3.5" />
+            )}
+            <span>{addingType ? 'Adding...' : 'Add Type'}</span>
           </button>
         </form>
 
@@ -858,7 +942,7 @@ export function CustomizeView({
                   <button
                     type="button"
                     onClick={() => handleReorderType(idx, -1)}
-                    disabled={idx === 0}
+                    disabled={idx === 0 || reorderingTypeId !== null || deletingTypeId === t.id || saving}
                     aria-label={`Move ${t.name} up`}
                     className="p-1.5 rounded border border-slate-200 dark:border-slate-800 text-slate-500 disabled:opacity-30 cursor-pointer"
                   >
@@ -867,7 +951,7 @@ export function CustomizeView({
                   <button
                     type="button"
                     onClick={() => handleReorderType(idx, 1)}
-                    disabled={idx === types.length - 1}
+                    disabled={idx === types.length - 1 || reorderingTypeId !== null || deletingTypeId === t.id || saving}
                     aria-label={`Move ${t.name} down`}
                     className="p-1.5 rounded border border-slate-200 dark:border-slate-800 text-slate-500 disabled:opacity-30 cursor-pointer"
                   >
@@ -876,11 +960,16 @@ export function CustomizeView({
 
                   <button
                     type="button"
+                    disabled={deletingTypeId !== null || saving || reorderingTypeId !== null}
                     onClick={() => handleDeleteType(t.id, t.name)}
                     aria-label={`Delete ${t.name}`}
-                    className="p-1.5 rounded border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-red-500 cursor-pointer"
+                    className="p-1.5 rounded border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-40"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    {deletingTypeId === t.id ? (
+                      <span className="inline-block w-3.5 h-3.5 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
+                    ) : (
+                      <Trash2 className="w-3.5 h-3.5" />
+                    )}
                   </button>
                 </div>
               </div>

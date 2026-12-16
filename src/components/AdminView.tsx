@@ -11,7 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../lib/api';
 import { formatCurrency, formatDisplayDate, formatMatrixMonthLabel } from '../lib/formatters';
 import { SortButton, SortValue, useTableSort } from '../lib/tableSort';
@@ -61,6 +61,12 @@ const FEEDBACK_STATUS_LABELS: Record<FeedbackStatus, { label: string; className:
   RESOLVED: { label: 'Resolved', className: 'text-emerald-600 dark:text-emerald-400' },
 };
 
+function sanitizeCsvCell(value: string | number | null | undefined): string {
+  const raw = String(value ?? '');
+  const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${neutralized.replace(/"/g, '""')}"`;
+}
+
 export function AdminView({ preferences }: AdminViewProps) {
   const [adminSection, setAdminSection] = useState<AdminSection>('users');
 
@@ -80,8 +86,11 @@ export function AdminView({ preferences }: AdminViewProps) {
   const [editStatus, setEditStatus] = useState<FeedbackStatus>('REVIEWED');
   const [editAdminNote, setEditAdminNote] = useState('');
   const [savingFeedback, setSavingFeedback] = useState(false);
+  const [deletingFeedbackId, setDeletingFeedbackId] = useState<number | null>(null);
   const [selectedFeedbackIds, setSelectedFeedbackIds] = useState<number[]>([]);
   const [bulkDeletingFeedbacks, setBulkDeletingFeedbacks] = useState(false);
+  const feedbackInFlightRef = useRef(false);
+  const bulkInFlightRef = useRef(false);
   const confirm = useConfirm();
 
   // User-wise full detail state
@@ -336,7 +345,15 @@ export function AdminView({ preferences }: AdminViewProps) {
 
   const handleSaveFeedback = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedFeedback) return;
+    if (!selectedFeedback || feedbackInFlightRef.current || savingFeedback) return;
+    const ok = await confirm({
+      title: 'Update Feedback Status?',
+      description: `Save status (${FEEDBACK_STATUS_LABELS[editStatus]?.label || editStatus}) and reply note for "${selectedFeedback.subject}"?`,
+      confirmText: 'Save Update',
+      tone: 'warning',
+    });
+    if (!ok) return;
+    feedbackInFlightRef.current = true;
     setSavingFeedback(true);
     try {
       await apiRequest(`/api/admin/feedbacks/${selectedFeedback.id}`, {
@@ -351,6 +368,7 @@ export function AdminView({ preferences }: AdminViewProps) {
     } catch (err: unknown) {
       setFeedbacksError(err instanceof Error ? err.message : 'Unable to update feedback');
     } finally {
+      feedbackInFlightRef.current = false;
       setSavingFeedback(false);
     }
   };
@@ -390,6 +408,7 @@ export function AdminView({ preferences }: AdminViewProps) {
   };
 
   const handleDeleteFeedback = async (id: number, subject?: string) => {
+    if (feedbackInFlightRef.current || deletingFeedbackId !== null) return;
     const ok = await confirm({
       title: 'Delete User Feedback?',
       description: subject
@@ -398,17 +417,22 @@ export function AdminView({ preferences }: AdminViewProps) {
       confirmText: 'Delete Feedback',
     });
     if (!ok) return;
+    feedbackInFlightRef.current = true;
+    setDeletingFeedbackId(id);
     try {
       await apiRequest(`/api/admin/feedbacks/${id}`, { method: 'DELETE' });
       if (selectedFeedback?.id === id) setSelectedFeedback(null);
       await loadFeedbacks();
     } catch (err: unknown) {
       setFeedbacksError(err instanceof Error ? err.message : 'Unable to delete feedback');
+    } finally {
+      feedbackInFlightRef.current = false;
+      setDeletingFeedbackId(null);
     }
   };
 
   const handleBulkDeleteFeedbacks = async () => {
-    if (selectedFeedbackIds.length === 0 || bulkDeletingFeedbacks) return;
+    if (selectedFeedbackIds.length === 0 || bulkInFlightRef.current || bulkDeletingFeedbacks) return;
     const count = selectedFeedbackIds.length;
     const ok = await confirm({
       title: `Delete ${count} Selected Feedback${count === 1 ? '' : 's'}?`,
@@ -416,6 +440,7 @@ export function AdminView({ preferences }: AdminViewProps) {
       confirmText: `Delete ${count}`,
     });
     if (!ok) return;
+    bulkInFlightRef.current = true;
     setBulkDeletingFeedbacks(true);
     try {
       await apiRequest('/api/admin/feedbacks/bulk-delete', {
@@ -432,6 +457,7 @@ export function AdminView({ preferences }: AdminViewProps) {
         err instanceof Error ? err.message : 'Unable to delete selected feedbacks'
       );
     } finally {
+      bulkInFlightRef.current = false;
       setBulkDeletingFeedbacks(false);
     }
   };
@@ -439,16 +465,16 @@ export function AdminView({ preferences }: AdminViewProps) {
   const exportFeedbacksCsv = () => {
     const headers = ['ID', 'Date', 'User', 'Email', 'Category', 'Rating', 'Subject', 'Message', 'Status', 'Admin Note'];
     const rows = sortedFeedbacks.map((f) => [
-      String(f.id),
-      f.createdAt.slice(0, 10),
-      `"${f.userName.replace(/"/g, '""')}"`,
-      `"${f.userEmail.replace(/"/g, '""')}"`,
-      f.category,
-      String(f.rating),
-      `"${f.subject.replace(/"/g, '""')}"`,
-      `"${f.message.replace(/"/g, '""')}"`,
-      f.status,
-      `"${f.adminNote.replace(/"/g, '""')}"`,
+      sanitizeCsvCell(f.id),
+      sanitizeCsvCell(f.createdAt.slice(0, 10)),
+      sanitizeCsvCell(f.userName),
+      sanitizeCsvCell(f.userEmail),
+      sanitizeCsvCell(f.category),
+      sanitizeCsvCell(f.rating),
+      sanitizeCsvCell(f.subject),
+      sanitizeCsvCell(f.message),
+      sanitizeCsvCell(f.status),
+      sanitizeCsvCell(f.adminNote),
     ]);
     const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -481,18 +507,18 @@ export function AdminView({ preferences }: AdminViewProps) {
       'Joined',
     ];
     const rows = sortedRows.map((u) => [
-      String(u.id),
-      `"${u.name.replace(/"/g, '""')}"`,
-      `"${u.email.replace(/"/g, '""')}"`,
-      `"${formatRolesLabel(u)}"`,
-      String(u.cyclesCount),
-      String(u.entriesCount),
-      String(u.totalIncome),
-      String(u.totalOutflow),
-      String(u.matrixItemsCount),
-      String(u.plansCount),
-      u.lastActivityDate || '',
-      u.createdAt.slice(0, 10),
+      sanitizeCsvCell(u.id),
+      sanitizeCsvCell(u.name),
+      sanitizeCsvCell(u.email),
+      sanitizeCsvCell(formatRolesLabel(u)),
+      sanitizeCsvCell(u.cyclesCount),
+      sanitizeCsvCell(u.entriesCount),
+      sanitizeCsvCell(u.totalIncome),
+      sanitizeCsvCell(u.totalOutflow),
+      sanitizeCsvCell(u.matrixItemsCount),
+      sanitizeCsvCell(u.plansCount),
+      sanitizeCsvCell(u.lastActivityDate || ''),
+      sanitizeCsvCell(u.createdAt.slice(0, 10)),
     ]);
     const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -508,13 +534,13 @@ export function AdminView({ preferences }: AdminViewProps) {
     if (!userDetails) return;
     const headers = ['Date', 'Cycle', 'Description', 'Type', 'Nature', 'Value', 'Note'];
     const rows = sortedDetailEntries.map((e) => [
-      e.date,
-      `"${e.cycleTitle.replace(/"/g, '""')}"`,
-      `"${e.name.replace(/"/g, '""')}"`,
-      `"${e.typeName.replace(/"/g, '""')}"`,
-      e.entryKind,
-      String(e.value),
-      `"${e.note.replace(/"/g, '""')}"`,
+      sanitizeCsvCell(e.date),
+      sanitizeCsvCell(e.cycleTitle),
+      sanitizeCsvCell(e.name),
+      sanitizeCsvCell(e.typeName),
+      sanitizeCsvCell(e.entryKind),
+      sanitizeCsvCell(e.value),
+      sanitizeCsvCell(e.note),
     ]);
     const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -1660,18 +1686,23 @@ export function AdminView({ preferences }: AdminViewProps) {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    disabled={bulkDeletingFeedbacks || deletingFeedbackId !== null}
                     onClick={() => setSelectedFeedbackIds([])}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer disabled:opacity-50"
                   >
                     Clear
                   </button>
                   <button
                     type="button"
-                    disabled={bulkDeletingFeedbacks}
+                    disabled={bulkDeletingFeedbacks || deletingFeedbackId !== null}
                     onClick={handleBulkDeleteFeedbacks}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50 cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    {bulkDeletingFeedbacks ? (
+                      <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    ) : (
+                      <Trash2 className="w-3.5 h-3.5" />
+                    )}
                     <span>
                       {bulkDeletingFeedbacks
                         ? 'Deleting...'
@@ -1836,14 +1867,19 @@ export function AdminView({ preferences }: AdminViewProps) {
                               </button>
                               <button
                                 type="button"
+                                disabled={deletingFeedbackId !== null || bulkDeletingFeedbacks || savingFeedback}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   handleDeleteFeedback(fb.id, fb.subject);
                                 }}
                                 aria-label={`Delete feedback ${fb.subject}`}
-                                className="p-1 rounded text-slate-400 hover:text-red-500 cursor-pointer"
+                                className="p-1 rounded text-slate-400 hover:text-red-500 cursor-pointer disabled:opacity-50"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                {deletingFeedbackId === fb.id ? (
+                                  <span className="w-3.5 h-3.5 border-2 border-red-500 border-t-transparent rounded-full animate-spin block" />
+                                ) : (
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                )}
                               </button>
                             </div>
                           </td>
@@ -1953,9 +1989,10 @@ export function AdminView({ preferences }: AdminViewProps) {
               </div>
               <button
                 type="button"
+                disabled={savingFeedback || deletingFeedbackId !== null}
                 onClick={() => setSelectedFeedback(null)}
                 aria-label="Close modal"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0 disabled:opacity-50"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1997,27 +2034,36 @@ export function AdminView({ preferences }: AdminViewProps) {
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={savingFeedback || deletingFeedbackId !== null}
                   onClick={() => handleDeleteFeedback(selectedFeedback.id, selectedFeedback.subject)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-200 dark:border-red-900/50 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-200 dark:border-red-900/50 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer disabled:opacity-50"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete</span>
+                  {deletingFeedbackId === selectedFeedback.id ? (
+                    <span className="w-3.5 h-3.5 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>{deletingFeedbackId === selectedFeedback.id ? 'Deleting...' : 'Delete'}</span>
                 </button>
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    disabled={savingFeedback || deletingFeedbackId !== null}
                     onClick={() => setSelectedFeedback(null)}
-                    className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+                    className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer disabled:opacity-50"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    disabled={savingFeedback}
-                    className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                    disabled={savingFeedback || deletingFeedbackId !== null}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    {savingFeedback ? 'Saving...' : 'Save Update'}
+                    {savingFeedback && (
+                      <span className="w-3 h-3 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                    )}
+                    <span>{savingFeedback ? 'Saving...' : 'Save Update'}</span>
                   </button>
                 </div>
               </div>

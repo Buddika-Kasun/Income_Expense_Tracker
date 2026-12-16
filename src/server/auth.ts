@@ -50,6 +50,12 @@ export function getEnvRoleAllowlists() {
   };
 }
 
+let initialRolesClaimedKnown = false;
+
+export function markInitialRolesClaimed() {
+  initialRolesClaimedKnown = true;
+}
+
 export async function getOrCreateUser(
   uid: string,
   email: string,
@@ -115,12 +121,17 @@ export async function getOrCreateUser(
       : user.isDevClaimed;
 
     let canClaimInitialRoles = false;
-    if (!adminEnvSet && !devEnvSet && !isAdmin && !isDev) {
+    if (!adminEnvSet && !devEnvSet && !isAdmin && !isDev && !initialRolesClaimedKnown) {
       const existingClaimed = await db
         .select({ id: users.id })
         .from(users)
-        .where(or(eq(users.isAdminClaimed, true), eq(users.isDevClaimed, true)));
-      canClaimInitialRoles = existingClaimed.length === 0;
+        .where(or(eq(users.isAdminClaimed, true), eq(users.isDevClaimed, true)))
+        .limit(1);
+      if (existingClaimed.length > 0) {
+        initialRolesClaimedKnown = true;
+      } else {
+        canClaimInitialRoles = true;
+      }
     }
 
     return {

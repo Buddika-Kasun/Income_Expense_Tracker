@@ -10,7 +10,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { formatCurrency, formatDisplayDate, getTypeIcon } from '../lib/formatters';
 import { FINPULSE_EASE } from '../lib/motion';
 import {
@@ -22,6 +22,7 @@ import {
 } from '../shared/types';
 import { useConfirm } from './ConfirmDialog';
 import { PayTodoPayload, UpdateTodoPayload } from './TodoSection';
+import { TodoUpdateScope, TodoUpdateScopeModal } from './TodoUpdateScopeModal';
 
 export interface TodoDetailTarget {
   itemId: number;
@@ -91,10 +92,11 @@ export function TodoItemDetailView({
   const [busyTodoId, setBusyTodoId] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Edit single occurrence modal
+  // Edit occurrence modal
   const [editingTodo, setEditingTodo] = useState<TodoItemRecord | null>(null);
   const [editName, setEditName] = useState('');
   const [editAmount, setEditAmount] = useState('');
+  const [editInitialAmount, setEditInitialAmount] = useState('');
   const [editTypeId, setEditTypeId] = useState<number>(0);
   const [editDescription, setEditDescription] = useState('');
   const [editPlannedDate, setEditPlannedDate] = useState('');
@@ -102,6 +104,8 @@ export function TodoItemDetailView({
   const [editIsFrozen, setEditIsFrozen] = useState(true);
   const [editError, setEditError] = useState<string | null>(null);
   const [editSubmitting, setEditSubmitting] = useState(false);
+  const [editScopePromptOpen, setEditScopePromptOpen] = useState(false);
+  const [editScopeChoice, setEditScopeChoice] = useState<TodoUpdateScope | null>(null);
 
   // Pay confirmation modal
   const [payingTodo, setPayingTodo] = useState<TodoItemRecord | null>(null);
@@ -109,6 +113,10 @@ export function TodoItemDetailView({
   const [payAmount, setPayAmount] = useState('');
   const [payError, setPayError] = useState<string | null>(null);
   const [paySubmitting, setPaySubmitting] = useState(false);
+
+  const actionInFlightRef = useRef(false);
+  const editInFlightRef = useRef(false);
+  const payInFlightRef = useRef(false);
 
   const typeMap = useMemo(() => new Map(types.map((t) => [t.id, t])), [types]);
   const cycleMap = useMemo(() => new Map(cycles.map((c) => [c.id, c])), [cycles]);
@@ -187,18 +195,68 @@ export function TodoItemDetailView({
     setEditError(null);
     setEditingTodo(item);
     setEditName(item.name);
-    setEditAmount(
-      String(
-        item.isPaid && item.actualAmount !== null
-          ? item.actualAmount
-          : item.plannedAmount,
-      ),
+    const initialAmt = String(
+      item.isPaid && item.actualAmount !== null
+        ? item.actualAmount
+        : item.plannedAmount,
     );
+    setEditAmount(initialAmt);
+    setEditInitialAmount(initialAmt);
     setEditTypeId(item.typeId);
     setEditDescription(item.description || '');
     setEditPlannedDate(item.plannedDate);
     setEditActualDate(item.actualDate || item.plannedDate);
     setEditIsFrozen(item.isFrozen);
+    setEditScopePromptOpen(false);
+    setEditScopeChoice(null);
+  };
+
+  const executeEditSave = async (scope: TodoUpdateScope) => {
+    if (editInFlightRef.current || editSubmitting || !editingTodo) return;
+    const amt = Number(editAmount);
+    if (!editName.trim() || !Number.isFinite(amt) || amt <= 0) {
+      setEditError('Enter a valid name and positive amount.');
+      setEditScopePromptOpen(false);
+      return;
+    }
+    editInFlightRef.current = true;
+    setEditScopeChoice(scope);
+    setEditSubmitting(true);
+    setEditError(null);
+    try {
+      const payload: UpdateTodoPayload = {
+        name: editName.trim(),
+        description: editDescription.trim(),
+        typeId: editTypeId,
+        isFrozen: editIsFrozen,
+        updateScope: scope,
+      };
+      if (editingTodo.isPaid) {
+        payload.actualAmount = amt;
+        payload.actualDate = editActualDate || editingTodo.plannedDate;
+        if (
+          scope === 'THIS_AND_FUTURE' &&
+          Math.abs(amt - Number(editInitialAmount)) >= 0.01
+        ) {
+          payload.plannedAmount = amt;
+        }
+      } else {
+        payload.plannedAmount = amt;
+        payload.plannedDate = editPlannedDate;
+      }
+      await onUpdateTodo(editingTodo.id, payload);
+      setEditScopePromptOpen(false);
+      setEditingTodo(null);
+    } catch (err: unknown) {
+      setEditScopePromptOpen(false);
+      setEditError(
+        err instanceof Error ? err.message : 'Failed to update To-Do record',
+      );
+    } finally {
+      editInFlightRef.current = false;
+      setEditSubmitting(false);
+      setEditScopeChoice(null);
+    }
   };
 
   const openPayModal = (item: TodoItemRecord) => {
@@ -209,7 +267,15 @@ export function TodoItemDetailView({
   };
 
   const handleUnpay = async (item: TodoItemRecord) => {
-    if (busyTodoId !== null) return;
+    if (actionInFlightRef.current || busyTodoId !== null) return;
+    const ok = await confirm({
+      title: 'Mark To-Do as Unpaid?',
+      description: `Mark "${item.name}" unpaid? Its linked Ledger entry will be removed and the date will revert to ${formatDisplayDate(item.plannedDate, preferences.dateFormat)}.`,
+      confirmText: 'Mark Unpaid',
+      tone: 'warning',
+    });
+    if (!ok) return;
+    actionInFlightRef.current = true;
     setBusyTodoId(item.id);
     setErrorMsg(null);
     try {
@@ -219,12 +285,23 @@ export function TodoItemDetailView({
         err instanceof Error ? err.message : 'Failed to mark record unpaid',
       );
     } finally {
+      actionInFlightRef.current = false;
       setBusyTodoId(null);
     }
   };
 
   const handleToggleFreeze = async (item: TodoItemRecord) => {
-    if (busyTodoId !== null) return;
+    if (actionInFlightRef.current || busyTodoId !== null) return;
+    const ok = await confirm({
+      title: item.isFrozen ? 'Unfreeze To-Do Amount?' : 'Freeze To-Do Amount?',
+      description: item.isFrozen
+        ? `Unfreezing "${item.name}" releases its reserved amount back into your Smart Daily Budget Limit.`
+        : `Freezing "${item.name}" reserves ${formatCurrency(item.plannedAmount, preferences)} out of your Smart Daily Budget Limit.`,
+      confirmText: item.isFrozen ? 'Unfreeze' : 'Freeze',
+      tone: 'warning',
+    });
+    if (!ok) return;
+    actionInFlightRef.current = true;
     setBusyTodoId(item.id);
     setErrorMsg(null);
     try {
@@ -234,11 +311,13 @@ export function TodoItemDetailView({
         err instanceof Error ? err.message : 'Failed to toggle freeze status',
       );
     } finally {
+      actionInFlightRef.current = false;
       setBusyTodoId(null);
     }
   };
 
   const handleDelete = async (item: TodoItemRecord) => {
+    if (actionInFlightRef.current || busyTodoId !== null) return;
     const ok = await confirm({
       title: 'Delete To-Do Record?',
       description: item.isPaid
@@ -247,6 +326,7 @@ export function TodoItemDetailView({
       confirmText: 'Delete Record',
     });
     if (!ok) return;
+    actionInFlightRef.current = true;
     setBusyTodoId(item.id);
     setErrorMsg(null);
     try {
@@ -260,6 +340,7 @@ export function TodoItemDetailView({
         err instanceof Error ? err.message : 'Failed to delete record',
       );
     } finally {
+      actionInFlightRef.current = false;
       setBusyTodoId(null);
     }
   };
@@ -535,7 +616,7 @@ export function TodoItemDetailView({
                         <td className="py-3 px-4 text-center whitespace-nowrap">
                           <button
                             type="button"
-                            disabled={isBusy}
+                            disabled={busyTodoId !== null}
                             onClick={() => handleToggleFreeze(item)}
                             className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium cursor-pointer disabled:opacity-50 ${
                               item.isFrozen
@@ -543,7 +624,11 @@ export function TodoItemDetailView({
                                 : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400'
                             }`}
                           >
-                            <Snowflake className="w-3 h-3 shrink-0" />
+                            {isBusy ? (
+                              <span className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin shrink-0" />
+                            ) : (
+                              <Snowflake className="w-3 h-3 shrink-0" />
+                            )}
                             <span>{item.isFrozen ? 'Frozen' : 'Unfrozen'}</span>
                           </button>
                         </td>
@@ -552,17 +637,21 @@ export function TodoItemDetailView({
                             {item.isPaid ? (
                               <button
                                 type="button"
-                                disabled={isBusy}
+                                disabled={busyTodoId !== null}
                                 onClick={() => handleUnpay(item)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs font-medium cursor-pointer disabled:opacity-50"
                               >
-                                <Undo2 className="w-3 h-3" />
-                                <span>Unpay</span>
+                                {isBusy ? (
+                                  <span className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                                ) : (
+                                  <Undo2 className="w-3 h-3" />
+                                )}
+                                <span>{isBusy ? 'Updating...' : 'Unpay'}</span>
                               </button>
                             ) : (
                               <button
                                 type="button"
-                                disabled={isBusy}
+                                disabled={busyTodoId !== null}
                                 onClick={() => openPayModal(item)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-50"
                               >
@@ -572,7 +661,7 @@ export function TodoItemDetailView({
                             )}
                             <button
                               type="button"
-                              disabled={isBusy}
+                              disabled={busyTodoId !== null}
                               onClick={() => openEditModal(item)}
                               aria-label={`Edit ${item.name}`}
                               className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-50"
@@ -581,7 +670,7 @@ export function TodoItemDetailView({
                             </button>
                             <button
                               type="button"
-                              disabled={isBusy}
+                              disabled={busyTodoId !== null}
                               onClick={() => handleDelete(item)}
                               aria-label={`Delete ${item.name}`}
                               className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-50"
@@ -684,7 +773,7 @@ export function TodoItemDetailView({
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <button
                         type="button"
-                        disabled={isBusy}
+                        disabled={busyTodoId !== null}
                         onClick={() => handleToggleFreeze(item)}
                         className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium cursor-pointer disabled:opacity-50 ${
                           item.isFrozen
@@ -692,7 +781,11 @@ export function TodoItemDetailView({
                             : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400'
                         }`}
                       >
-                        <Snowflake className="w-3 h-3 shrink-0" />
+                        {isBusy ? (
+                          <span className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin shrink-0" />
+                        ) : (
+                          <Snowflake className="w-3 h-3 shrink-0" />
+                        )}
                         <span>{item.isFrozen ? 'Frozen' : 'Unfrozen'}</span>
                       </button>
 
@@ -700,17 +793,21 @@ export function TodoItemDetailView({
                         {item.isPaid ? (
                           <button
                             type="button"
-                            disabled={isBusy}
+                            disabled={busyTodoId !== null}
                             onClick={() => handleUnpay(item)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs font-medium cursor-pointer disabled:opacity-50"
                           >
-                            <Undo2 className="w-3 h-3" />
-                            <span>Unpay</span>
+                            {isBusy ? (
+                              <span className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                            ) : (
+                              <Undo2 className="w-3 h-3" />
+                            )}
+                            <span>{isBusy ? 'Updating...' : 'Unpay'}</span>
                           </button>
                         ) : (
                           <button
                             type="button"
-                            disabled={isBusy}
+                            disabled={busyTodoId !== null}
                             onClick={() => openPayModal(item)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-50"
                           >
@@ -720,7 +817,7 @@ export function TodoItemDetailView({
                         )}
                         <button
                           type="button"
-                          disabled={isBusy}
+                          disabled={busyTodoId !== null}
                           onClick={() => openEditModal(item)}
                           className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 cursor-pointer disabled:opacity-50"
                         >
@@ -728,7 +825,7 @@ export function TodoItemDetailView({
                         </button>
                         <button
                           type="button"
-                          disabled={isBusy}
+                          disabled={busyTodoId !== null}
                           onClick={() => handleDelete(item)}
                           className="px-2 py-1 rounded-lg border border-red-200 dark:border-red-900/60 text-xs text-red-600 dark:text-red-400 cursor-pointer disabled:opacity-50"
                         >
@@ -768,54 +865,46 @@ export function TodoItemDetailView({
                   </h3>
                   <button
                     type="button"
+                    disabled={editSubmitting}
                     onClick={() => setEditingTodo(null)}
                     aria-label="Close modal"
-                    className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                    className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer disabled:opacity-50"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Changes apply only to this occurrence.
+                  {editingTodo.scheduleType === 'REPEAT' && editingTodo.scheduleId !== null
+                    ? 'After clicking Save Changes, choose whether to update only this occurrence or this and all future items.'
+                    : 'Changes apply only to this occurrence.'}
                 </p>
               </div>
 
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  if (editSubmitting || !editingTodo) return;
+                  if (editInFlightRef.current || editSubmitting || !editingTodo) return;
                   const amt = Number(editAmount);
                   if (!editName.trim() || !Number.isFinite(amt) || amt <= 0) {
                     setEditError('Enter a valid name and positive amount.');
                     return;
                   }
-                  setEditSubmitting(true);
-                  setEditError(null);
-                  try {
-                    const payload: UpdateTodoPayload = {
-                      name: editName.trim(),
-                      description: editDescription.trim(),
-                      typeId: editTypeId,
-                      isFrozen: editIsFrozen,
-                    };
-                    if (editingTodo.isPaid) {
-                      payload.actualAmount = amt;
-                      payload.actualDate = editActualDate || editingTodo.plannedDate;
-                    } else {
-                      payload.plannedAmount = amt;
-                      payload.plannedDate = editPlannedDate;
-                    }
-                    await onUpdateTodo(editingTodo.id, payload);
-                    setEditingTodo(null);
-                  } catch (err: unknown) {
-                    setEditError(
-                      err instanceof Error
-                        ? err.message
-                        : 'Failed to update To-Do record',
-                    );
-                  } finally {
-                    setEditSubmitting(false);
+                  const canApplyFuture =
+                    editingTodo.scheduleType === 'REPEAT' &&
+                    editingTodo.scheduleId !== null;
+                  if (canApplyFuture) {
+                    setEditError(null);
+                    setEditScopePromptOpen(true);
+                    return;
                   }
+                  const ok = await confirm({
+                    title: 'Save To-Do Changes?',
+                    description: `Update "${editName.trim()}"? Changes apply only to this record.`,
+                    confirmText: 'Save Changes',
+                    tone: 'warning',
+                  });
+                  if (!ok) return;
+                  await executeEditSave('THIS_ONLY');
                 }}
                 className="space-y-3.5 min-w-0"
               >
@@ -930,7 +1019,10 @@ export function TodoItemDetailView({
                     disabled={editSubmitting}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    {editSubmitting ? 'Saving...' : 'Save Changes'}
+                    {editSubmitting && (
+                      <span className="w-3 h-3 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                    )}
+                    <span>{editSubmitting ? 'Saving...' : 'Save Changes'}</span>
                   </button>
                 </div>
               </form>
@@ -975,12 +1067,13 @@ export function TodoItemDetailView({
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  if (paySubmitting || !payingTodo) return;
+                  if (payInFlightRef.current || paySubmitting || !payingTodo) return;
                   const amt = Number(payAmount);
                   if (!payDate || !Number.isFinite(amt) || amt <= 0) {
                     setPayError('Enter a valid payment date and positive amount.');
                     return;
                   }
+                  payInFlightRef.current = true;
                   setPaySubmitting(true);
                   setPayError(null);
                   try {
@@ -997,6 +1090,7 @@ export function TodoItemDetailView({
                         : 'Failed to record payment',
                     );
                   } finally {
+                    payInFlightRef.current = false;
                     setPaySubmitting(false);
                   }
                 }}
@@ -1050,7 +1144,10 @@ export function TodoItemDetailView({
                     disabled={paySubmitting}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    {paySubmitting ? 'Recording...' : 'Confirm & Sync Ledger'}
+                    {paySubmitting && (
+                      <span className="w-3 h-3 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                    )}
+                    <span>{paySubmitting ? 'Recording...' : 'Confirm & Sync Ledger'}</span>
                   </button>
                 </div>
               </form>
@@ -1058,6 +1155,17 @@ export function TodoItemDetailView({
           </motion.div>
         )}
       </AnimatePresence>
+
+      <TodoUpdateScopeModal
+        open={Boolean(editingTodo && editScopePromptOpen)}
+        itemName={editName.trim() || editingTodo?.name || ''}
+        submitting={editSubmitting}
+        activeChoice={editScopeChoice}
+        onSelectScope={(scope) => void executeEditSave(scope)}
+        onCancel={() => {
+          if (!editSubmitting) setEditScopePromptOpen(false);
+        }}
+      />
     </div>
   );
 }

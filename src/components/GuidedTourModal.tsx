@@ -127,7 +127,7 @@ const TOUR_STEPS: TourStep[] = [
       },
       {
         label: 'Card Builder & Value Text Color',
-        detail: 'Click Create Card to build custom KPI/chart cards without SQL and pick a custom KPI Value Text Color (defaults to White).',
+        detail: 'Click Create Card to build custom KPI/chart cards visually and pick a custom KPI Value Text Color (defaults to White).',
       },
       {
         label: 'Small (i) Info Icon on Every Card',

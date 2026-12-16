@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react';
 import { Lock, Repeat, Snowflake, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatCurrency } from '../lib/formatters';
 import { FINPULSE_EASE } from '../lib/motion';
 import {
@@ -10,6 +10,7 @@ import {
   UpdateTodoSchedulePayload,
   UserPreferences,
 } from '../shared/types';
+import { useConfirm } from './ConfirmDialog';
 
 interface EditTodoScheduleModalProps {
   schedule: TodoScheduleItem | null;
@@ -37,8 +38,10 @@ export function EditTodoScheduleModal({
   const [customIntervalDays, setCustomIntervalDays] = useState('30');
   const [repeatEndDate, setRepeatEndDate] = useState('');
   const [isFrozen, setIsFrozen] = useState(true);
+  const confirm = useConfirm();
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     if (!schedule) return;
@@ -82,9 +85,10 @@ export function EditTodoScheduleModal({
                 </div>
                 <button
                   type="button"
+                  disabled={submitting}
                   onClick={onClose}
                   aria-label="Close modal"
-                  className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
+                  className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0 disabled:opacity-40"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -98,7 +102,7 @@ export function EditTodoScheduleModal({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (submitting || !schedule) return;
+                if (submitting || inFlightRef.current || !schedule) return;
                 if (!name.trim()) {
                   setError('Enter a schedule name.');
                   return;
@@ -121,6 +125,15 @@ export function EditTodoScheduleModal({
                   return;
                 }
 
+                const ok = await confirm({
+                  title: 'Update Main Repeating Schedule?',
+                  description: `Save changes to "${name.trim()}"? Linked records will be updated while already-paid dates and amounts stay unchanged.`,
+                  confirmText: 'Save Main Schedule',
+                  tone: 'warning',
+                });
+                if (!ok) return;
+
+                inFlightRef.current = true;
                 setSubmitting(true);
                 setError(null);
                 try {
@@ -142,6 +155,7 @@ export function EditTodoScheduleModal({
                       : 'Failed to update main schedule',
                   );
                 } finally {
+                  inFlightRef.current = false;
                   setSubmitting(false);
                 }
               }}
@@ -338,7 +352,10 @@ export function EditTodoScheduleModal({
                   disabled={submitting}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
                 >
-                  {submitting ? 'Saving...' : 'Save Main Schedule'}
+                  {submitting && (
+                    <span className="w-3 h-3 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                  )}
+                  <span>{submitting ? 'Saving...' : 'Save Main Schedule'}</span>
                 </button>
               </div>
             </form>

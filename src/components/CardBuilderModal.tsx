@@ -1,6 +1,7 @@
 import { motion } from 'motion/react';
 import { ShieldCheck, Sparkles, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import { useConfirm } from './ConfirmDialog';
 import {
   AGGREGATION_OPTIONS,
   BUILDER_TABLES,
@@ -79,6 +80,8 @@ export function CardBuilderModal({
       : '#ffffff'
   );
   const [saving, setSaving] = useState(false);
+  const confirm = useConfirm();
+  const inFlightRef = useRef(false);
 
   const schemaSpec = useMemo(
     () => BUILDER_TABLES.find((t) => t.table === table) || BUILDER_TABLES[0],
@@ -161,6 +164,17 @@ export function CardBuilderModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (inFlightRef.current || saving) return;
+    if (isEditing) {
+      const ok = await confirm({
+        title: 'Save Card Changes?',
+        description: `Update "${autoTitle}" display and configuration?`,
+        confirmText: 'Save Changes',
+        tone: 'warning',
+      });
+      if (!ok) return;
+    }
+    inFlightRef.current = true;
     setSaving(true);
     try {
       await onSave({
@@ -173,6 +187,7 @@ export function CardBuilderModal({
       });
       onClose();
     } finally {
+      inFlightRef.current = false;
       setSaving(false);
     }
   };
@@ -201,15 +216,16 @@ export function CardBuilderModal({
               <span>
                 {isEditingPredefined
                   ? 'Customize title, width, chart style, or subtitle note. Pre-built metric logic stays protected.'
-                  : 'Safe field-based query builder — pick verified tables, fields, and aggregations without writing SQL.'}
+                  : 'Visual card builder — pick verified data sources, fields, and aggregations without writing formulas.'}
               </span>
             </p>
           </div>
           <button
             type="button"
+            disabled={saving}
             onClick={onClose}
             aria-label="Close card builder"
-            className="p-1 text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+            className="p-1 text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer disabled:opacity-50"
           >
             <X className="w-4 h-4" />
           </button>
@@ -536,21 +552,27 @@ export function CardBuilderModal({
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
+              disabled={saving}
               onClick={onClose}
-              className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+              className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
             >
-              {saving
-                ? 'Saving...'
-                : isEditing
-                  ? 'Save Changes'
-                  : 'Create Analytics Card'}
+              {saving && (
+                <span className="w-3 h-3 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+              )}
+              <span>
+                {saving
+                  ? 'Saving...'
+                  : isEditing
+                    ? 'Save Changes'
+                    : 'Create Analytics Card'}
+              </span>
             </button>
           </div>
         </form>

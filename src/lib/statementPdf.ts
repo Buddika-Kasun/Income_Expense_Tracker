@@ -563,8 +563,11 @@ export function downloadStatementCsv(
   preferences: UserPreferences,
 ): void {
   const esc = (val: string | number) => {
-    const s = String(val ?? '');
-    if (/[",\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    let s = String(val ?? '');
+    if (typeof val === 'string' && /^[=+\-@\t\r]/.test(s) && !/^-\d+(\.\d+)?$/.test(s)) {
+      s = `'${s}`;
+    }
+    if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
     return s;
   };
 

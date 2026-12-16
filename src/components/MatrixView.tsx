@@ -183,6 +183,17 @@ export function MatrixView({
   const confirm = useConfirm();
   const [selectedItemIds, setSelectedItemIds] = useState<number[]>([]);
   const [bulkDeletingItems, setBulkDeletingItems] = useState(false);
+  const [busyCells, setBusyCells] = useState<Set<string>>(() => new Set());
+  const [busyItemIds, setBusyItemIds] = useState<Set<number>>(() => new Set());
+  const [creatingItem, setCreatingItem] = useState(false);
+  const [addingMonth, setAddingMonth] = useState(false);
+  const [removingMonthKey, setRemovingMonthKey] = useState<string | null>(null);
+  const [savingCell, setSavingCell] = useState(false);
+  const inFlightCellsRef = useRef<Set<string>>(new Set());
+  const inFlightItemsRef = useRef<Set<number>>(new Set());
+  const createInFlightRef = useRef(false);
+  const monthInFlightRef = useRef(false);
+  const cellEditorInFlightRef = useRef(false);
 
   const visibleItemIds = useMemo(
     () => visibleItems.map((i) => i.id),
@@ -218,14 +229,116 @@ export function MatrixView({
     }
   };
 
+  const setCellBusy = (cellKey: string, busy: boolean) => {
+    setBusyCells((prev) => {
+      const next = new Set(prev);
+      if (busy) next.add(cellKey);
+      else next.delete(cellKey);
+      return next;
+    });
+  };
+
+  const setItemBusy = (itemId: number, busy: boolean) => {
+    setBusyItemIds((prev) => {
+      const next = new Set(prev);
+      if (busy) next.add(itemId);
+      else next.delete(itemId);
+      return next;
+    });
+  };
+
+  const handleConfirmToggleCheckoff = async (
+    item: MatrixRowItem,
+    monthKey: string,
+    nextPaid: boolean,
+    actualAmount: number | null,
+    isSkipped = false,
+  ) => {
+    const cellKey = `${item.id}:${monthKey}`;
+    if (inFlightCellsRef.current.has(cellKey)) return;
+    const monthLabel = formatMatrixMonthLabel(monthKey, preferences.matrixDateFormat);
+    const ok = await confirm({
+      title: isSkipped
+        ? "Remove Month Obligation?"
+        : nextPaid
+          ? "Mark Obligation Paid?"
+          : "Mark Obligation Unpaid?",
+      description: isSkipped
+        ? `Remove "${item.name}" for ${monthLabel}?`
+        : `${nextPaid ? "Mark" : "Revert"} "${item.name}" for ${monthLabel} as ${nextPaid ? "Paid" : "Unpaid"}?`,
+      confirmText: isSkipped ? "Remove" : nextPaid ? "Mark Paid" : "Mark Unpaid",
+      tone: isSkipped ? "danger" : "warning",
+    });
+    if (!ok) return;
+    inFlightCellsRef.current.add(cellKey);
+    setCellBusy(cellKey, true);
+    try {
+      await onToggleCheckoff(item.id, monthKey, nextPaid, actualAmount, isSkipped);
+    } finally {
+      inFlightCellsRef.current.delete(cellKey);
+      setCellBusy(cellKey, false);
+    }
+  };
+
+  const handleConfirmRestoreCell = async (item: MatrixRowItem, monthKey: string) => {
+    const cellKey = `${item.id}:${monthKey}`;
+    if (inFlightCellsRef.current.has(cellKey)) return;
+    const monthLabel = formatMatrixMonthLabel(monthKey, preferences.matrixDateFormat);
+    const ok = await confirm({
+      title: "Restore Obligation for Month?",
+      description: `Re-add "${item.name}" back into ${monthLabel}?`,
+      confirmText: "Restore",
+      tone: "warning",
+    });
+    if (!ok) return;
+    inFlightCellsRef.current.add(cellKey);
+    setCellBusy(cellKey, true);
+    try {
+      await onToggleCheckoff(item.id, monthKey, false, null, false);
+    } finally {
+      inFlightCellsRef.current.delete(cellKey);
+      setCellBusy(cellKey, false);
+    }
+  };
+
+  const handleConfirmToggleArchive = async (item: MatrixRowItem) => {
+    if (inFlightItemsRef.current.has(item.id)) return;
+    const archiving = item.isActive;
+    const ok = await confirm({
+      title: archiving ? "Archive Obligation?" : "Restore Obligation?",
+      description: archiving
+        ? `Archive "${item.name}"? It will be hidden unless Show Archived is enabled.`
+        : `Restore "${item.name}" back to active obligations?`,
+      confirmText: archiving ? "Archive" : "Restore",
+      tone: "warning",
+    });
+    if (!ok) return;
+    inFlightItemsRef.current.add(item.id);
+    setItemBusy(item.id, true);
+    try {
+      await onUpdateItem(item.id, { isActive: !item.isActive });
+    } finally {
+      inFlightItemsRef.current.delete(item.id);
+      setItemBusy(item.id, false);
+    }
+  };
+
   const handleConfirmDeleteItem = async (item: MatrixRowItem) => {
+    if (inFlightItemsRef.current.has(item.id)) return;
     const ok = await confirm({
       title: "Delete Recurring Obligation?",
       description: `Are you sure you want to permanently delete "${item.name}" and its monthly payment checkoffs? This action cannot be undone.`,
       confirmText: "Delete Obligation",
     });
     if (!ok) return;
-    await onDeleteItem(item.id);
+    inFlightItemsRef.current.add(item.id);
+    setItemBusy(item.id, true);
+    try {
+      await onDeleteItem(item.id);
+    } finally {
+      inFlightItemsRef.current.delete(item.id);
+      setItemBusy(item.id, false);
+    }
   };
 
   const handleConfirmBulkDeleteItems = async () => {
@@ -247,6 +360,7 @@ export function MatrixView({
   };
 
   const handleConfirmRemoveMonth = async (monthKey: string) => {
+    if (monthInFlightRef.current || removingMonthKey !== null) return;
     const label = formatMatrixMonthLabel(monthKey, preferences.matrixDateFormat);
     const ok = await confirm({
       title: "Remove Month Column?",
@@ -254,7 +368,14 @@ export function MatrixView({
       confirmText: "Remove Month",
     });
     if (!ok) return;
-    await onRemoveMonth(monthKey);
+    monthInFlightRef.current = true;
+    setRemovingMonthKey(monthKey);
+    try {
+      await onRemoveMonth(monthKey);
+    } finally {
+      monthInFlightRef.current = false;
+      setRemovingMonthKey(null);
+    }
   };
 
   const openMonthPicker = () => {
@@ -271,14 +392,21 @@ export function MatrixView({
     }
   };
 
-  const handleMonthPicked = (value: string) => {
-    if (!value) return;
+  const handleMonthPicked = async (value: string) => {
+    if (!value || monthInFlightRef.current || addingMonth) return;
     const [year, month] = value.split("-");
     const label = new Date(Number(year), Number(month) - 1, 1).toLocaleString(
       "en-US",
       { month: "short" },
     );
-    onAddMonth(`${label} -${year}`);
+    monthInFlightRef.current = true;
+    setAddingMonth(true);
+    try {
+      await onAddMonth(`${label} -${year}`);
+    } finally {
+      monthInFlightRef.current = false;
+      setAddingMonth(false);
+    }
   };
 
   return (
@@ -310,11 +438,19 @@ export function MatrixView({
             <button
               type="button"
               disabled={undoingImport}
-              onClick={() => onUndoImport(latestImportBatch.id)}
+              onClick={async () => {
+                const ok = await confirm({
+                  title: "Undo Matrix Import?",
+                  description: `Revert "${latestImportBatch.fileName}" (${latestImportBatch.summary})?`,
+                  confirmText: "Undo Import",
+                  tone: "warning",
+                });
+                if (ok) await onUndoImport(latestImportBatch.id);
+              }}
               title={`Undo "${latestImportBatch.fileName}" (${latestImportBatch.summary})`}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className={`w-3.5 h-3.5 ${undoingImport ? "animate-spin" : ""}`} />
               <span>{undoingImport ? "Undoing..." : "Undo Import"}</span>
             </button>
           )}
@@ -329,11 +465,12 @@ export function MatrixView({
 
           <button
             type="button"
+            disabled={addingMonth}
             onClick={openMonthPicker}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium cursor-pointer whitespace-nowrap hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs font-medium cursor-pointer whitespace-nowrap hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
           >
             <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
-            <span>Add Month</span>
+            <span>{addingMonth ? "Adding..." : "Add Month"}</span>
           </button>
           <input
             ref={monthInputRef}
@@ -535,10 +672,11 @@ export function MatrixView({
                     />
                     <button
                       type="button"
+                      disabled={removingMonthKey !== null}
                       title="Remove month"
                       aria-label={`Remove month ${m}`}
                       onClick={() => handleConfirmRemoveMonth(m)}
-                      className="p-0.5 rounded text-slate-400 hover:text-red-500 cursor-pointer"
+                      className="p-0.5 rounded text-slate-400 hover:text-red-500 cursor-pointer disabled:opacity-40"
                     >
                       <X className="w-3 h-3" />
                     </button>
@@ -613,6 +751,7 @@ export function MatrixView({
                     const cell = item.checkoffs[m];
                     const isSkipped = Boolean(cell?.isSkipped);
                     const isPaid = !isSkipped && (cell?.isPaid || false);
+                    const cellBusy = busyCells.has(`${item.id}:${m}`);
                     const hasPartial =
                       !isSkipped &&
                       cell?.actualAmount !== null &&
@@ -625,14 +764,17 @@ export function MatrixView({
                           <motion.button
                             whileTap={{ scale: 0.9 }}
                             type="button"
+                            disabled={cellBusy}
                             title={`Re-add ${item.name} for ${formatMatrixMonthLabel(m, preferences.matrixDateFormat)}`}
                             aria-label={`Restore ${item.name} for ${m}`}
-                            onClick={() =>
-                              onToggleCheckoff(item.id, m, false, null, false)
-                            }
-                            className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-dashed border-slate-300 dark:border-slate-700 text-slate-400 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors cursor-pointer"
+                            onClick={() => handleConfirmRestoreCell(item, m)}
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-dashed border-slate-300 dark:border-slate-700 text-slate-400 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors cursor-pointer disabled:opacity-50"
                           >
-                            <PlusCircle className="w-4 h-4" />
+                            {cellBusy ? (
+                              <span className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                            ) : (
+                              <PlusCircle className="w-4 h-4" />
+                            )}
                           </motion.button>
                         </td>
                       );
@@ -644,16 +786,17 @@ export function MatrixView({
                           <motion.button
                             whileTap={{ scale: 0.92 }}
                             type="button"
+                            disabled={cellBusy}
                             onClick={() =>
-                              onToggleCheckoff(
-                                item.id,
+                              handleConfirmToggleCheckoff(
+                                item,
                                 m,
                                 !isPaid,
                                 cell?.actualAmount ?? null,
                                 false,
                               )
                             }
-                            className={`inline-flex items-center justify-center gap-1 min-w-[74px] px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                            className={`inline-flex items-center justify-center gap-1 min-w-[74px] px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
                               isPaid
                                 ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                                 : hasPartial
@@ -661,17 +804,24 @@ export function MatrixView({
                                   : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:border-slate-400"
                             }`}
                           >
-                            {isPaid && <Check className="w-3.5 h-3.5" />}
+                            {cellBusy ? (
+                              <span className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                            ) : (
+                              isPaid && <Check className="w-3.5 h-3.5" />
+                            )}
                             <span>
-                              {hasPartial && cell?.actualAmount !== null
-                                ? formatCurrency(cell.actualAmount, preferences)
-                                : isPaid
-                                  ? "Paid"
-                                  : "Unpaid"}
+                              {cellBusy
+                                ? "Updating..."
+                                : hasPartial && cell?.actualAmount !== null
+                                  ? formatCurrency(cell.actualAmount, preferences)
+                                  : isPaid
+                                    ? "Paid"
+                                    : "Unpaid"}
                             </span>
                           </motion.button>
                           <button
                             type="button"
+                            disabled={cellBusy}
                             title="Adjust amount or remove for this month"
                             aria-label={`Adjust ${item.name} for ${m}`}
                             onClick={() =>
@@ -686,7 +836,7 @@ export function MatrixView({
                                     : String(item.plannedValue),
                               })
                             }
-                            className="p-1.5 rounded-md text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                            className="p-1.5 rounded-md text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer disabled:opacity-40"
                           >
                             <PenLine className="w-3 h-3" />
                           </button>
@@ -703,25 +853,25 @@ export function MatrixView({
                     <div className="inline-flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() =>
-                          onUpdateItem(item.id, { isActive: !item.isActive })
-                        }
+                        disabled={busyItemIds.has(item.id)}
+                        onClick={() => handleConfirmToggleArchive(item)}
                         title={item.isActive ? "Archive item" : "Restore item"}
                         aria-label={
                           item.isActive
                             ? `Archive ${item.name}`
                             : `Restore ${item.name}`
                         }
-                        className="p-1.5 rounded-md text-slate-500 hover:text-amber-500 cursor-pointer"
+                        className="p-1.5 rounded-md text-slate-500 hover:text-amber-500 cursor-pointer disabled:opacity-40"
                       >
                         <Archive className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
+                        disabled={busyItemIds.has(item.id)}
                         onClick={() => handleConfirmDeleteItem(item)}
                         title="Delete item"
                         aria-label={`Delete ${item.name}`}
-                        className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer"
+                        className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-40"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -822,6 +972,7 @@ export function MatrixView({
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
+                    disabled={busyItemIds.has(item.id)}
                     title="Edit amount for latest month"
                     aria-label={`Edit amount for ${item.name}`}
                     onClick={() => {
@@ -840,31 +991,31 @@ export function MatrixView({
                             : String(item.plannedValue),
                       });
                     }}
-                    className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                    className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-40"
                   >
                     <PenLine className="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
+                    disabled={busyItemIds.has(item.id)}
                     title={item.isActive ? "Archive item" : "Restore item"}
                     aria-label={
                       item.isActive
                         ? `Archive ${item.name}`
                         : `Restore ${item.name}`
                     }
-                    onClick={() =>
-                      onUpdateItem(item.id, { isActive: !item.isActive })
-                    }
-                    className="p-1.5 rounded-md text-slate-500 hover:text-amber-500 cursor-pointer"
+                    onClick={() => handleConfirmToggleArchive(item)}
+                    className="p-1.5 rounded-md text-slate-500 hover:text-amber-500 cursor-pointer disabled:opacity-40"
                   >
                     <Archive className="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
+                    disabled={busyItemIds.has(item.id)}
                     title="Delete item"
                     aria-label={`Delete ${item.name}`}
                     onClick={() => handleConfirmDeleteItem(item)}
-                    className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer"
+                    className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-40"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -876,6 +1027,7 @@ export function MatrixView({
                   const cell = item.checkoffs[m];
                   const isSkipped = Boolean(cell?.isSkipped);
                   const isPaid = !isSkipped && (cell?.isPaid || false);
+                  const cellBusy = busyCells.has(`${item.id}:${m}`);
                   const hasPartial =
                     !isSkipped &&
                     cell?.actualAmount !== null &&
@@ -901,14 +1053,17 @@ export function MatrixView({
                         </div>
                         <button
                           type="button"
+                          disabled={cellBusy}
                           title={`Re-add ${item.name} for ${m}`}
                           aria-label={`Restore ${item.name} for ${m}`}
-                          onClick={() =>
-                            onToggleCheckoff(item.id, m, false, null, false)
-                          }
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-dashed border-slate-300 dark:border-slate-600 text-slate-500 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer shrink-0"
+                          onClick={() => handleConfirmRestoreCell(item, m)}
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-dashed border-slate-300 dark:border-slate-600 text-slate-500 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 cursor-pointer shrink-0 disabled:opacity-50"
                         >
-                          <PlusCircle className="w-4 h-4" />
+                          {cellBusy ? (
+                            <span className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                          ) : (
+                            <PlusCircle className="w-4 h-4" />
+                          )}
                         </button>
                       </div>
                     );
@@ -927,16 +1082,17 @@ export function MatrixView({
                     >
                       <button
                         type="button"
+                        disabled={cellBusy}
                         onClick={() =>
-                          onToggleCheckoff(
-                            item.id,
+                          handleConfirmToggleCheckoff(
+                            item,
                             m,
                             !isPaid,
                             cell?.actualAmount ?? null,
                             false,
                           )
                         }
-                        className="w-full text-left cursor-pointer"
+                        className="w-full text-left cursor-pointer disabled:opacity-50"
                       >
                         <div className="font-medium">
                           {formatMatrixMonthLabel(
@@ -945,16 +1101,19 @@ export function MatrixView({
                           )}
                         </div>
                         <div className="mt-0.5 font-mono text-[11px]">
-                          {hasPartial && cell?.actualAmount !== null
-                            ? formatCurrency(cell.actualAmount, preferences)
-                            : isPaid
-                              ? "Paid"
-                              : "Unpaid"}
+                          {cellBusy
+                            ? "Updating..."
+                            : hasPartial && cell?.actualAmount !== null
+                              ? formatCurrency(cell.actualAmount, preferences)
+                              : isPaid
+                                ? "Paid"
+                                : "Unpaid"}
                         </div>
                       </button>
                       <div className="flex justify-end mt-1 gap-0.5">
                         <button
                           type="button"
+                          disabled={cellBusy}
                           title="Adjust or remove this month"
                           aria-label={`Adjust ${item.name} for ${m}`}
                           onClick={() => {
@@ -969,16 +1128,17 @@ export function MatrixView({
                                   : String(item.plannedValue),
                             });
                           }}
-                          className="p-0.5 rounded-md text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                          className="p-0.5 rounded-md text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer disabled:opacity-40"
                         >
                           <PenLine className="w-3 h-3" />
                         </button>
                         <button
                           type="button"
+                          disabled={removingMonthKey !== null}
                           title="Remove month"
                           aria-label={`Remove month ${m}`}
                           onClick={() => handleConfirmRemoveMonth(m)}
-                          className="p-0.5 rounded-md text-slate-400 hover:text-red-500 cursor-pointer"
+                          className="p-0.5 rounded-md text-slate-400 hover:text-red-500 cursor-pointer disabled:opacity-40"
                         >
                           <X className="w-3 h-3" />
                         </button>
@@ -1016,17 +1176,25 @@ export function MatrixView({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                if (creatingItem || createInFlightRef.current) return;
                 const val = Number(newPlanned);
                 if (!newName.trim() || !Number.isFinite(val) || val <= 0)
                   return;
-                await onCreateItem({
-                  name: newName.trim(),
-                  plannedValue: val,
-                  typeId: newTypeId,
-                });
-                setNewName("");
-                setNewPlanned("");
-                setAddOpen(false);
+                createInFlightRef.current = true;
+                setCreatingItem(true);
+                try {
+                  await onCreateItem({
+                    name: newName.trim(),
+                    plannedValue: val,
+                    typeId: newTypeId,
+                  });
+                  setNewName("");
+                  setNewPlanned("");
+                  setAddOpen(false);
+                } finally {
+                  createInFlightRef.current = false;
+                  setCreatingItem(false);
+                }
               }}
               className="space-y-3.5 min-w-0"
             >
@@ -1078,16 +1246,21 @@ export function MatrixView({
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={creatingItem}
                   onClick={() => setAddOpen(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+                  className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
+                  disabled={creatingItem}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
                 >
-                  Add Obligation
+                  {creatingItem && (
+                    <span className="w-3 h-3 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                  )}
+                  <span>{creatingItem ? "Adding..." : "Add Obligation"}</span>
                 </button>
               </div>
             </form>
@@ -1128,15 +1301,34 @@ export function MatrixView({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                const parsed = Number(cellEditor.actualStr);
-                await onToggleCheckoff(
-                  cellEditor.item.id,
+                if (savingCell || cellEditorInFlightRef.current || !cellEditor) return;
+                const monthLabel = formatMatrixMonthLabel(
                   cellEditor.monthKey,
-                  cellEditor.isPaid,
-                  Number.isFinite(parsed) ? parsed : null,
-                  false,
+                  preferences.matrixDateFormat,
                 );
-                setCellEditor(null);
+                const ok = await confirm({
+                  title: "Save Obligation Adjustment?",
+                  description: `Update "${cellEditor.item.name}" for ${monthLabel}?`,
+                  confirmText: "Save Changes",
+                  tone: "warning",
+                });
+                if (!ok) return;
+                cellEditorInFlightRef.current = true;
+                setSavingCell(true);
+                try {
+                  const parsed = Number(cellEditor.actualStr);
+                  await onToggleCheckoff(
+                    cellEditor.item.id,
+                    cellEditor.monthKey,
+                    cellEditor.isPaid,
+                    Number.isFinite(parsed) ? parsed : null,
+                    false,
+                  );
+                  setCellEditor(null);
+                } finally {
+                  cellEditorInFlightRef.current = false;
+                  setSavingCell(false);
+                }
               }}
               className="space-y-3 min-w-0"
             >
@@ -1171,33 +1363,73 @@ export function MatrixView({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
+                    disabled={savingCell}
                     onClick={async () => {
-                      await onToggleCheckoff(
-                        cellEditor.item.id,
+                      if (savingCell || cellEditorInFlightRef.current || !cellEditor) return;
+                      const monthLabel = formatMatrixMonthLabel(
                         cellEditor.monthKey,
-                        cellEditor.isPaid,
-                        null,
-                        false,
+                        preferences.matrixDateFormat,
                       );
-                      setCellEditor(null);
+                      const ok = await confirm({
+                        title: "Reset Amount to Planned?",
+                        description: `Reset "${cellEditor.item.name}" for ${monthLabel} back to planned baseline?`,
+                        confirmText: "Reset",
+                        tone: "warning",
+                      });
+                      if (!ok) return;
+                      cellEditorInFlightRef.current = true;
+                      setSavingCell(true);
+                      try {
+                        await onToggleCheckoff(
+                          cellEditor.item.id,
+                          cellEditor.monthKey,
+                          cellEditor.isPaid,
+                          null,
+                          false,
+                        );
+                        setCellEditor(null);
+                      } finally {
+                        cellEditorInFlightRef.current = false;
+                        setSavingCell(false);
+                      }
                     }}
-                    className="px-2.5 py-2 rounded-lg text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                    className="px-2.5 py-2 rounded-lg text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-50"
                   >
                     Reset to Planned
                   </button>
                   <button
                     type="button"
+                    disabled={savingCell}
                     onClick={async () => {
-                      await onToggleCheckoff(
-                        cellEditor.item.id,
+                      if (savingCell || cellEditorInFlightRef.current || !cellEditor) return;
+                      const monthLabel = formatMatrixMonthLabel(
                         cellEditor.monthKey,
-                        false,
-                        null,
-                        true,
+                        preferences.matrixDateFormat,
                       );
-                      setCellEditor(null);
+                      const ok = await confirm({
+                        title: "Remove Month Obligation?",
+                        description: `Remove "${cellEditor.item.name}" from ${monthLabel}?`,
+                        confirmText: "Remove",
+                        tone: "danger",
+                      });
+                      if (!ok) return;
+                      cellEditorInFlightRef.current = true;
+                      setSavingCell(true);
+                      try {
+                        await onToggleCheckoff(
+                          cellEditor.item.id,
+                          cellEditor.monthKey,
+                          false,
+                          null,
+                          true,
+                        );
+                        setCellEditor(null);
+                      } finally {
+                        cellEditorInFlightRef.current = false;
+                        setSavingCell(false);
+                      }
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer disabled:opacity-50"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Remove</span>
@@ -1206,16 +1438,21 @@ export function MatrixView({
                 <div className="flex gap-2 ml-auto">
                   <button
                     type="button"
+                    disabled={savingCell}
                     onClick={() => setCellEditor(null)}
-                    className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+                    className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer disabled:opacity-50"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer"
+                    disabled={savingCell}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    Save
+                    {savingCell && (
+                      <span className="w-3 h-3 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                    )}
+                    <span>{savingCell ? "Saving..." : "Save"}</span>
                   </button>
                 </div>
               </div>

@@ -1,6 +1,6 @@
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import bundledFirebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
+import bundledFirebaseConfig from '../../firebase-applet-config-dev.json' with { type: 'json' };
 
 import "dotenv/config";
 

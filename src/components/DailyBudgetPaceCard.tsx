@@ -183,23 +183,33 @@ export function DailyBudgetPaceCard({
       } ${cardSurfaceClass}`}
     >
       {/* Header Row */}
-      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 sm:gap-3 min-w-0">
-        <div
-          onClick={onToggleCollapse}
-          role={onToggleCollapse ? 'button' : undefined}
-          tabIndex={onToggleCollapse ? 0 : undefined}
-          onKeyDown={
-            onToggleCollapse
-              ? (e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onToggleCollapse();
-                  }
+      <div
+        onClick={onToggleCollapse}
+        role={onToggleCollapse ? 'button' : undefined}
+        tabIndex={onToggleCollapse ? 0 : undefined}
+        onKeyDown={
+          onToggleCollapse
+            ? (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onToggleCollapse();
                 }
-              : undefined
-          }
-          className={`space-y-1 min-w-0 w-full sm:w-auto flex-1 ${onToggleCollapse ? 'cursor-pointer select-none' : ''}`}
-        >
+              }
+            : undefined
+        }
+        aria-expanded={onToggleCollapse ? !isCollapsed : undefined}
+        title={
+          onToggleCollapse
+            ? isCollapsed
+              ? 'Show Daily Smart Budget Limit'
+              : 'Hide Daily Smart Budget Limit'
+            : undefined
+        }
+        className={`flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 sm:gap-3 min-w-0 ${
+          onToggleCollapse ? 'cursor-pointer select-none' : ''
+        }`}
+      >
+        <div className="space-y-1 min-w-0 w-full sm:w-auto flex-1">
           <div className="flex items-center gap-1.5 flex-wrap min-w-0">
             <Gauge className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <h2 className="font-display text-sm sm:text-base font-semibold text-slate-900 dark:text-white">
@@ -281,7 +291,13 @@ export function DailyBudgetPaceCard({
             {context === 'overview' && onInspectLedger && (
               <button
                 type="button"
-                onClick={onInspectLedger}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onInspectLedger();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+                }}
                 className="px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/70 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors cursor-pointer whitespace-nowrap"
               >
                 Open Ledger
@@ -291,7 +307,13 @@ export function DailyBudgetPaceCard({
             {onOpenQuickEntry && !isCollapsed && (
               <button
                 type="button"
-                onClick={onOpenQuickEntry}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenQuickEntry();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+                }}
                 className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold hover:opacity-95 transition-opacity cursor-pointer whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -300,26 +322,13 @@ export function DailyBudgetPaceCard({
             )}
 
             {onToggleCollapse && (
-              <button
-                type="button"
-                onClick={onToggleCollapse}
-                aria-expanded={!isCollapsed}
-                aria-label={isCollapsed ? 'Show Daily Smart Budget Limit' : 'Hide Daily Smart Budget Limit'}
-                title={isCollapsed ? 'Show Daily Smart Budget Limit' : 'Hide Daily Smart Budget Limit'}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/70 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
-              >
+              <span className="p-1 rounded-md text-slate-500" aria-hidden="true">
                 {isCollapsed ? (
-                  <>
-                    <EyeOff className="w-3.5 h-3.5" />
-                    <span>Show</span>
-                  </>
+                  <EyeOff className="w-3.5 h-3.5" />
                 ) : (
-                  <>
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>Hide</span>
-                  </>
+                  <Eye className="w-3.5 h-3.5" />
                 )}
-              </button>
+              </span>
             )}
           </div>
         </div>
