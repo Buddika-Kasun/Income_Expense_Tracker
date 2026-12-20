@@ -4,7 +4,9 @@ import {
   Activity,
   AreaChart as AreaIcon,
   BarChart2,
+  CalendarClock,
   CalendarDays,
+  Coins,
   Download,
   Eye,
   EyeOff,
@@ -16,6 +18,7 @@ import {
   RotateCcw,
   Search,
   Settings2,
+  Snowflake,
   Trash2,
   Upload,
   X,
@@ -45,6 +48,14 @@ import {
   getTypeIcon,
 } from "../lib/formatters";
 import { SortButton, useTableSort } from "../lib/tableSort";
+import {
+  EntryFormMode,
+  findDebtIncomeType,
+  getTypesForMode,
+  inferEntryModeFromType,
+  isDebtIncomeType,
+  isDebtRepaymentType,
+} from "../shared/debt";
 import {
   BillingCycleItem,
   CategoryPivotRow,
@@ -127,6 +138,11 @@ interface LedgerViewProps {
       name: string;
       value: number;
       note: string;
+      mode?: EntryFormMode;
+      isDebt?: boolean;
+      scheduleRepayment?: boolean;
+      repayDate?: string;
+      repayFrozen?: boolean;
     },
   ) => Promise<void>;
   onDeleteEntry: (entryId: number) => Promise<void>;
@@ -300,6 +316,7 @@ export function LedgerView({
 
   const [entryModalOpen, setEntryModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<CycleEntryItem | null>(null);
+  const [formMode, setFormMode] = useState<EntryFormMode>("EXPENSE");
   const resolvedTodayIso =
     todayIso ||
     analytics?.dailyBudgetPace?.todayIso ||
@@ -309,6 +326,11 @@ export function LedgerView({
   const [formValue, setFormValue] = useState("");
   const [formTypeId, setFormTypeId] = useState<number>(types[0]?.id || 0);
   const [formNote, setFormNote] = useState("");
+  const [scheduleRepayment, setScheduleRepayment] = useState(true);
+  const [repayDate, setRepayDate] = useState(() =>
+    addOneMonthSameDay(resolvedTodayIso),
+  );
+  const [repayFrozen, setRepayFrozen] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [entryModalError, setEntryModalError] = useState<string | null>(null);
   const [deletingEntryId, setDeletingEntryId] = useState<number | null>(null);
@@ -590,23 +612,37 @@ export function LedgerView({
   const openAddEntry = () => {
     setEditingEntry(null);
     setEntryModalError(null);
+    setFormMode("EXPENSE");
     setFormDate(resolvedTodayIso);
     setFormName("");
     setFormValue("");
-    const defaultExpense = types.find((t) => t.kind === "EXPENSE") || types[0];
-    setFormTypeId(defaultExpense?.id || 0);
+    const expenseTypes = getTypesForMode(types, "EXPENSE", "ledger");
+    setFormTypeId(expenseTypes[0]?.id || types[0]?.id || 0);
     setFormNote("");
+    setScheduleRepayment(true);
+    const defaultRepay =
+      activeCycle?.expectedEnd && activeCycle.expectedEnd >= resolvedTodayIso
+        ? activeCycle.expectedEnd
+        : addOneMonthSameDay(resolvedTodayIso);
+    setRepayDate(defaultRepay);
+    setRepayFrozen(true);
     setEntryModalOpen(true);
   };
 
   const openEditEntry = (entry: CycleEntryItem) => {
     setEditingEntry(entry);
     setEntryModalError(null);
+    const entryType = typeMap.get(entry.typeId);
+    const inferredMode = inferEntryModeFromType(entryType, "ledger");
+    setFormMode(inferredMode);
     setFormDate(entry.date);
     setFormName(entry.name);
     setFormValue(String(entry.value));
     setFormTypeId(entry.typeId);
     setFormNote(entry.note);
+    setScheduleRepayment(false);
+    setRepayDate(addOneMonthSameDay(entry.date));
+    setRepayFrozen(true);
     setEntryModalOpen(true);
   };
 
@@ -696,12 +732,71 @@ export function LedgerView({
     }
   };
 
+  const debtIncomeType = useMemo(() => findDebtIncomeType(types), [types]);
+  const relevantFormTypes = useMemo(
+    () => getTypesForMode(types, formMode, "ledger", editingEntry?.typeId),
+    [types, formMode, editingEntry?.typeId],
+  );
+  const handleSelectFormMode = (nextMode: EntryFormMode) => {
+    setFormMode(nextMode);
+    setEntryModalError(null);
+    const nextList = getTypesForMode(types, nextMode, "ledger", editingEntry?.typeId);
+    if (nextList.length > 0 && !nextList.some((t) => t.id === formTypeId)) {
+      setFormTypeId(nextList[0].id);
+    }
+    if (nextMode === "DEBT" && (!repayDate || repayDate < formDate)) {
+      const nextDefault =
+        activeCycle?.expectedEnd && activeCycle.expectedEnd >= formDate
+          ? activeCycle.expectedEnd
+          : addOneMonthSameDay(formDate);
+      setRepayDate(nextDefault);
+    }
+  };
+  const repayCoveringCycle = useMemo(() => {
+    if (!repayDate) return null;
+    return (
+      cycles.find((c) => {
+        const end =
+          c.status === "CLOSED" && c.endDate
+            ? c.endDate
+            : c.expectedEnd || addOneMonthSameDay(c.startDate);
+        return repayDate >= c.startDate && repayDate <= end;
+      }) || null
+    );
+  }, [cycles, repayDate]);
+  const linkedRepaymentTodo = useMemo(
+    () =>
+      editingEntry
+        ? todos.find((t) => t.sourceEntryId === editingEntry.id) || null
+        : null,
+    [todos, editingEntry],
+  );
+
   const handleSaveEntrySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeCycle || submitting || entryInFlightRef.current) return;
     const val = Number(formValue);
-    if (!formName.trim() || !Number.isFinite(val) || val <= 0 || !formTypeId)
+    const resolvedTypeId =
+      formMode === "DEBT" ? (debtIncomeType?.id || formTypeId) : formTypeId;
+    if (
+      !formName.trim() ||
+      !Number.isFinite(val) ||
+      val <= 0 ||
+      (formMode !== "DEBT" && !resolvedTypeId)
+    ) {
+      setEntryModalError("Enter a valid description, category, and positive amount.");
       return;
+    }
+    if (formMode === "DEBT" && !editingEntry && scheduleRepayment) {
+      if (!repayDate) {
+        setEntryModalError("Select a repay date to schedule debt repayment.");
+        return;
+      }
+      if (repayDate < formDate) {
+        setEntryModalError("Repay date cannot be earlier than the borrowed date.");
+        return;
+      }
+    }
     if (editingEntry) {
       const ok = await confirm({
         title: "Update Ledger Entry?",
@@ -717,11 +812,23 @@ export function LedgerView({
     try {
       await onSaveEntry(activeCycle.id, {
         id: editingEntry?.id,
-        typeId: formTypeId,
+        typeId: resolvedTypeId,
         date: formDate,
         name: formName.trim(),
         value: val,
         note: formNote.trim(),
+        mode: formMode,
+        isDebt: formMode === "DEBT",
+        scheduleRepayment:
+          formMode === "DEBT" && !editingEntry ? scheduleRepayment : false,
+        repayDate:
+          formMode === "DEBT" && !editingEntry && scheduleRepayment
+            ? repayDate
+            : undefined,
+        repayFrozen:
+          formMode === "DEBT" && !editingEntry && scheduleRepayment
+            ? repayFrozen
+            : undefined,
       });
       setEntryModalOpen(false);
     } catch (err: unknown) {
@@ -2322,7 +2429,19 @@ export function LedgerView({
                           )}
                         </td>
                         <td className="py-2.5 px-4 font-medium text-slate-900 dark:text-slate-100">
-                          {entry.name}
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span>{entry.name}</span>
+                            {isDebtIncomeType(t) && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                                Debt · Income
+                              </span>
+                            )}
+                            {isDebtRepaymentType(t) && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                                Debt Repay
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-2.5 px-4 text-xs whitespace-nowrap">
                           <span className="inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
@@ -2422,11 +2541,21 @@ export function LedgerView({
                         className="mt-1 rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer shrink-0 no-print"
                       />
                       <div className="min-w-0 space-y-1">
-                        <div className="font-medium text-sm text-slate-900 dark:text-slate-100 truncate">
-                          <span className="font-mono text-xs text-slate-400 mr-1.5 tabular-nums">
+                        <div className="font-medium text-sm text-slate-900 dark:text-slate-100 flex items-center gap-1.5 flex-wrap">
+                          <span className="font-mono text-xs text-slate-400 tabular-nums">
                             #{idx + 1}
                           </span>
-                          {entry.name}
+                          <span className="truncate">{entry.name}</span>
+                          {isDebtIncomeType(t) && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/15 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                              Debt
+                            </span>
+                          )}
+                          {isDebtRepaymentType(t) && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-500/15 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                              Debt Repay
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
                           <span>
@@ -2482,7 +2611,7 @@ export function LedgerView({
         )}
       </div>
 
-      {/* Add / Edit Entry Modal — unchanged */}
+      {/* Add / Edit Entry Modal */}
       <AnimatePresence>
       {entryModalOpen && (
         <motion.div
@@ -2504,6 +2633,42 @@ export function LedgerView({
               {editingEntry ? "Edit Ledger Entry" : "Add Ledger Entry"}
             </h3>
             <form onSubmit={handleSaveEntrySubmit} className="space-y-3.5 min-w-0">
+              {/* Top 3 filter buttons: Income, Expense (default), Debt */}
+              <div className="space-y-1 min-w-0">
+                <label className="block text-xs font-medium text-slate-500">
+                  Entry Mode
+                </label>
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  {(
+                    [
+                      { value: "INCOME", label: "Income" },
+                      { value: "EXPENSE", label: "Expense" },
+                      { value: "DEBT", label: "Debt" },
+                    ] as const
+                  ).map((opt) => {
+                    const active = formMode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => handleSelectFormMode(opt.value)}
+                        className={`py-1.5 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? opt.value === "INCOME"
+                              ? "bg-emerald-500 text-slate-950 shadow-xs"
+                              : opt.value === "DEBT"
+                                ? "bg-amber-500 text-slate-950 shadow-xs"
+                                : "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs"
+                            : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div data-coach="entry-date-amount" className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
                 <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
@@ -2544,7 +2709,13 @@ export function LedgerView({
                     required
                     value={formName}
                     onChange={(e) => setFormName(e.target.value)}
-                    placeholder="e.g., Grocery Run, Salary, Savings Transfer"
+                    placeholder={
+                      formMode === "DEBT"
+                        ? "e.g., Friend Loan, Salary Advance, Emergency Borrow"
+                        : formMode === "INCOME"
+                          ? "e.g., Salary, Class Income, Bonus"
+                          : "e.g., Grocery Run, Fuel, Savings Transfer"
+                    }
                     className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                   />
                 </div>
@@ -2553,19 +2724,113 @@ export function LedgerView({
                   <label className="block text-xs font-medium text-slate-500">
                     Type & Nature
                   </label>
-                  <select
-                    value={formTypeId}
-                    onChange={(e) => setFormTypeId(Number(e.target.value))}
-                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-                  >
-                    {types.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name} ({t.kind})
-                      </option>
-                    ))}
-                  </select>
+                  {formMode === "DEBT" ? (
+                    <div className="w-full px-3 py-2 rounded-lg border border-amber-300/70 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-200">
+                        <Coins className="w-3.5 h-3.5 shrink-0" />
+                        <span>{debtIncomeType?.name || "Debt"} (INCOME)</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
+                        <Lock className="w-3 h-3 shrink-0" />
+                        <span>Fixed type · Added to cycle income</span>
+                      </span>
+                    </div>
+                  ) : (
+                    <select
+                      value={formTypeId}
+                      onChange={(e) => setFormTypeId(Number(e.target.value))}
+                      className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    >
+                      {relevantFormTypes.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} ({t.kind})
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
               </div>
+
+              {formMode === "DEBT" && !editingEntry && (
+                <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/50 dark:bg-amber-950/15 space-y-2.5 min-w-0">
+                  <label className="flex items-start gap-2 cursor-pointer text-xs">
+                    <input
+                      type="checkbox"
+                      checked={scheduleRepayment}
+                      onChange={(e) => setScheduleRepayment(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300 dark:border-slate-700 accent-amber-500 cursor-pointer shrink-0"
+                    />
+                    <div className="space-y-0.5">
+                      <div className="font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                        <CalendarClock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                        <span>Schedule repayment date in To-Do</span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Debt funds increase this cycle&apos;s Income now, and a Debt Repayment reminder is scheduled in To-Do for your repay date.
+                      </p>
+                    </div>
+                  </label>
+
+                  {scheduleRepayment && (
+                    <div className="space-y-2.5 pt-1">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-slate-500">
+                          Repay Date
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          min={formDate}
+                          value={repayDate}
+                          onChange={(e) => setRepayDate(e.target.value)}
+                          className="w-full min-w-0 max-w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
+                        />
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {repayCoveringCycle
+                            ? `Will schedule inside cycle: ${repayCoveringCycle.title}`
+                            : "No pay cycle covers that date yet — it will stay queued in To-Do and auto-link once that cycle is created."}
+                        </p>
+                      </div>
+
+                      <label className="flex items-start gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={repayFrozen}
+                          onChange={(e) => setRepayFrozen(e.target.checked)}
+                          className="mt-0.5 rounded border-slate-300 dark:border-slate-700 accent-sky-500 cursor-pointer shrink-0"
+                        />
+                        <span>
+                          <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-200">
+                            <Snowflake className="w-3 h-3 text-sky-500 shrink-0" />
+                            <span>Freeze repayment from Smart Budget Limit</span>
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {formMode === "DEBT" && editingEntry && linkedRepaymentTodo && (
+                <div className="p-2.5 rounded-lg border border-amber-200/80 dark:border-amber-800/50 bg-amber-50/40 dark:bg-amber-950/15 text-[11px] text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
+                  <span>
+                    Linked Repayment:{" "}
+                    <strong className="text-slate-800 dark:text-slate-100">
+                      {linkedRepaymentTodo.name}
+                    </strong>{" "}
+                    ({formatDisplayDate(linkedRepaymentTodo.plannedDate, preferences.dateFormat)})
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-semibold ${
+                      linkedRepaymentTodo.isPaid
+                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                        : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                    }`}
+                  >
+                    {linkedRepaymentTodo.isPaid ? "Paid" : "Unpaid"}
+                  </span>
+                </div>
+              )}
 
               <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">

@@ -3,9 +3,11 @@ import {
   AlertTriangle,
   CalendarClock,
   Check,
+  Coins,
   ExternalLink,
   Eye,
   EyeOff,
+  Lock,
   Pencil,
   Plus,
   Repeat,
@@ -17,6 +19,13 @@ import {
 import { useMemo, useRef, useState } from 'react';
 import { formatCurrency, formatDisplayDate, getTypeIcon } from '../lib/formatters';
 import { FINPULSE_EASE } from '../lib/motion';
+import {
+  EntryFormMode,
+  findDebtRepaymentType,
+  getTypesForMode,
+  inferEntryModeFromType,
+  isDebtRepaymentType,
+} from '../shared/debt';
 import {
   CustomTypeItem,
   TodoFrequency,
@@ -39,6 +48,8 @@ export interface CreateTodoPayload {
   customIntervalDays?: number | null;
   repeatEndDate?: string | null;
   isFrozen: boolean;
+  entryMode?: EntryFormMode;
+  isDebt?: boolean;
 }
 
 export interface UpdateTodoPayload {
@@ -162,6 +173,7 @@ export function TodoSection({
 
   // Add Modal State
   const [addOpen, setAddOpen] = useState(false);
+  const [addMode, setAddMode] = useState<EntryFormMode>('EXPENSE');
   const [addName, setAddName] = useState('');
   const [addAmount, setAddAmount] = useState('');
   const [addTypeId, setAddTypeId] = useState<number>(defaultTypeId);
@@ -180,6 +192,7 @@ export function TodoSection({
 
   // Edit Modal State
   const [editingTodo, setEditingTodo] = useState<TodoItemRecord | null>(null);
+  const [editMode, setEditMode] = useState<EntryFormMode>('EXPENSE');
   const [editName, setEditName] = useState('');
   const [editAmount, setEditAmount] = useState('');
   const [editInitialAmount, setEditInitialAmount] = useState('');
@@ -217,11 +230,41 @@ export function TodoSection({
     [todos],
   );
 
+  const debtRepaymentType = useMemo(() => findDebtRepaymentType(types), [types]);
+  const addRelevantTypes = useMemo(
+    () => getTypesForMode(types, addMode, 'todo'),
+    [types, addMode],
+  );
+  const editRelevantTypes = useMemo(
+    () => getTypesForMode(types, editMode, 'todo', editingTodo?.typeId),
+    [types, editMode, editingTodo?.typeId],
+  );
+
+  const handleSelectAddMode = (nextMode: EntryFormMode) => {
+    setAddMode(nextMode);
+    setAddError(null);
+    const list = getTypesForMode(types, nextMode, 'todo');
+    if (list.length > 0 && !list.some((t) => t.id === addTypeId)) {
+      setAddTypeId(list[0].id);
+    }
+  };
+
+  const handleSelectEditMode = (nextMode: EntryFormMode) => {
+    setEditMode(nextMode);
+    setEditError(null);
+    const list = getTypesForMode(types, nextMode, 'todo', editingTodo?.typeId);
+    if (list.length > 0 && !list.some((t) => t.id === editTypeId)) {
+      setEditTypeId(list[0].id);
+    }
+  };
+
   const openAddModal = () => {
     setAddError(null);
+    setAddMode('EXPENSE');
     setAddName('');
     setAddAmount('');
-    setAddTypeId(defaultTypeId);
+    const expTypes = getTypesForMode(types, 'EXPENSE', 'todo');
+    setAddTypeId(expTypes[0]?.id || defaultTypeId);
     setAddDescription('');
     setAddPlannedDate(defaultPlannedDate || todayIso);
     setAddScheduleType('ONCE');
@@ -235,6 +278,7 @@ export function TodoSection({
   const openEditModal = (item: TodoItemRecord) => {
     setEditError(null);
     setEditingTodo(item);
+    setEditMode(inferEntryModeFromType(typeMap.get(item.typeId), 'todo'));
     setEditName(item.name);
     const initialAmt = String(
       item.isPaid && item.actualAmount !== null
@@ -260,6 +304,8 @@ export function TodoSection({
       setEditScopePromptOpen(false);
       return;
     }
+    const resolvedTypeId =
+      editMode === 'DEBT' ? (debtRepaymentType?.id || editTypeId) : editTypeId;
     editInFlightRef.current = true;
     setEditScopeChoice(scope);
     setEditSubmitting(true);
@@ -268,7 +314,7 @@ export function TodoSection({
       const payload: UpdateTodoPayload = {
         name: editName.trim(),
         description: editDescription.trim(),
-        typeId: editTypeId,
+        typeId: resolvedTypeId,
         isFrozen: editIsFrozen,
         updateScope: scope,
       };
@@ -606,6 +652,20 @@ export function TodoSection({
                                   {item.name}
                                 </span>
                               )}
+                              {isDebtRepaymentType(t) && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                                  <Coins className="w-2.5 h-2.5" />
+                                  <span>Debt Repay</span>
+                                </span>
+                              )}
+                              {item.cycleId === null && !item.isPaid && (
+                                <span
+                                  title="Scheduled beyond existing cycles — will auto-link once that cycle is created"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-medium text-slate-600 dark:text-slate-300"
+                                >
+                                  Next cycle
+                                </span>
+                              )}
                               {freqLabel && (
                                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-medium text-slate-600 dark:text-slate-300">
                                   <Repeat className="w-2.5 h-2.5" />
@@ -797,6 +857,17 @@ export function TodoSection({
                                 {item.name}
                               </span>
                             )}
+                            {isDebtRepaymentType(t) && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                                <Coins className="w-2.5 h-2.5" />
+                                <span>Debt Repay</span>
+                              </span>
+                            )}
+                            {item.cycleId === null && !item.isPaid && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                                Next cycle
+                              </span>
+                            )}
                             {freqLabel && (
                               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-medium text-slate-600 dark:text-slate-300">
                                 <Repeat className="w-2.5 h-2.5" />
@@ -980,7 +1051,9 @@ export function TodoSection({
                     setAddError('Select an expected pay date.');
                     return;
                   }
-                  if (!addTypeId) {
+                  const resolvedAddTypeId =
+                    addMode === 'DEBT' ? (debtRepaymentType?.id || addTypeId) : addTypeId;
+                  if (addMode !== 'DEBT' && !resolvedAddTypeId) {
                     setAddError('Select a category.');
                     return;
                   }
@@ -1010,7 +1083,7 @@ export function TodoSection({
                       name: addName.trim(),
                       description: addDescription.trim(),
                       plannedAmount: amt,
-                      typeId: addTypeId,
+                      typeId: resolvedAddTypeId,
                       plannedDate: addPlannedDate,
                       scheduleType: addScheduleType,
                       frequency:
@@ -1024,6 +1097,8 @@ export function TodoSection({
                           ? addRepeatEndDate
                           : null,
                       isFrozen: addIsFrozen,
+                      entryMode: addMode,
+                      isDebt: addMode === 'DEBT',
                     });
                     if (
                       addScheduleType === 'REPEAT' &&
@@ -1049,6 +1124,42 @@ export function TodoSection({
                 }}
                 className="space-y-3.5 min-w-0"
               >
+                {/* Top 3 filter buttons: Income, Expense (default), Debt */}
+                <div className="space-y-1 min-w-0">
+                  <label className="block text-xs font-medium text-slate-500">
+                    Schedule Type
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    {(
+                      [
+                        { value: 'INCOME', label: 'Income' },
+                        { value: 'EXPENSE', label: 'Expense' },
+                        { value: 'DEBT', label: 'Debt' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = addMode === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => handleSelectAddMode(opt.value)}
+                          className={`py-1.5 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                            active
+                              ? opt.value === 'INCOME'
+                                ? 'bg-emerald-500 text-slate-950 shadow-xs'
+                                : opt.value === 'DEBT'
+                                  ? 'bg-amber-500 text-slate-950 shadow-xs'
+                                  : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     Name
@@ -1058,7 +1169,13 @@ export function TodoSection({
                     required
                     value={addName}
                     onChange={(e) => setAddName(e.target.value)}
-                    placeholder="e.g., Internet Bill, House Rent, Gym"
+                    placeholder={
+                      addMode === 'DEBT'
+                        ? 'e.g., Repay Friend Loan, Credit Card Due, Loan EMI'
+                        : addMode === 'INCOME'
+                          ? 'e.g., Client Retainer, Expected Bonus'
+                          : 'e.g., Internet Bill, House Rent, Gym'
+                    }
                     className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                   />
                 </div>
@@ -1081,7 +1198,7 @@ export function TodoSection({
                   </div>
                   <div className="space-y-1 min-w-0">
                     <label className="block text-xs font-medium text-slate-500">
-                      Expected Pay Date
+                      {addMode === 'DEBT' ? 'Expected Repay Date' : 'Expected Pay Date'}
                     </label>
                     <input
                       type="date"
@@ -1098,17 +1215,30 @@ export function TodoSection({
                   <label className="block text-xs font-medium text-slate-500">
                     Category
                   </label>
-                  <select
-                    value={addTypeId}
-                    onChange={(e) => setAddTypeId(Number(e.target.value))}
-                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-                  >
-                    {types.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name} ({t.kind})
-                      </option>
-                    ))}
-                  </select>
+                  {addMode === 'DEBT' ? (
+                    <div className="w-full px-3 py-2 rounded-lg border border-amber-300/70 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-200">
+                        <Coins className="w-3.5 h-3.5 shrink-0" />
+                        <span>{debtRepaymentType?.name || 'Debt Repayment'} (EXPENSE)</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
+                        <Lock className="w-3 h-3 shrink-0" />
+                        <span>Fixed Debt type · Expense on pay</span>
+                      </span>
+                    </div>
+                  ) : (
+                    <select
+                      value={addTypeId}
+                      onChange={(e) => setAddTypeId(Number(e.target.value))}
+                      className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    >
+                      {addRelevantTypes.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} ({t.kind})
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
 
                 <div className="space-y-1 min-w-0">
@@ -1350,6 +1480,42 @@ export function TodoSection({
                 }}
                 className="space-y-3.5 min-w-0"
               >
+                {/* Top 3 filter buttons: Income, Expense, Debt */}
+                <div className="space-y-1 min-w-0">
+                  <label className="block text-xs font-medium text-slate-500">
+                    Schedule Type
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    {(
+                      [
+                        { value: 'INCOME', label: 'Income' },
+                        { value: 'EXPENSE', label: 'Expense' },
+                        { value: 'DEBT', label: 'Debt' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = editMode === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => handleSelectEditMode(opt.value)}
+                          className={`py-1.5 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                            active
+                              ? opt.value === 'INCOME'
+                                ? 'bg-emerald-500 text-slate-950 shadow-xs'
+                                : opt.value === 'DEBT'
+                                  ? 'bg-amber-500 text-slate-950 shadow-xs'
+                                  : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
                     Name
@@ -1401,17 +1567,30 @@ export function TodoSection({
                   <label className="block text-xs font-medium text-slate-500">
                     Category
                   </label>
-                  <select
-                    value={editTypeId}
-                    onChange={(e) => setEditTypeId(Number(e.target.value))}
-                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-                  >
-                    {types.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name} ({t.kind})
-                      </option>
-                    ))}
-                  </select>
+                  {editMode === 'DEBT' ? (
+                    <div className="w-full px-3 py-2 rounded-lg border border-amber-300/70 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-200">
+                        <Coins className="w-3.5 h-3.5 shrink-0" />
+                        <span>{debtRepaymentType?.name || 'Debt Repayment'} (EXPENSE)</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
+                        <Lock className="w-3 h-3 shrink-0" />
+                        <span>Fixed Debt type · Expense on pay</span>
+                      </span>
+                    </div>
+                  ) : (
+                    <select
+                      value={editTypeId}
+                      onChange={(e) => setEditTypeId(Number(e.target.value))}
+                      className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                    >
+                      {editRelevantTypes.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} ({t.kind})
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
 
                 <div className="space-y-1 min-w-0">

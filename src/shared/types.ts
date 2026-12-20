@@ -283,6 +283,7 @@ export interface TodoItemRecord {
   isPaid: boolean;
   isFrozen: boolean;
   ledgerEntryId: number | null;
+  sourceEntryId?: number | null;
   scheduleType?: TodoScheduleType;
   frequency?: TodoFrequency | null;
   customIntervalDays?: number | null;
