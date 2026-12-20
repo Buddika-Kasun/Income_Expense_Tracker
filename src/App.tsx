@@ -17,15 +17,18 @@ import {
   BookOpen,
   CalendarCheck2,
   CheckCircle2,
+  Coins,
   Download,
   HelpCircle,
   LayoutDashboard,
+  Lock,
   LogOut,
   Moon,
   Plus,
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
+  Snowflake,
   Sun,
   Terminal,
   Trash2,
@@ -60,6 +63,11 @@ import {
 } from "./lib/api";
 import { auth, googleAuthProvider } from "./lib/firebase";
 import { formatCurrency, getTodayIsoInTimezone } from "./lib/formatters";
+import {
+  EntryFormMode,
+  findDebtIncomeType,
+  getTypesForMode,
+} from "./shared/debt";
 import {
   BudgetBucket,
   ChartVariant,
@@ -187,6 +195,7 @@ export default function App() {
   const [localTheme, setLocalTheme] = useState<ThemeMode>("dark");
 
   const [quickEntryOpen, setQuickEntryOpen] = useState(false);
+  const [qeMode, setQeMode] = useState<EntryFormMode>("EXPENSE");
   const [qeDate, setQeDate] = useState(() =>
     getTodayIsoInTimezone(workspace?.preferences.timezone),
   );
@@ -194,6 +203,11 @@ export default function App() {
   const [qeValue, setQeValue] = useState("");
   const [qeTypeId, setQeTypeId] = useState<number>(0);
   const [qeNote, setQeNote] = useState("");
+  const [qeScheduleRepayment, setQeScheduleRepayment] = useState(true);
+  const [qeRepayDate, setQeRepayDate] = useState(() =>
+    getTodayIsoInTimezone(workspace?.preferences.timezone),
+  );
+  const [qeRepayFrozen, setQeRepayFrozen] = useState(true);
   const [qeSubmitting, setQeSubmitting] = useState(false);
   const [qeError, setQeError] = useState<string | null>(null);
 
@@ -699,6 +713,11 @@ export default function App() {
       name: string;
       value: number;
       note: string;
+      mode?: EntryFormMode;
+      isDebt?: boolean;
+      scheduleRepayment?: boolean;
+      repayDate?: string;
+      repayFrozen?: boolean;
     },
   ) => {
     if (payload.id) {
@@ -1603,7 +1622,29 @@ export default function App() {
                     onPatchWidget={handlePatchWidget}
                     onDeleteWidget={handleDeleteWidget}
                     onResetWidgets={handleResetWidgets}
-                    onOpenQuickEntry={() => setQuickEntryOpen(true)}
+                    onOpenQuickEntry={() => {
+                      const today = resolvedTodayIso;
+                      const activeCycleObj =
+                        workspace.cycles.find((c) => c.id === selectedCycleId) ||
+                        workspace.cycles.find((c) => c.status === "RUNNING") ||
+                        workspace.cycles[0];
+                      const expTypes = getTypesForMode(workspace.types, "EXPENSE", "ledger");
+                      setQeMode("EXPENSE");
+                      setQeDate(today);
+                      setQeName("");
+                      setQeValue("");
+                      setQeNote("");
+                      setQeTypeId(expTypes[0]?.id || workspace.types[0]?.id || 0);
+                      setQeScheduleRepayment(true);
+                      setQeRepayDate(
+                        activeCycleObj?.expectedEnd && activeCycleObj.expectedEnd >= today
+                          ? activeCycleObj.expectedEnd
+                          : today,
+                      );
+                      setQeRepayFrozen(true);
+                      setQeError(null);
+                      setQuickEntryOpen(true);
+                    }}
                     onCreateFirstCycle={handleCreateFirstCycle}
                     onInspectLedger={() => setActiveTab("ledger")}
                   />
@@ -1848,7 +1889,21 @@ export default function App() {
       </nav>
 
       <AnimatePresence>
-      {quickEntryOpen && workspace && (
+      {quickEntryOpen && workspace && (() => {
+        const qeDebtType = findDebtIncomeType(workspace.types);
+        const qeRelevantTypes = getTypesForMode(workspace.types, qeMode, "ledger");
+        const handleSelectQeMode = (nextMode: EntryFormMode) => {
+          setQeMode(nextMode);
+          setQeError(null);
+          const list = getTypesForMode(workspace.types, nextMode, "ledger");
+          if (list.length > 0 && !list.some((t) => t.id === qeTypeId)) {
+            setQeTypeId(list[0].id);
+          }
+          if (nextMode === "DEBT" && (!qeRepayDate || qeRepayDate < qeDate)) {
+            setQeRepayDate(qeDate);
+          }
+        };
+        return (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -1870,7 +1925,6 @@ export default function App() {
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (qeSubmitting || qeInFlightRef.current) return;
-                // ← NEW: guard when no cycles exist
                 if (!workspace.cycles.length) {
                   setBannerError(
                     "Create a pay cycle first before logging an entry.",
@@ -1880,24 +1934,43 @@ export default function App() {
                 }
                 const cycleId = selectedCycleId || workspace.cycles[0]?.id;
                 const val = Number(qeValue);
+                const resolvedTypeId =
+                  qeMode === "DEBT" ? (qeDebtType?.id || qeTypeId) : qeTypeId;
                 if (
                   !cycleId ||
                   !qeName.trim() ||
                   !Number.isFinite(val) ||
                   val <= 0 ||
-                  !qeTypeId
-                )
+                  (qeMode !== "DEBT" && !resolvedTypeId)
+                ) {
+                  setQeError("Please fill all required fields with a positive amount.");
                   return;
+                }
+                if (qeMode === "DEBT" && qeScheduleRepayment) {
+                  if (!qeRepayDate) {
+                    setQeError("Select a repay date to schedule repayment.");
+                    return;
+                  }
+                  if (qeRepayDate < qeDate) {
+                    setQeError("Repay date cannot be earlier than the borrowed date.");
+                    return;
+                  }
+                }
                 qeInFlightRef.current = true;
                 setQeSubmitting(true);
                 setQeError(null);
                 try {
                   await handleSaveEntry(cycleId, {
-                    typeId: qeTypeId,
+                    typeId: resolvedTypeId,
                     date: qeDate,
                     name: qeName.trim(),
                     value: val,
                     note: qeNote.trim(),
+                    mode: qeMode,
+                    isDebt: qeMode === "DEBT",
+                    scheduleRepayment: qeMode === "DEBT" ? qeScheduleRepayment : false,
+                    repayDate: qeMode === "DEBT" && qeScheduleRepayment ? qeRepayDate : undefined,
+                    repayFrozen: qeMode === "DEBT" && qeScheduleRepayment ? qeRepayFrozen : undefined,
                   });
                   setQeName("");
                   setQeValue("");
@@ -1914,6 +1987,42 @@ export default function App() {
               }}
               className="space-y-3.5 min-w-0"
             >
+              {/* Top 3 filter buttons: Income, Expense (default), Debt */}
+              <div className="space-y-1 min-w-0">
+                <label className="block text-xs font-medium text-slate-500">
+                  Entry Type
+                </label>
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  {(
+                    [
+                      { value: "INCOME", label: "Income" },
+                      { value: "EXPENSE", label: "Expense" },
+                      { value: "DEBT", label: "Debt" },
+                    ] as const
+                  ).map((opt) => {
+                    const active = qeMode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => handleSelectQeMode(opt.value)}
+                        className={`py-1.5 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? opt.value === "INCOME"
+                              ? "bg-emerald-500 text-slate-950 shadow-xs"
+                              : opt.value === "DEBT"
+                                ? "bg-amber-500 text-slate-950 shadow-xs"
+                                : "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs"
+                            : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
                 <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
@@ -1953,27 +2062,94 @@ export default function App() {
                   required
                   value={qeName}
                   onChange={(e) => setQeName(e.target.value)}
-                  placeholder="e.g., Groceries, Fuel, Class Income"
+                  placeholder={
+                    qeMode === "DEBT"
+                      ? "e.g., Friend Loan, Salary Advance, Emergency Borrow"
+                      : qeMode === "INCOME"
+                        ? "e.g., Salary, Class Income, Bonus"
+                        : "e.g., Groceries, Fuel, Utilities"
+                  }
                   className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
               <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
-                  Type & Nature
+                  Type &amp; Nature
                 </label>
-                <select
-                  value={qeTypeId}
-                  onChange={(e) => setQeTypeId(Number(e.target.value))}
-                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-                >
-                  {workspace.types.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name} ({t.kind})
-                    </option>
-                  ))}
-                </select>
+                {qeMode === "DEBT" ? (
+                  <div className="w-full px-3 py-2 rounded-lg border border-amber-300/70 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 text-xs flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-200">
+                      <Coins className="w-3.5 h-3.5 shrink-0" />
+                      <span>{qeDebtType?.name || "Debt"} (INCOME)</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
+                      <Lock className="w-3 h-3" />
+                      <span>Fixed · Added to cycle income</span>
+                    </span>
+                  </div>
+                ) : (
+                  <select
+                    value={qeTypeId}
+                    onChange={(e) => setQeTypeId(Number(e.target.value))}
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  >
+                    {qeRelevantTypes.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.kind})
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
+
+              {qeMode === "DEBT" && (
+                <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/50 dark:bg-amber-950/15 space-y-2.5 min-w-0">
+                  <label className="flex items-start gap-2 cursor-pointer text-xs">
+                    <input
+                      type="checkbox"
+                      checked={qeScheduleRepayment}
+                      onChange={(e) => setQeScheduleRepayment(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300 dark:border-slate-700 accent-amber-500 cursor-pointer shrink-0"
+                    />
+                    <div>
+                      <span className="font-semibold text-slate-800 dark:text-slate-100">
+                        Schedule repayment date in To-Do
+                      </span>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Adds an unpaid Debt Repayment reminder to To-Do (works even if the future cycle is not created yet).
+                      </p>
+                    </div>
+                  </label>
+                  {qeScheduleRepayment && (
+                    <div className="space-y-2 pt-1">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-slate-500">
+                          Repay Date
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          min={qeDate}
+                          value={qeRepayDate}
+                          onChange={(e) => setQeRepayDate(e.target.value)}
+                          className="w-full min-w-0 max-w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
+                        />
+                      </div>
+                      <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={qeRepayFrozen}
+                          onChange={(e) => setQeRepayFrozen(e.target.checked)}
+                          className="rounded border-slate-300 dark:border-slate-700 accent-sky-500 cursor-pointer"
+                        />
+                        <Snowflake className="w-3 h-3 text-sky-500 shrink-0" />
+                        <span>Freeze repayment from Smart Budget Limit</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
@@ -2019,7 +2195,8 @@ export default function App() {
             </form>
           </motion.div>
         </motion.div>
-      )}
+        );
+      })()}
       </AnimatePresence>
 
       <AnimatePresence>

@@ -8,6 +8,7 @@ import {
   getTodayIsoInTimezone,
   getTypeIcon,
 } from '../lib/formatters';
+import { isAnyDebtType } from '../shared/debt';
 import {
   BudgetBucket,
   CustomTypeItem,
@@ -828,6 +829,7 @@ export function CustomizeView({
             const d = getDraft(t);
             const dirty = isTypeDirty(t);
             const saving = savingTypeId === t.id;
+            const isSystemDebt = isAnyDebtType(t);
             const Icon = getTypeIcon(d.icon);
             return (
               <div
@@ -846,6 +848,7 @@ export function CustomizeView({
                   <input
                     type="text"
                     value={d.name}
+                    disabled={isSystemDebt}
                     onChange={(e) => setDraftField(t, 'name', e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && dirty) {
@@ -855,16 +858,22 @@ export function CustomizeView({
                         handleResetDraft(t);
                       }
                     }}
-                    className="min-w-0 flex-1 px-2.5 py-1 rounded-md border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-emerald-500 bg-transparent text-sm font-medium focus:outline-none"
+                    className="min-w-0 flex-1 px-2.5 py-1 rounded-md border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-emerald-500 bg-transparent text-sm font-medium focus:outline-none disabled:opacity-80 disabled:hover:border-transparent"
                   />
+                  {isSystemDebt && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-[10px] font-semibold text-amber-700 dark:text-amber-300 shrink-0">
+                      Fixed Debt
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap min-w-0 max-w-full">
                   <select
                     value={d.kind}
+                    disabled={isSystemDebt}
                     onChange={(e) => setDraftField(t, 'kind', e.target.value as TypeNature)}
                     aria-label={`Nature for ${t.name}`}
-                    className="max-w-full px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs"
+                    className="max-w-full px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs disabled:opacity-60"
                   >
                     <option value="INCOME">INCOME</option>
                     <option value="EXPENSE">EXPENSE</option>
@@ -960,10 +969,11 @@ export function CustomizeView({
 
                   <button
                     type="button"
-                    disabled={deletingTypeId !== null || saving || reorderingTypeId !== null}
+                    disabled={isSystemDebt || deletingTypeId !== null || saving || reorderingTypeId !== null}
                     onClick={() => handleDeleteType(t.id, t.name)}
                     aria-label={`Delete ${t.name}`}
-                    className="p-1.5 rounded border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-40"
+                    title={isSystemDebt ? 'Fixed system Debt category cannot be deleted' : `Delete ${t.name}`}
+                    className="p-1.5 rounded border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {deletingTypeId === t.id ? (
                       <span className="inline-block w-3.5 h-3.5 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />

@@ -1,8 +1,14 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { Lock, Repeat, Snowflake, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { Coins, Lock, Repeat, Snowflake, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatCurrency } from '../lib/formatters';
 import { FINPULSE_EASE } from '../lib/motion';
+import {
+  EntryFormMode,
+  findDebtRepaymentType,
+  getTypesForMode,
+  inferEntryModeFromType,
+} from '../shared/debt';
 import {
   CustomTypeItem,
   TodoFrequency,
@@ -30,6 +36,7 @@ export function EditTodoScheduleModal({
   onClose,
   onSave,
 }: EditTodoScheduleModalProps) {
+  const [mode, setMode] = useState<EntryFormMode>('EXPENSE');
   const [name, setName] = useState('');
   const [typeId, setTypeId] = useState<number>(0);
   const [description, setDescription] = useState('');
@@ -46,6 +53,8 @@ export function EditTodoScheduleModal({
   useEffect(() => {
     if (!schedule) return;
     setError(null);
+    const matchedType = types.find((t) => t.id === schedule.typeId);
+    setMode(inferEntryModeFromType(matchedType, 'todo'));
     setName(schedule.name);
     setTypeId(schedule.typeId);
     setDescription(schedule.description || '');
@@ -54,9 +63,24 @@ export function EditTodoScheduleModal({
     setCustomIntervalDays(String(schedule.customIntervalDays || 30));
     setRepeatEndDate(schedule.repeatEndDate || '');
     setIsFrozen(schedule.isFrozen);
-  }, [schedule]);
+  }, [schedule, types]);
 
-  const selectedType = types.find((t) => t.id === typeId);
+  const debtRepaymentType = useMemo(() => findDebtRepaymentType(types), [types]);
+  const relevantTypes = useMemo(
+    () => getTypesForMode(types, mode, 'todo', schedule?.typeId),
+    [types, mode, schedule?.typeId],
+  );
+  const handleSelectMode = (nextMode: EntryFormMode) => {
+    setMode(nextMode);
+    setError(null);
+    const list = getTypesForMode(types, nextMode, 'todo', schedule?.typeId);
+    if (list.length > 0 && !list.some((t) => t.id === typeId)) {
+      setTypeId(list[0].id);
+    }
+  };
+  const resolvedTypeId =
+    mode === 'DEBT' ? (debtRepaymentType?.id || typeId) : typeId;
+  const selectedType = types.find((t) => t.id === resolvedTypeId);
 
   return (
     <AnimatePresence>
@@ -140,7 +164,7 @@ export function EditTodoScheduleModal({
                   await onSave(schedule.id, {
                     name: name.trim(),
                     description: description.trim(),
-                    typeId,
+                    typeId: resolvedTypeId,
                     isFrozen,
                     startDate,
                     frequency,
@@ -161,6 +185,41 @@ export function EditTodoScheduleModal({
               }}
               className="space-y-3.5 min-w-0"
             >
+              <div className="space-y-1 min-w-0">
+                <label className="block text-xs font-medium text-slate-500">
+                  Schedule Type
+                </label>
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  {(
+                    [
+                      { value: 'INCOME', label: 'Income' },
+                      { value: 'EXPENSE', label: 'Expense' },
+                      { value: 'DEBT', label: 'Debt' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = mode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => handleSelectMode(opt.value)}
+                        className={`py-1.5 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? opt.value === 'INCOME'
+                              ? 'bg-emerald-500 text-slate-950 shadow-xs'
+                              : opt.value === 'DEBT'
+                                ? 'bg-amber-500 text-slate-950 shadow-xs'
+                                : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
                   Schedule Name
@@ -210,17 +269,30 @@ export function EditTodoScheduleModal({
                 <label className="block text-xs font-medium text-slate-500">
                   Category
                 </label>
-                <select
-                  value={typeId}
-                  onChange={(e) => setTypeId(Number(e.target.value))}
-                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-                >
-                  {types.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name} ({t.kind})
-                    </option>
-                  ))}
-                </select>
+                {mode === 'DEBT' ? (
+                  <div className="w-full px-3 py-2 rounded-lg border border-amber-300/70 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 text-xs flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-200">
+                      <Coins className="w-3.5 h-3.5 shrink-0" />
+                      <span>{debtRepaymentType?.name || 'Debt Repayment'} (EXPENSE)</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
+                      <Lock className="w-3 h-3 shrink-0" />
+                      <span>Fixed Debt type · Expense on pay</span>
+                    </span>
+                  </div>
+                ) : (
+                  <select
+                    value={typeId}
+                    onChange={(e) => setTypeId(Number(e.target.value))}
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  >
+                    {relevantTypes.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.kind})
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               <div className="space-y-1 min-w-0">

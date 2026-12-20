@@ -104,6 +104,22 @@ const DEFAULT_TYPES = [
     sortOrder: 12,
     budgetBucket: "WANTS",
   },
+  {
+    kind: "INCOME",
+    name: "Debt",
+    color: "#f59e0b",
+    icon: "Coins",
+    sortOrder: 13,
+    budgetBucket: null,
+  },
+  {
+    kind: "EXPENSE",
+    name: "Debt Repayment",
+    color: "#f43f5e",
+    icon: "CreditCard",
+    sortOrder: 14,
+    budgetBucket: "SAVINGS_DEBT",
+  },
 ];
 
 export const DEFAULT_WIDGETS = [
@@ -673,6 +689,71 @@ export async function ensureScopedPredefinedWidgets(userId: number): Promise<boo
 
   seededScopedWidgetUserIds.add(userId);
   return toInsert.length > 0;
+}
+
+/**
+ * Ensures every user (new or pre-existing) has the two fixed Debt system categories:
+ *  - "Debt" (INCOME): records borrowed funds into a cycle as Income.
+ *  - "Debt Repayment" (EXPENSE): schedules and records debt repayments as Expense.
+ */
+export async function ensureDebtTypesForUser(userId: number) {
+  const existing = await db
+    .select()
+    .from(customTypes)
+    .where(eq(customTypes.userId, userId));
+
+  let debtIncomeType = existing.find(
+    (t) => t.kind === "INCOME" && t.name.trim().toLowerCase() === "debt",
+  );
+  let debtRepaymentType =
+    existing.find(
+      (t) =>
+        t.kind !== "INCOME" &&
+        t.name.trim().toLowerCase() === "debt repayment",
+    ) ||
+    existing.find(
+      (t) => t.kind !== "INCOME" && t.name.trim().toLowerCase() === "debt",
+    );
+
+  let maxSort = existing.reduce((max, t) => Math.max(max, t.sortOrder), 0);
+
+  if (!debtIncomeType) {
+    maxSort += 1;
+    const [inserted] = await db
+      .insert(customTypes)
+      .values({
+        userId,
+        kind: "INCOME",
+        name: "Debt",
+        color: "#f59e0b",
+        icon: "Coins",
+        sortOrder: maxSort,
+        isActive: true,
+        budgetBucket: null,
+      })
+      .returning();
+    debtIncomeType = inserted;
+  }
+
+  if (!debtRepaymentType) {
+    maxSort += 1;
+    const [inserted] = await db
+      .insert(customTypes)
+      .values({
+        userId,
+        kind: "EXPENSE",
+        name: "Debt Repayment",
+        color: "#f43f5e",
+        icon: "CreditCard",
+        sortOrder: maxSort,
+        isActive: true,
+        budgetBucket: "SAVINGS_DEBT",
+      })
+      .returning();
+    debtRepaymentType = inserted;
+  }
+
+  return { debtIncomeType, debtRepaymentType };
 }
 
 /** Optional: kept for explicit `npm run db:seed` demo runs. Not called on login. */

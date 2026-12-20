@@ -269,9 +269,9 @@ export const todoItems = pgTable(
     scheduleId: integer('schedule_id').references(() => todoSchedules.id, {
       onDelete: 'set null',
     }),
-    cycleId: integer('cycle_id')
-      .references(() => billingCycles.id, { onDelete: 'cascade' })
-      .notNull(),
+    cycleId: integer('cycle_id').references(() => billingCycles.id, {
+      onDelete: 'set null',
+    }),
     typeId: integer('type_id')
       .references(() => customTypes.id, { onDelete: 'restrict' })
       .notNull(),
@@ -284,6 +284,9 @@ export const todoItems = pgTable(
     isPaid: boolean('is_paid').notNull().default(false),
     isFrozen: boolean('is_frozen').notNull().default(true),
     ledgerEntryId: integer('ledger_entry_id').references(() => cycleEntries.id, {
+      onDelete: 'set null',
+    }),
+    sourceEntryId: integer('source_entry_id').references(() => cycleEntries.id, {
       onDelete: 'set null',
     }),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -406,5 +409,11 @@ export const todoItemsRelations = relations(todoItems, ({ one }) => ({
   ledgerEntry: one(cycleEntries, {
     fields: [todoItems.ledgerEntryId],
     references: [cycleEntries.id],
+    relationName: 'todo_ledger_entry',
+  }),
+  sourceEntry: one(cycleEntries, {
+    fields: [todoItems.sourceEntryId],
+    references: [cycleEntries.id],
+    relationName: 'todo_source_entry',
   }),
 }));

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { Router } from 'express';
 import { db } from '../db/index.ts';
 import {
@@ -20,11 +20,17 @@ import {
   DEFAULT_WIDGETS,
   PREBUILT_ANALYTICS_WIDGETS,
   PREBUILT_LEDGER_WIDGETS,
+  ensureDebtTypesForUser,
   ensureScopedPredefinedWidgets,
   ensureUserWorkspaceSeeded,
   invalidateUserSeedCache,
   seedSampleDataset,
 } from '../db/seed.ts';
+import {
+  findDebtIncomeType,
+  findDebtRepaymentType,
+  isAnyDebtType,
+} from '../shared/debt.ts';
 import {
   AdminFeedbackRow,
   AdminUserDetailsPayload,
@@ -300,7 +306,7 @@ function computeNextRepeatDate(
 }
 
 async function syncRecurringTodosForUserCycles(userId: number): Promise<number> {
-  const [cycles, schedules] = await Promise.all([
+  const [cycles, schedules, unlinkedTodos] = await Promise.all([
     db.select().from(billingCycles).where(eq(billingCycles.userId, userId)),
     db
       .select()
@@ -312,9 +318,33 @@ async function syncRecurringTodosForUserCycles(userId: number): Promise<number> 
           eq(todoSchedules.scheduleType, 'REPEAT'),
         ),
       ),
+    db
+      .select({ id: todoItems.id, plannedDate: todoItems.plannedDate })
+      .from(todoItems)
+      .where(and(eq(todoItems.userId, userId), isNull(todoItems.cycleId))),
   ]);
 
-  if (cycles.length === 0 || schedules.length === 0) return 0;
+  if (cycles.length === 0) return 0;
+
+  if (unlinkedTodos.length > 0) {
+    const linkUpdates: Array<Promise<unknown>> = [];
+    for (const item of unlinkedTodos) {
+      const covering = findCoveringCycle(cycles, item.plannedDate);
+      if (covering) {
+        linkUpdates.push(
+          db
+            .update(todoItems)
+            .set({ cycleId: covering.id })
+            .where(and(eq(todoItems.id, item.id), eq(todoItems.userId, userId))),
+        );
+      }
+    }
+    if (linkUpdates.length > 0) {
+      await Promise.all(linkUpdates);
+    }
+  }
+
+  if (schedules.length === 0) return 0;
 
   let maxCycleEnd = '';
   for (const c of cycles) {
@@ -430,6 +460,7 @@ async function loadTodosForUser(userId: number): Promise<{
       isPaid: r.isPaid,
       isFrozen: r.isFrozen,
       ledgerEntryId: r.ledgerEntryId,
+      sourceEntryId: r.sourceEntryId ?? null,
       scheduleType: (sched?.scheduleType === 'REPEAT' ? 'REPEAT' : 'ONCE') as TodoScheduleType,
       frequency: (sched?.frequency as TodoFrequency | null) ?? null,
       customIntervalDays: sched?.customIntervalDays ?? null,
@@ -508,7 +539,16 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
     const matrix = await loadMatrixForUser(workspaceUserId, prefs.activeMonths);
 
     const typedCycles = cycles as BillingCycleItem[];
-    const typedTypes = types as CustomTypeItem[];
+    let typedTypes = types as CustomTypeItem[];
+    if (!findDebtIncomeType(typedTypes) || !findDebtRepaymentType(typedTypes)) {
+      await ensureDebtTypesForUser(workspaceUserId);
+      const refreshedTypes = await db
+        .select()
+        .from(customTypes)
+        .where(eq(customTypes.userId, workspaceUserId))
+        .orderBy(asc(customTypes.sortOrder), asc(customTypes.id));
+      typedTypes = refreshedTypes as CustomTypeItem[];
+    }
     const typedEntries = entries as CycleEntryItem[];
     const typedPlans = plans as FinancialPlanItem[];
 
@@ -1069,43 +1109,127 @@ apiRouter.post('/cycles/:id/entries', async (req: AuthRequest, res) => {
       return res.status(400).json({ error: 'Invalid cycle ID' });
     }
     const userId = getWorkspaceUserId(req);
-    const { typeId, date, name, value, note } = req.body || {};
+    const {
+      typeId,
+      date,
+      name,
+      value,
+      note,
+      mode,
+      isDebt,
+      scheduleRepayment,
+      repayDate,
+      repayFrozen,
+      repayTitle,
+    } = req.body || {};
 
-    const cleanTypeId = parsePositiveInt(typeId);
+    const debtMode = Boolean(isDebt || mode === 'DEBT');
     const cleanName = typeof name === 'string' ? name.trim().slice(0, 120) : '';
     const numVal = Math.round(Number(value) * 100) / 100;
-    if (!cleanTypeId || !isValidIsoDate(date) || !cleanName || !Number.isFinite(numVal) || numVal <= 0) {
-      return res.status(400).json({ error: 'Valid type, date, name, and positive value are required.' });
+    if (!isValidIsoDate(date) || !cleanName || !Number.isFinite(numVal) || numVal <= 0) {
+      return res.status(400).json({ error: 'Valid date, name, and positive value are required.' });
+    }
+    const cleanDate = date.trim();
+    const cleanNote = typeof note === 'string' ? note.trim().slice(0, 400) : '';
+
+    const shouldScheduleRepay = debtMode && Boolean(scheduleRepayment);
+    let cleanRepayDate = '';
+    if (shouldScheduleRepay) {
+      if (!isValidIsoDate(repayDate)) {
+        return res.status(400).json({ error: 'Valid repay date (YYYY-MM-DD) is required when scheduling debt repayment.' });
+      }
+      cleanRepayDate = repayDate.trim();
+      if (cleanRepayDate < cleanDate) {
+        return res.status(400).json({ error: 'Repay date cannot be earlier than the borrowed date.' });
+      }
     }
 
-    const [[cycleRow], [typeRow]] = await Promise.all([
-      db
-        .select()
-        .from(billingCycles)
-        .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, userId))),
-      db
+    const [cycleRow] = await db
+      .select()
+      .from(billingCycles)
+      .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, userId)));
+    if (!cycleRow) return res.status(404).json({ error: 'Cycle not found' });
+
+    let resolvedTypeRow: typeof customTypes.$inferSelect | undefined;
+    let repaymentTypeId: number | null = null;
+    let coveringRepayCycleId: number | null = null;
+
+    if (debtMode) {
+      const [{ debtIncomeType, debtRepaymentType }, userCycles] = await Promise.all([
+        ensureDebtTypesForUser(userId),
+        shouldScheduleRepay
+          ? db.select().from(billingCycles).where(eq(billingCycles.userId, userId))
+          : Promise.resolve([]),
+      ]);
+      resolvedTypeRow = debtIncomeType;
+      if (shouldScheduleRepay) {
+        repaymentTypeId = debtRepaymentType.id;
+        coveringRepayCycleId = findCoveringCycle(userCycles, cleanRepayDate)?.id ?? null;
+      }
+    } else {
+      const cleanTypeId = parsePositiveInt(typeId);
+      if (!cleanTypeId) {
+        return res.status(400).json({ error: 'Valid type, date, name, and positive value are required.' });
+      }
+      const [typeRow] = await db
         .select()
         .from(customTypes)
-        .where(and(eq(customTypes.id, cleanTypeId), eq(customTypes.userId, userId))),
-    ]);
-    if (!cycleRow) return res.status(404).json({ error: 'Cycle not found' });
-    if (!typeRow) return res.status(400).json({ error: 'Selected type not found' });
+        .where(and(eq(customTypes.id, cleanTypeId), eq(customTypes.userId, userId)));
+      if (!typeRow) return res.status(400).json({ error: 'Selected type not found' });
+      resolvedTypeRow = typeRow;
+    }
 
-    const [created] = await db
-      .insert(cycleEntries)
-      .values({
-        userId,
-        cycleId,
-        typeId: typeRow.id,
-        entryKind: typeRow.kind,
-        date: date.trim(),
-        name: cleanName,
-        value: numVal,
-        note: typeof note === 'string' ? note.trim().slice(0, 400) : '',
-      })
-      .returning();
+    const { created, scheduledTodo } = await db.transaction(async (tx) => {
+      const [entry] = await tx
+        .insert(cycleEntries)
+        .values({
+          userId,
+          cycleId,
+          typeId: resolvedTypeRow!.id,
+          entryKind: resolvedTypeRow!.kind,
+          date: cleanDate,
+          name: cleanName,
+          value: numVal,
+          note: cleanNote,
+        })
+        .returning();
 
-    res.status(201).json(created);
+      let todo: typeof todoItems.$inferSelect | null = null;
+      if (shouldScheduleRepay && repaymentTypeId) {
+        const cleanRepayName =
+          typeof repayTitle === 'string' && repayTitle.trim()
+            ? repayTitle.trim().slice(0, 120)
+            : `Repay: ${cleanName}`.slice(0, 120);
+        const repayDesc = cleanNote
+          ? `Debt repayment (${cleanDate}) · ${cleanNote}`.slice(0, 400)
+          : `Debt repayment for ${cleanName} (borrowed ${cleanDate})`.slice(0, 400);
+
+        const [insertedTodo] = await tx
+          .insert(todoItems)
+          .values({
+            userId,
+            scheduleId: null,
+            cycleId: coveringRepayCycleId,
+            typeId: repaymentTypeId,
+            name: cleanRepayName,
+            description: repayDesc,
+            plannedDate: cleanRepayDate,
+            plannedAmount: numVal,
+            actualDate: null,
+            actualAmount: null,
+            isPaid: false,
+            isFrozen: repayFrozen !== false,
+            ledgerEntryId: null,
+            sourceEntryId: entry.id,
+          })
+          .returning();
+        todo = insertedTodo;
+      }
+
+      return { created: entry, scheduledTodo: todo };
+    });
+
+    res.status(201).json({ ...created, scheduledTodo });
   } catch (error) {
     console.error('Create entry error:', error);
     res.status(500).json({ error: 'Failed to save entry' });
@@ -1991,14 +2115,30 @@ apiRouter.patch('/types/:id', async (req: AuthRequest, res) => {
         ? sortOrder
         : existing.sortOrder;
 
+    const systemDebt = isAnyDebtType({
+      kind: existing.kind as 'INCOME' | 'EXPENSE' | 'SAVINGS',
+      name: existing.name,
+    });
+
     const updated = await db.transaction(async (tx) => {
+      const nextKind = systemDebt
+        ? existing.kind
+        : ['INCOME', 'EXPENSE', 'SAVINGS'].includes(kind)
+          ? kind
+          : existing.kind;
+      const nextName = systemDebt
+        ? existing.name
+        : typeof name === 'string' && name.trim()
+          ? name.trim().slice(0, 80)
+          : existing.name;
+
       const [row] = await tx
         .update(customTypes)
         .set({
-          name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : existing.name,
+          name: nextName,
           color: typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color) ? color : existing.color,
           icon: typeof icon === 'string' && icon.trim() ? icon.trim().slice(0, 40) : existing.icon,
-          kind: ['INCOME', 'EXPENSE', 'SAVINGS'].includes(kind) ? kind : existing.kind,
+          kind: nextKind,
           sortOrder: nextSortOrder,
           isActive: typeof isActive === 'boolean' ? isActive : existing.isActive,
           budgetBucket: nextBucket,
@@ -2006,7 +2146,7 @@ apiRouter.patch('/types/:id', async (req: AuthRequest, res) => {
         .where(and(eq(customTypes.id, typeId), eq(customTypes.userId, userId)))
         .returning();
 
-      if (kind && ['INCOME', 'EXPENSE', 'SAVINGS'].includes(kind) && kind !== existing.kind) {
+      if (!systemDebt && kind && ['INCOME', 'EXPENSE', 'SAVINGS'].includes(kind) && kind !== existing.kind) {
         await tx
           .update(cycleEntries)
           .set({ entryKind: kind })
@@ -3424,6 +3564,8 @@ apiRouter.post('/todos', async (req: AuthRequest, res) => {
       customIntervalDays,
       repeatEndDate,
       isFrozen,
+      entryMode,
+      isDebt,
     } = req.body || {};
 
     const cleanName = typeof name === 'string' ? name.trim().slice(0, 120) : '';
@@ -3438,10 +3580,18 @@ apiRouter.post('/todos', async (req: AuthRequest, res) => {
     const cleanDesc = typeof description === 'string' ? description.trim().slice(0, 400) : '';
     const cleanFrozen = typeof isFrozen === 'boolean' ? isFrozen : true;
 
-    const [typeRow] = await db
-      .select()
-      .from(customTypes)
-      .where(and(eq(customTypes.id, Number(typeId)), eq(customTypes.userId, userId)));
+    const debtMode = Boolean(isDebt || entryMode === 'DEBT');
+    let typeRow: typeof customTypes.$inferSelect | undefined;
+    if (debtMode) {
+      const { debtRepaymentType } = await ensureDebtTypesForUser(userId);
+      typeRow = debtRepaymentType;
+    } else {
+      const [found] = await db
+        .select()
+        .from(customTypes)
+        .where(and(eq(customTypes.id, Number(typeId)), eq(customTypes.userId, userId)));
+      typeRow = found;
+    }
     if (!typeRow) {
       return res.status(400).json({ error: 'Selected category was not found.' });
     }
@@ -3454,18 +3604,13 @@ apiRouter.post('/todos', async (req: AuthRequest, res) => {
 
     if (mode === 'ONCE') {
       const covering = findCoveringCycle(userCycles, cleanPlannedDate);
-      if (!covering) {
-        return res.status(400).json({
-          error: 'No pay cycle covers that expected date yet. Create a cycle covering that date first.',
-        });
-      }
 
       const [created] = await db
         .insert(todoItems)
         .values({
           userId,
           scheduleId: null,
-          cycleId: covering.id,
+          cycleId: covering ? covering.id : null,
           typeId: typeRow.id,
           name: cleanName,
           description: cleanDesc,
@@ -3632,12 +3777,7 @@ apiRouter.patch('/todos/:id', async (req: AuthRequest, res) => {
         .from(billingCycles)
         .where(eq(billingCycles.userId, userId));
       const cov = findCoveringCycle(userCycles, nextPlannedDate);
-      if (!cov) {
-        return res.status(400).json({
-          error: 'No pay cycle covers that expected date. Create a cycle covering that date first.',
-        });
-      }
-      nextCycleId = cov.id;
+      nextCycleId = cov ? cov.id : null;
     }
 
     const dateShiftedOnUnpaid =
