@@ -30,6 +30,7 @@ import {
   findDebtIncomeType,
   findDebtRepaymentType,
   isAnyDebtType,
+  isDebtIncomeType,
 } from '../shared/debt.ts';
 import {
   AdminFeedbackRow,
@@ -1243,27 +1244,25 @@ apiRouter.patch('/entries/:entryId', async (req: AuthRequest, res) => {
       return res.status(400).json({ error: 'Invalid entry ID' });
     }
     const userId = getWorkspaceUserId(req);
-    const { typeId, date, name, value, note } = req.body || {};
+    const {
+      typeId,
+      date,
+      name,
+      value,
+      note,
+      mode,
+      isDebt,
+      scheduleRepayment,
+      repayDate,
+      repayFrozen,
+      repayTitle,
+    } = req.body || {};
 
     const [existing] = await db
       .select()
       .from(cycleEntries)
       .where(and(eq(cycleEntries.id, entryId), eq(cycleEntries.userId, userId)));
     if (!existing) return res.status(404).json({ error: 'Entry not found' });
-
-    let nextTypeId = existing.typeId;
-    let nextKind = existing.entryKind;
-    if (typeId !== undefined) {
-      const cleanTypeId = parsePositiveInt(typeId);
-      if (!cleanTypeId) return res.status(400).json({ error: 'Invalid type' });
-      const [typeRow] = await db
-        .select()
-        .from(customTypes)
-        .where(and(eq(customTypes.id, cleanTypeId), eq(customTypes.userId, userId)));
-      if (!typeRow) return res.status(400).json({ error: 'Invalid type' });
-      nextTypeId = typeRow.id;
-      nextKind = typeRow.kind;
-    }
 
     const nextValue = value !== undefined ? Math.round(Number(value) * 100) / 100 : existing.value;
     if (!Number.isFinite(nextValue) || nextValue <= 0) {
@@ -1273,14 +1272,84 @@ apiRouter.patch('/entries/:entryId', async (req: AuthRequest, res) => {
     if (date !== undefined && !isValidIsoDate(date)) {
       return res.status(400).json({ error: 'Invalid entry date' });
     }
+    const nextDate = isValidIsoDate(date) ? date.trim() : existing.date;
 
-    const updated = await db.transaction(async (tx) => {
+    const debtModeRequested = Boolean(isDebt || mode === 'DEBT');
+    let nextTypeId = existing.typeId;
+    let nextKind = existing.entryKind;
+    let isResultDebtEntry = debtModeRequested;
+
+    if (debtModeRequested) {
+      const { debtIncomeType } = await ensureDebtTypesForUser(userId);
+      nextTypeId = debtIncomeType.id;
+      nextKind = debtIncomeType.kind;
+      isResultDebtEntry = true;
+    } else if (typeId !== undefined) {
+      const cleanTypeId = parsePositiveInt(typeId);
+      if (!cleanTypeId) return res.status(400).json({ error: 'Invalid type' });
+      const [typeRow] = await db
+        .select()
+        .from(customTypes)
+        .where(and(eq(customTypes.id, cleanTypeId), eq(customTypes.userId, userId)));
+      if (!typeRow) return res.status(400).json({ error: 'Invalid type' });
+      nextTypeId = typeRow.id;
+      nextKind = typeRow.kind;
+      isResultDebtEntry = isDebtIncomeType(typeRow);
+    } else {
+      const [existingTypeRow] = await db
+        .select()
+        .from(customTypes)
+        .where(and(eq(customTypes.id, existing.typeId), eq(customTypes.userId, userId)));
+      isResultDebtEntry = isDebtIncomeType(existingTypeRow);
+    }
+
+    let cleanRepayDate: string | null = null;
+    if (repayDate !== undefined && repayDate !== null && repayDate !== '') {
+      if (!isValidIsoDate(repayDate)) {
+        return res.status(400).json({ error: 'Valid repay date (YYYY-MM-DD) is required.' });
+      }
+      cleanRepayDate = repayDate.trim();
+      if (cleanRepayDate < nextDate) {
+        return res.status(400).json({ error: 'Repay date cannot be earlier than the borrowed date.' });
+      }
+    }
+
+    const existingSourceTodos = await db
+      .select()
+      .from(todoItems)
+      .where(and(eq(todoItems.sourceEntryId, entryId), eq(todoItems.userId, userId)));
+    const hasUnpaidSourceTodo = existingSourceTodos.some((t) => !t.isPaid);
+    const shouldCreateNewRepay =
+      isResultDebtEntry && existingSourceTodos.length === 0 && Boolean(scheduleRepayment);
+
+    if (shouldCreateNewRepay && !cleanRepayDate) {
+      return res.status(400).json({
+        error: 'Valid repay date (YYYY-MM-DD) is required when scheduling debt repayment.',
+      });
+    }
+
+    let debtRepaymentTypeId: number | null = null;
+    let coveringRepayCycleId: number | null = null;
+    if (isResultDebtEntry && (hasUnpaidSourceTodo || shouldCreateNewRepay)) {
+      const [{ debtRepaymentType }, userCycles] = await Promise.all([
+        ensureDebtTypesForUser(userId),
+        cleanRepayDate
+          ? db.select().from(billingCycles).where(eq(billingCycles.userId, userId))
+          : Promise.resolve([]),
+      ]);
+      debtRepaymentTypeId = debtRepaymentType.id;
+      if (cleanRepayDate) {
+        coveringRepayCycleId = findCoveringCycle(userCycles, cleanRepayDate)?.id ?? null;
+      }
+    }
+
+    const { updated, updatedTodos } = await db.transaction(async (tx) => {
       const [row] = await tx
         .update(cycleEntries)
         .set({
           typeId: nextTypeId,
           entryKind: nextKind,
-          date: isValidIsoDate(date) ? date.trim() : existing.date,
+          date: nextDate,
           name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : existing.name,
           value: nextValue,
           note: typeof note === 'string' ? note.trim().slice(0, 400) : existing.note,
@@ -1298,10 +1367,102 @@ apiRouter.patch('/entries/:entryId', async (req: AuthRequest, res) => {
         })
         .where(and(eq(todoItems.ledgerEntryId, entryId), eq(todoItems.userId, userId)));
 
-      return row;
+      const syncedTodos: (typeof todoItems.$inferSelect)[] = [];
+      const linkedTodos = await tx
+        .select()
+        .from(todoItems)
+        .where(and(eq(todoItems.sourceEntryId, entryId), eq(todoItems.userId, userId)));
+
+      if (isResultDebtEntry) {
+        const defaultOldRepayName = `Repay: ${existing.name}`.slice(0, 120);
+        const defaultNewRepayName = `Repay: ${row.name}`.slice(0, 120);
+        const defaultNewRepayDesc = row.note
+          ? `Debt repayment (${row.date}) · ${row.note}`.slice(0, 400)
+          : `Debt repayment for ${row.name} (borrowed ${row.date})`.slice(0, 400);
+
+        for (const todo of linkedTodos) {
+          if (todo.isPaid) continue;
+          const nextTodoName =
+            typeof repayTitle === 'string' && repayTitle.trim()
+              ? repayTitle.trim().slice(0, 120)
+              : !todo.name.trim() ||
+                  todo.name === defaultOldRepayName ||
+                  todo.name.startsWith('Repay: ')
+                ? defaultNewRepayName
+                : todo.name;
+          const nextTodoDesc =
+            !todo.description || todo.description.startsWith('Debt repayment')
+              ? defaultNewRepayDesc
+              : todo.description;
+
+          const updatePatch: Partial<typeof todoItems.$inferInsert> = {
+            name: nextTodoName,
+            description: nextTodoDesc,
+            plannedAmount: row.value,
+          };
+          if (debtRepaymentTypeId) {
+            updatePatch.typeId = debtRepaymentTypeId;
+          }
+          if (cleanRepayDate) {
+            updatePatch.plannedDate = cleanRepayDate;
+            updatePatch.cycleId = coveringRepayCycleId;
+          }
+          if (typeof repayFrozen === 'boolean') {
+            updatePatch.isFrozen = repayFrozen;
+          }
+
+          const [updatedTodo] = await tx
+            .update(todoItems)
+            .set(updatePatch)
+            .where(and(eq(todoItems.id, todo.id), eq(todoItems.userId, userId)))
+            .returning();
+          if (updatedTodo) syncedTodos.push(updatedTodo);
+        }
+
+        if (linkedTodos.length === 0 && shouldCreateNewRepay && cleanRepayDate && debtRepaymentTypeId) {
+          const cleanRepayName =
+            typeof repayTitle === 'string' && repayTitle.trim()
+              ? repayTitle.trim().slice(0, 120)
+              : defaultNewRepayName;
+          const [insertedTodo] = await tx
+            .insert(todoItems)
+            .values({
+              userId,
+              scheduleId: null,
+              cycleId: coveringRepayCycleId,
+              typeId: debtRepaymentTypeId,
+              name: cleanRepayName,
+              description: defaultNewRepayDesc,
+              plannedDate: cleanRepayDate,
+              plannedAmount: row.value,
+              actualDate: null,
+              actualAmount: null,
+              isPaid: false,
+              isFrozen: repayFrozen !== false,
+              ledgerEntryId: null,
+              sourceEntryId: row.id,
+            })
+            .returning();
+          if (insertedTodo) syncedTodos.push(insertedTodo);
+        }
+      } else if (linkedTodos.length > 0) {
+        // Entry was converted away from Debt: detach unpaid auto-linked repayment items
+        await tx
+          .update(todoItems)
+          .set({ sourceEntryId: null })
+          .where(
+            and(
+              eq(todoItems.sourceEntryId, entryId),
+              eq(todoItems.userId, userId),
+              eq(todoItems.isPaid, false),
+            ),
+          );
+      }
+
+      return { updated: row, updatedTodos: syncedTodos };
     });
 
-    res.json(updated);
+    res.json({ ...updated, updatedTodos });
   } catch (error) {
     console.error('Update entry error:', error);
     res.status(500).json({ error: 'Failed to update entry' });

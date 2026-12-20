@@ -630,6 +630,7 @@ export function LedgerView({
   };
 
   const openEditEntry = (entry: CycleEntryItem) => {
+    const linked = todos.find((t) => t.sourceEntryId === entry.id) || null;
     setEditingEntry(entry);
     setEntryModalError(null);
     const entryType = typeMap.get(entry.typeId);
@@ -640,9 +641,9 @@ export function LedgerView({
     setFormValue(String(entry.value));
     setFormTypeId(entry.typeId);
     setFormNote(entry.note);
-    setScheduleRepayment(false);
-    setRepayDate(addOneMonthSameDay(entry.date));
-    setRepayFrozen(true);
+    setScheduleRepayment(Boolean(linked && !linked.isPaid));
+    setRepayDate(linked ? linked.plannedDate : addOneMonthSameDay(entry.date));
+    setRepayFrozen(linked ? linked.isFrozen : true);
     setEntryModalOpen(true);
   };
 
@@ -787,7 +788,16 @@ export function LedgerView({
       setEntryModalError("Enter a valid description, category, and positive amount.");
       return;
     }
-    if (formMode === "DEBT" && !editingEntry && scheduleRepayment) {
+    const hasEditableLinkedRepay =
+      formMode === "DEBT" &&
+      Boolean(
+        editingEntry
+          ? linkedRepaymentTodo
+            ? !linkedRepaymentTodo.isPaid
+            : scheduleRepayment
+          : scheduleRepayment,
+      );
+    if (hasEditableLinkedRepay) {
       if (!repayDate) {
         setEntryModalError("Select a repay date to schedule debt repayment.");
         return;
@@ -800,7 +810,9 @@ export function LedgerView({
     if (editingEntry) {
       const ok = await confirm({
         title: "Update Ledger Entry?",
-        description: `Save changes to "${formName.trim()}" (${formatCurrency(val, preferences)})?`,
+        description: hasEditableLinkedRepay
+          ? `Save changes to "${formName.trim()}" (${formatCurrency(val, preferences)}) and update its scheduled Debt Repayment in To-Do (${formatDisplayDate(repayDate, preferences.dateFormat)})?`
+          : `Save changes to "${formName.trim()}" (${formatCurrency(val, preferences)})?`,
         confirmText: "Update Entry",
         tone: "warning",
       });
@@ -819,16 +831,9 @@ export function LedgerView({
         note: formNote.trim(),
         mode: formMode,
         isDebt: formMode === "DEBT",
-        scheduleRepayment:
-          formMode === "DEBT" && !editingEntry ? scheduleRepayment : false,
-        repayDate:
-          formMode === "DEBT" && !editingEntry && scheduleRepayment
-            ? repayDate
-            : undefined,
-        repayFrozen:
-          formMode === "DEBT" && !editingEntry && scheduleRepayment
-            ? repayFrozen
-            : undefined,
+        scheduleRepayment: hasEditableLinkedRepay,
+        repayDate: hasEditableLinkedRepay ? repayDate : undefined,
+        repayFrozen: hasEditableLinkedRepay ? repayFrozen : undefined,
       });
       setEntryModalOpen(false);
     } catch (err: unknown) {
@@ -2751,27 +2756,44 @@ export function LedgerView({
                 </div>
               </div>
 
-              {formMode === "DEBT" && !editingEntry && (
+              {formMode === "DEBT" && (!editingEntry || !linkedRepaymentTodo || !linkedRepaymentTodo.isPaid) && (
                 <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/50 dark:bg-amber-950/15 space-y-2.5 min-w-0">
-                  <label className="flex items-start gap-2 cursor-pointer text-xs">
-                    <input
-                      type="checkbox"
-                      checked={scheduleRepayment}
-                      onChange={(e) => setScheduleRepayment(e.target.checked)}
-                      className="mt-0.5 rounded border-slate-300 dark:border-slate-700 accent-amber-500 cursor-pointer shrink-0"
-                    />
-                    <div className="space-y-0.5">
-                      <div className="font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                        <CalendarClock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                        <span>Schedule repayment date in To-Do</span>
+                  {editingEntry && linkedRepaymentTodo && !linkedRepaymentTodo.isPaid ? (
+                    <div className="space-y-0.5 text-xs">
+                      <div className="font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5">
+                          <CalendarClock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span>Linked Scheduled Repayment</span>
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                          Auto-syncs
+                        </span>
                       </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Debt funds increase this cycle&apos;s Income now, and a Debt Repayment reminder is scheduled in To-Do for your repay date.
+                        Updating this Debt record also updates &ldquo;{linkedRepaymentTodo.name}&rdquo; in To-Do.
                       </p>
                     </div>
-                  </label>
+                  ) : (
+                    <label className="flex items-start gap-2 cursor-pointer text-xs">
+                      <input
+                        type="checkbox"
+                        checked={scheduleRepayment}
+                        onChange={(e) => setScheduleRepayment(e.target.checked)}
+                        className="mt-0.5 rounded border-slate-300 dark:border-slate-700 accent-amber-500 cursor-pointer shrink-0"
+                      />
+                      <div className="space-y-0.5">
+                        <div className="font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                          <CalendarClock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span>Schedule repayment date in To-Do</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Debt funds increase this cycle&apos;s Income now, and a Debt Repayment reminder is scheduled in To-Do for your repay date.
+                        </p>
+                      </div>
+                    </label>
+                  )}
 
-                  {scheduleRepayment && (
+                  {((editingEntry && linkedRepaymentTodo && !linkedRepaymentTodo.isPaid) || scheduleRepayment) && (
                     <div className="space-y-2.5 pt-1">
                       <div className="space-y-1">
                         <label className="block text-[11px] font-medium text-slate-500">
@@ -2811,24 +2833,23 @@ export function LedgerView({
                 </div>
               )}
 
-              {formMode === "DEBT" && editingEntry && linkedRepaymentTodo && (
-                <div className="p-2.5 rounded-lg border border-amber-200/80 dark:border-amber-800/50 bg-amber-50/40 dark:bg-amber-950/15 text-[11px] text-slate-600 dark:text-slate-300 flex items-center justify-between gap-2">
-                  <span>
-                    Linked Repayment:{" "}
-                    <strong className="text-slate-800 dark:text-slate-100">
-                      {linkedRepaymentTodo.name}
-                    </strong>{" "}
-                    ({formatDisplayDate(linkedRepaymentTodo.plannedDate, preferences.dateFormat)})
-                  </span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded font-semibold ${
-                      linkedRepaymentTodo.isPaid
-                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                        : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                    }`}
-                  >
-                    {linkedRepaymentTodo.isPaid ? "Paid" : "Unpaid"}
-                  </span>
+              {formMode === "DEBT" && editingEntry && linkedRepaymentTodo && linkedRepaymentTodo.isPaid && (
+                <div className="p-2.5 rounded-lg border border-emerald-200/80 dark:border-emerald-800/50 bg-emerald-50/40 dark:bg-emerald-950/15 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>
+                      Linked Repayment:{" "}
+                      <strong className="text-slate-800 dark:text-slate-100">
+                        {linkedRepaymentTodo.name}
+                      </strong>{" "}
+                      ({formatDisplayDate(linkedRepaymentTodo.actualDate || linkedRepaymentTodo.plannedDate, preferences.dateFormat)})
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                      Paid
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Already marked Paid in To-Do — its paid record will not be overwritten.
+                  </p>
                 </div>
               )}
 

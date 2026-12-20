@@ -229,6 +229,24 @@ export function TodoSection({
     () => todos.filter((t) => !t.isPaid).length,
     [todos],
   );
+  const amountTotals = useMemo(() => {
+    let plannedSum = 0;
+    let actualSum = 0;
+    let paidCount = 0;
+    for (const item of todos) {
+      plannedSum += item.plannedAmount;
+      if (item.isPaid) {
+        paidCount += 1;
+        actualSum +=
+          item.actualAmount !== null ? item.actualAmount : item.plannedAmount;
+      }
+    }
+    return {
+      planned: Math.round(plannedSum * 100) / 100,
+      actual: Math.round(actualSum * 100) / 100,
+      paidCount,
+    };
+  }, [todos]);
 
   const debtRepaymentType = useMemo(() => findDebtRepaymentType(types), [types]);
   const addRelevantTypes = useMemo(
@@ -794,6 +812,39 @@ export function TodoSection({
                       );
                     })}
                   </tbody>
+                  <tfoot>
+                    <tr className="border-t-2 border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-xs">
+                      <td
+                        colSpan={3}
+                        className="py-3 px-4 font-semibold text-slate-700 dark:text-slate-200"
+                      >
+                        <span>
+                          Total ({todos.length}{' '}
+                          {todos.length === 1 ? 'item' : 'items'})
+                        </span>
+                        <span className="ml-2 font-mono text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                          {amountTotals.paidCount}/{todos.length} paid
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                        <div className="space-y-0.5">
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Planned:{' '}
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">
+                              {formatCurrency(amountTotals.planned, preferences)}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Actual:{' '}
+                            <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                              {formatCurrency(amountTotals.actual, preferences)}
+                            </span>
+                          </div>
+                        </div>
+                      </td>
+                      <td colSpan={2} />
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
 
@@ -999,6 +1050,25 @@ export function TodoSection({
                     </div>
                   );
                 })}
+                <div className="px-4 py-3 bg-slate-50/70 dark:bg-slate-900/50 flex items-center justify-between gap-3 text-xs">
+                  <div className="font-semibold text-slate-700 dark:text-slate-200">
+                    Total ({amountTotals.paidCount}/{todos.length} paid)
+                  </div>
+                  <div className="text-right font-mono tabular-nums space-y-0.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Planned:{' '}
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {formatCurrency(amountTotals.planned, preferences)}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Actual:{' '}
+                      <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                        {formatCurrency(amountTotals.actual, preferences)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
               </div>
             </>
           )}
