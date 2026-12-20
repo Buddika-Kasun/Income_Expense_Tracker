@@ -3,14 +3,14 @@ import { CustomTypeItem } from './types';
 export type EntryFormMode = 'INCOME' | 'EXPENSE' | 'DEBT';
 
 export function isDebtIncomeType(
-  t?: Pick<CustomTypeItem, 'kind' | 'name'> | null,
+  t?: { kind: string; name: string } | null,
 ): boolean {
   if (!t) return false;
   return t.kind === 'INCOME' && t.name.trim().toLowerCase() === 'debt';
 }
 
 export function isDebtRepaymentType(
-  t?: Pick<CustomTypeItem, 'kind' | 'name'> | null,
+  t?: { kind: string; name: string } | null,
 ): boolean {
   if (!t) return false;
   if (t.kind === 'INCOME') return false;
@@ -19,7 +19,7 @@ export function isDebtRepaymentType(
 }
 
 export function isAnyDebtType(
-  t?: Pick<CustomTypeItem, 'kind' | 'name'> | null,
+  t?: { kind: string; name: string } | null,
 ): boolean {
   return isDebtIncomeType(t) || isDebtRepaymentType(t);
 }
