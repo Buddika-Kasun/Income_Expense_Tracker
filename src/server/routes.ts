@@ -903,14 +903,29 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
       .where(eq(customTypes.userId, userId))
       .orderBy(asc(customTypes.sortOrder), asc(customTypes.id));
 
+    const trimmedExistingTitle = existing[0].title.trim();
+    const updatedClosedTitle = /\bcurrent$/i.test(trimmedExistingTitle)
+      ? trimmedExistingTitle.replace(/\bcurrent$/i, closeDate).slice(0, 120)
+      : existing[0].title;
+
+    const cleanNextTitle =
+      typeof nextTitle === 'string' && nextTitle.trim()
+        ? nextTitle.trim().slice(0, 120)
+        : `${closeDate} to Current`;
+
+    const roundedRollover =
+      typeof rolloverBalance === 'number' &&
+      Number.isFinite(rolloverBalance) &&
+      rolloverBalance > 0
+        ? Math.round(rolloverBalance * 100) / 100
+        : 0;
+
     const { updated, createdNext } = await db.transaction(async (tx) => {
       if (resolvedAction === 'SAVING') {
         const requestedAmt =
           typeof savingAmount === 'number' && Number.isFinite(savingAmount)
             ? savingAmount
-            : typeof rolloverBalance === 'number' && Number.isFinite(rolloverBalance)
-              ? rolloverBalance
-              : 0;
+            : roundedRollover;
         const roundedSaving = Math.round(requestedAmt * 100) / 100;
 
         if (roundedSaving > 0) {
@@ -950,14 +965,48 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
             date: closeDate,
             name: 'Cycle Closing Savings',
             value: roundedSaving,
-            note: `Saved remaining balance on close of ${existing[0].title}`,
+            note: `Saved remaining balance on close of ${updatedClosedTitle}`.slice(0, 400),
           });
         }
+      }
+
+      if (resolvedAction === 'CARRY_FORWARD' && createNextCycle && roundedRollover > 0) {
+        let targetCarryType = userTypes.find(
+          (t) => t.kind !== 'INCOME' && t.name.trim().toLowerCase() === 'carry forward',
+        );
+        if (!targetCarryType) {
+          const [createdCarryType] = await tx
+            .insert(customTypes)
+            .values({
+              userId,
+              name: 'Carry Forward',
+              kind: 'SAVINGS',
+              icon: 'Wallet',
+              color: '#14b8a6',
+              budgetBucket: 'SAVINGS_DEBT',
+              sortOrder: userTypes.length + 1,
+              isActive: true,
+            })
+            .returning();
+          targetCarryType = createdCarryType;
+        }
+
+        await tx.insert(cycleEntries).values({
+          userId,
+          cycleId,
+          typeId: targetCarryType.id,
+          entryKind: targetCarryType.kind === 'EXPENSE' ? 'EXPENSE' : 'SAVINGS',
+          date: closeDate,
+          name: 'Carry Forward to Next Cycle',
+          value: roundedRollover,
+          note: `Carried forward from ${updatedClosedTitle} to ${cleanNextTitle}`.slice(0, 400),
+        });
       }
 
       const [closedRow] = await tx
         .update(billingCycles)
         .set({
+          title: updatedClosedTitle,
           status: 'CLOSED',
           endDate: closeDate,
         })
@@ -968,10 +1017,6 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
       if (createNextCycle) {
         const nextStart = closeDate;
         const nextExpectedEnd = addOneMonthSameDay(nextStart);
-        const cleanNextTitle =
-          typeof nextTitle === 'string' && nextTitle.trim()
-            ? nextTitle.trim().slice(0, 120)
-            : `${nextStart} to Current`;
 
         const [nextCycle] = await tx
           .insert(billingCycles)
@@ -986,11 +1031,7 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
           .returning();
         nextRow = nextCycle;
 
-        if (
-          resolvedAction === 'CARRY_FORWARD' &&
-          typeof rolloverBalance === 'number' &&
-          rolloverBalance > 0
-        ) {
+        if (resolvedAction === 'CARRY_FORWARD' && roundedRollover > 0) {
           const incomeType =
             userTypes.find((t) => t.kind === 'INCOME' && t.name === 'Others') ||
             userTypes.find((t) => t.kind === 'INCOME');
@@ -1002,8 +1043,8 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
               entryKind: 'INCOME',
               date: nextStart,
               name: 'Previous Cycle Rollover',
-              value: Math.round(rolloverBalance * 100) / 100,
-              note: `Carried forward from ${existing[0].title}`,
+              value: roundedRollover,
+              note: `Carried forward from ${updatedClosedTitle}`.slice(0, 400),
             });
           }
         }
