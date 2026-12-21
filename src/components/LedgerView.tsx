@@ -992,8 +992,7 @@ export function LedgerView({
               data-coach="close-cycle-btn"
               onClick={() => {
                 setCloseModalError(null);
-                const initialCloseDate =
-                  activeCycle.expectedEnd || resolvedTodayIso;
+                const initialCloseDate = resolvedTodayIso;
                 setCloseDate(initialCloseDate);
                 setNextTitle(buildCycleTitle(initialCloseDate, ""));
                 setCloseBalanceAction(
@@ -3226,8 +3225,20 @@ export function LedgerView({
               Close Cycle & Rollover
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Closing <strong>{activeCycle.title}</strong> locks its final date.
-              Remaining balance:{" "}
+              Closing <strong>{activeCycle.title}</strong>
+              {/\bcurrent$/i.test(activeCycle.title.trim()) && closeDate ? (
+                <>
+                  {" "}
+                  (renames to{" "}
+                  <strong>
+                    {activeCycle.title
+                      .trim()
+                      .replace(/\bcurrent$/i, closeDate)}
+                  </strong>
+                  )
+                </>
+              ) : null}{" "}
+              locks its final date. Remaining balance:{" "}
               <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
                 {formatCurrency(totals.remaining, preferences)}
               </span>
@@ -3363,7 +3374,7 @@ export function LedgerView({
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                           {createNext
-                            ? `Adds ${formatCurrency(totals.remaining, preferences)} as opening rollover income in the next cycle.`
+                            ? `Saves ${formatCurrency(totals.remaining, preferences)} as Carry Forward in this cycle (reducing remaining to ${formatCurrency(0, preferences)}) and adds it as opening rollover income in the next cycle.`
                             : "Enable 'Start next RUNNING pay cycle' above to carry forward."}
                         </div>
                       </div>
