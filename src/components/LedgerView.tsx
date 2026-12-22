@@ -2390,6 +2390,9 @@ export function LedgerView({
           onReorderTodos={onReorderTodos}
           onSelectItem={handleSelectLedgerTodoItem}
           itemSelectTitle="Jump to linked record in the main Ledger table"
+          useSimpleRowNumbers={true}
+          defaultSortKey="plannedDate"
+          defaultSortDir="asc"
         />
       )}
 
