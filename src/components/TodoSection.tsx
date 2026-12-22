@@ -101,6 +101,9 @@ interface TodoSectionProps {
   onReorderTodos?: (todoIds: number[]) => Promise<void>;
   onSelectItem?: (item: TodoItemRecord) => void;
   itemSelectTitle?: string;
+  useSimpleRowNumbers?: boolean;
+  defaultSortKey?: 'sortOrder' | 'plannedDate' | 'name' | 'category' | 'amount';
+  defaultSortDir?: 'asc' | 'desc';
 }
 
 function diffIsoDays(earlierIso: string, laterIso: string): number {
@@ -154,6 +157,9 @@ export function TodoSection({
   onReorderTodos,
   onSelectItem,
   itemSelectTitle,
+  useSimpleRowNumbers = false,
+  defaultSortKey = 'sortOrder',
+  defaultSortDir = 'asc',
 }: TodoSectionProps) {
   const confirm = useConfirm();
   const typeMap = useMemo(() => new Map(types.map((t) => [t.id, t])), [types]);
@@ -248,7 +254,7 @@ export function TodoSection({
     sortDir: todoSortDir,
     toggleSort: toggleTodoSort,
     resetSort: resetTodoSort,
-  } = useTableSort(todos, todoAccessors, 'sortOrder', 'asc');
+  } = useTableSort(todos, todoAccessors, defaultSortKey, defaultSortDir);
 
   const displayedTodos = useMemo(() => {
     if (!reorderingTodos || !draftTodoIds) return sortedTodos;
@@ -611,7 +617,7 @@ export function TodoSection({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {onReorderTodos && todos.length > 1 && !collapsed && (
+          {!useSimpleRowNumbers && onReorderTodos && todos.length > 1 && !collapsed && (
             <>
               {todoOrderChanged && (
                 <button
@@ -719,14 +725,18 @@ export function TodoSection({
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
                       <th className="py-2.5 pl-4 pr-2 font-medium w-16 whitespace-nowrap">
-                        <SortButton
-                          label={`# (${displayedTodos.length})`}
-                          active={todoSortKey === 'sortOrder'}
-                          direction={todoSortDir}
-                          onClick={() => {
-                            if (!reorderingTodos) toggleTodoSort('sortOrder');
-                          }}
-                        />
+                        {useSimpleRowNumbers ? (
+                          <span># ({displayedTodos.length})</span>
+                        ) : (
+                          <SortButton
+                            label={`# (${displayedTodos.length})`}
+                            active={todoSortKey === 'sortOrder'}
+                            direction={todoSortDir}
+                            onClick={() => {
+                              if (!reorderingTodos) toggleTodoSort('sortOrder');
+                            }}
+                          />
+                        )}
                       </th>
                       <th className="py-2.5 px-4 font-medium">
                         <SortButton
@@ -817,7 +827,9 @@ export function TodoSection({
                           }`}
                         >
                           <td className="py-2.5 pl-4 pr-2 font-mono text-xs tabular-nums align-top text-slate-400">
-                            {reorderingTodos ? (
+                            {useSimpleRowNumbers ? (
+                              idx + 1
+                            ) : reorderingTodos ? (
                               <span className="font-semibold text-emerald-600 dark:text-emerald-400">
                                 {idx + 1}
                               </span>
@@ -1128,8 +1140,8 @@ export function TodoSection({
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 space-y-1">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className={`font-mono text-xs tabular-nums ${reorderingTodos ? 'font-semibold text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}`}>
-                              #{reorderingTodos ? idx + 1 : savedRowNo}
+                            <span className={`font-mono text-xs tabular-nums ${!useSimpleRowNumbers && reorderingTodos ? 'font-semibold text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}`}>
+                              #{useSimpleRowNumbers || reorderingTodos ? idx + 1 : savedRowNo}
                             </span>
                             {onSelectItem ? (
                               <button
