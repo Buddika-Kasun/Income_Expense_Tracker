@@ -57,11 +57,17 @@ export function useTableSort<T, K extends string>(
     });
   }, [rows, accessors, sortKey, sortDir]);
 
+  const resetSort = (nextKey: K | null = initialKey ?? null, nextDir: SortDirection = initialDir) => {
+    setSortKey(nextKey);
+    setSortDir(nextDir);
+  };
+
   return {
     sortedRows,
     sortKey,
     sortDir,
     toggleSort,
+    resetSort,
   };
 }
 

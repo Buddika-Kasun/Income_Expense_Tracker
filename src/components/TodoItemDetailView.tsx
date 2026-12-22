@@ -588,7 +588,7 @@ export function TodoItemDetailView({
                         }`}
                       >
                         <td className="py-3 pl-4 pr-2 text-xs font-mono tabular-nums text-slate-400">
-                          {idx + 1}
+                          {item.sortOrder && item.sortOrder > 0 ? item.sortOrder : idx + 1}
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
                           <div className="font-mono text-xs font-medium text-slate-900 dark:text-slate-100 tabular-nums">
@@ -747,7 +747,7 @@ export function TodoItemDetailView({
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-[11px] font-mono text-slate-400">
-                            #{idx + 1}
+                            #{item.sortOrder && item.sortOrder > 0 ? item.sortOrder : idx + 1}
                           </span>
                           <span className="font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">
                             {formatDisplayDate(displayDate, preferences.dateFormat)}

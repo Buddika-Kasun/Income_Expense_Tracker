@@ -31,6 +31,7 @@ import {
   findDebtRepaymentType,
   isAnyDebtType,
   isDebtIncomeType,
+  isDebtRepaymentType,
 } from '../shared/debt.ts';
 import {
   AdminFeedbackRow,
@@ -95,6 +96,170 @@ function sanitizeActiveMonthsList(raw: unknown): string[] | null {
     if (cleaned.length >= 120) break;
   }
   return cleaned;
+}
+
+type DbReader = Pick<typeof db, 'select'>;
+
+async function getNextCycleEntrySortOrder(
+  reader: DbReader,
+  userId: number,
+  cycleId: number,
+): Promise<number> {
+  const [row] = await reader
+    .select({ maxSort: sql<number>`COALESCE(MAX(${cycleEntries.sortOrder}), 0)` })
+    .from(cycleEntries)
+    .where(and(eq(cycleEntries.userId, userId), eq(cycleEntries.cycleId, cycleId)));
+  return Number(row?.maxSort || 0) + 1;
+}
+
+async function getNextTodoSortOrder(reader: DbReader, userId: number): Promise<number> {
+  const [row] = await reader
+    .select({ maxSort: sql<number>`COALESCE(MAX(${todoItems.sortOrder}), 0)` })
+    .from(todoItems)
+    .where(eq(todoItems.userId, userId));
+  return Number(row?.maxSort || 0) + 1;
+}
+
+async function getNextMatrixSortOrder(reader: DbReader, userId: number): Promise<number> {
+  const [row] = await reader
+    .select({ maxSort: sql<number>`COALESCE(MAX(${fixedMatrixItems.sortOrder}), 0)` })
+    .from(fixedMatrixItems)
+    .where(eq(fixedMatrixItems.userId, userId));
+  return Number(row?.maxSort || 0) + 1;
+}
+
+function sanitizeOrderedIds(raw: unknown, maxLen = 5000): number[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<number>();
+  const cleaned: number[] = [];
+  for (const v of raw) {
+    const id = parsePositiveInt(v);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    cleaned.push(id);
+    if (cleaned.length >= maxLen) break;
+  }
+  return cleaned;
+}
+
+function computeSlotPreservingOrder(
+  allOrderedIds: number[],
+  requestedIds: number[],
+): number[] {
+  const allSet = new Set(allOrderedIds);
+  const validRequested = requestedIds.filter((id) => allSet.has(id));
+  if (validRequested.length === 0) return allOrderedIds;
+  const reqSet = new Set(validRequested);
+  const result = [...allOrderedIds];
+  let cursor = 0;
+  for (let i = 0; i < result.length; i++) {
+    if (reqSet.has(result[i])) {
+      result[i] = validRequested[cursor++];
+    }
+  }
+  return result;
+}
+
+async function ensureRowOrdersForUser(userId: number): Promise<void> {
+  const [missingEntries, missingTodos, matrixRows] = await Promise.all([
+    db
+      .select({ id: cycleEntries.id })
+      .from(cycleEntries)
+      .where(and(eq(cycleEntries.userId, userId), sql`${cycleEntries.sortOrder} <= 0`))
+      .limit(1),
+    db
+      .select({ id: todoItems.id })
+      .from(todoItems)
+      .where(and(eq(todoItems.userId, userId), sql`${todoItems.sortOrder} <= 0`))
+      .limit(1),
+    db
+      .select({ id: fixedMatrixItems.id, sortOrder: fixedMatrixItems.sortOrder })
+      .from(fixedMatrixItems)
+      .where(eq(fixedMatrixItems.userId, userId))
+      .orderBy(asc(fixedMatrixItems.sortOrder), asc(fixedMatrixItems.id)),
+  ]);
+
+  if (missingEntries.length > 0) {
+    const allEntries = await db
+      .select({
+        id: cycleEntries.id,
+        cycleId: cycleEntries.cycleId,
+        sortOrder: cycleEntries.sortOrder,
+      })
+      .from(cycleEntries)
+      .where(eq(cycleEntries.userId, userId))
+      .orderBy(asc(cycleEntries.date), asc(cycleEntries.createdAt), asc(cycleEntries.id));
+
+    const byCycle = new Map<number, typeof allEntries>();
+    for (const e of allEntries) {
+      const list = byCycle.get(e.cycleId) || [];
+      list.push(e);
+      byCycle.set(e.cycleId, list);
+    }
+    const updates: Array<Promise<unknown>> = [];
+    for (const list of byCycle.values()) {
+      const sorted = [...list].sort((a, b) => {
+        const ao = a.sortOrder > 0 ? a.sortOrder : Number.MAX_SAFE_INTEGER;
+        const bo = b.sortOrder > 0 ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+        return ao - bo;
+      });
+      for (let i = 0; i < sorted.length; i++) {
+        const targetOrder = i + 1;
+        if (sorted[i].sortOrder !== targetOrder) {
+          updates.push(
+            db
+              .update(cycleEntries)
+              .set({ sortOrder: targetOrder })
+              .where(and(eq(cycleEntries.id, sorted[i].id), eq(cycleEntries.userId, userId))),
+          );
+        }
+      }
+    }
+    if (updates.length > 0) await Promise.all(updates);
+  }
+
+  if (missingTodos.length > 0) {
+    const allTodos = await db
+      .select({ id: todoItems.id, sortOrder: todoItems.sortOrder })
+      .from(todoItems)
+      .where(eq(todoItems.userId, userId))
+      .orderBy(asc(todoItems.plannedDate), asc(todoItems.id));
+
+    const sorted = [...allTodos].sort((a, b) => {
+      const ao = a.sortOrder > 0 ? a.sortOrder : Number.MAX_SAFE_INTEGER;
+      const bo = b.sortOrder > 0 ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+      return ao - bo;
+    });
+    const updates: Array<Promise<unknown>> = [];
+    for (let i = 0; i < sorted.length; i++) {
+      const targetOrder = i + 1;
+      if (sorted[i].sortOrder !== targetOrder) {
+        updates.push(
+          db
+            .update(todoItems)
+            .set({ sortOrder: targetOrder })
+            .where(and(eq(todoItems.id, sorted[i].id), eq(todoItems.userId, userId))),
+        );
+      }
+    }
+    if (updates.length > 0) await Promise.all(updates);
+  }
+
+  if (matrixRows.some((m) => m.sortOrder <= 0)) {
+    const updates: Array<Promise<unknown>> = [];
+    for (let i = 0; i < matrixRows.length; i++) {
+      const targetOrder = i + 1;
+      if (matrixRows[i].sortOrder !== targetOrder) {
+        updates.push(
+          db
+            .update(fixedMatrixItems)
+            .set({ sortOrder: targetOrder })
+            .where(and(eq(fixedMatrixItems.id, matrixRows[i].id), eq(fixedMatrixItems.userId, userId))),
+        );
+      }
+    }
+    if (updates.length > 0) await Promise.all(updates);
+  }
 }
 
 async function loadMatrixForUser(userId: number, activeMonths: string[]): Promise<MatrixPayload> {
@@ -420,7 +585,13 @@ async function syncRecurringTodosForUserCycles(userId: number): Promise<number> 
   }
 
   if (toInsert.length > 0) {
-    await db.insert(todoItems).values(toInsert);
+    let nextTodoSort = await getNextTodoSortOrder(db, userId);
+    await db.insert(todoItems).values(
+      toInsert.map((row) => ({
+        ...row,
+        sortOrder: nextTodoSort++,
+      })),
+    );
   }
   return toInsert.length;
 }
@@ -434,7 +605,7 @@ async function loadTodosForUser(userId: number): Promise<{
       .select()
       .from(todoItems)
       .where(eq(todoItems.userId, userId))
-      .orderBy(asc(todoItems.plannedDate), asc(todoItems.id)),
+      .orderBy(asc(todoItems.sortOrder), asc(todoItems.plannedDate), asc(todoItems.id)),
     db
       .select()
       .from(todoSchedules)
@@ -462,6 +633,7 @@ async function loadTodosForUser(userId: number): Promise<{
       isFrozen: r.isFrozen,
       ledgerEntryId: r.ledgerEntryId,
       sourceEntryId: r.sourceEntryId ?? null,
+      sortOrder: r.sortOrder,
       scheduleType: (sched?.scheduleType === 'REPEAT' ? 'REPEAT' : 'ONCE') as TodoScheduleType,
       frequency: (sched?.frequency as TodoFrequency | null) ?? null,
       customIntervalDays: sched?.customIntervalDays ?? null,
@@ -499,6 +671,7 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
     await Promise.all([
       syncRecurringTodosForUserCycles(workspaceUserId),
       ensureScopedPredefinedWidgets(workspaceUserId),
+      ensureRowOrdersForUser(workspaceUserId),
     ]);
 
     const [prefs, types, cycles, entries, widgets, plans, recentImportBatches, todoData] = await Promise.all([
@@ -517,7 +690,7 @@ apiRouter.get('/auth/me', async (req: AuthRequest, res) => {
         .select()
         .from(cycleEntries)
         .where(eq(cycleEntries.userId, workspaceUserId))
-        .orderBy(desc(cycleEntries.date), desc(cycleEntries.id)),
+        .orderBy(asc(cycleEntries.sortOrder), asc(cycleEntries.date), asc(cycleEntries.id)),
       db
         .select()
         .from(dashboardWidgets)
@@ -810,6 +983,23 @@ apiRouter.patch('/cycles/:id', async (req: AuthRequest, res) => {
       nextEnd = isValidIsoDate(endDate)
         ? endDate.trim()
         : existing.endDate || nextExpected;
+      if (nextEnd && (nextEnd !== existing.endDate || existing.status !== 'CLOSED')) {
+        const [latestEntryRow] = await db
+          .select({ maxDate: sql<string | null>`MAX(${cycleEntries.date})` })
+          .from(cycleEntries)
+          .where(and(eq(cycleEntries.userId, userId), eq(cycleEntries.cycleId, cycleId)));
+        const lastRecordDate = latestEntryRow?.maxDate || null;
+        const minAllowedCloseDate =
+          lastRecordDate && lastRecordDate > nextStart ? lastRecordDate : nextStart;
+        if (nextEnd < minAllowedCloseDate) {
+          return res.status(400).json({
+            error:
+              lastRecordDate && lastRecordDate >= nextStart
+                ? `Closing date (${nextEnd}) cannot be earlier than the last record date (${lastRecordDate}).`
+                : `Closing date (${nextEnd}) cannot be earlier than the cycle start date (${nextStart}).`,
+          });
+        }
+      }
       if (expectedEnd === undefined && nextEnd) {
         nextExpected = nextEnd;
       }
@@ -866,10 +1056,32 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
       return res.status(404).json({ error: 'Billing cycle not found' });
     }
 
+    if (endDate !== undefined && endDate !== null && endDate !== '' && !isValidIsoDate(endDate)) {
+      return res.status(400).json({ error: 'Valid closing date (YYYY-MM-DD) is required.' });
+    }
+
     const prefs = await getUserPrefs(userId);
     const closeDate = isValidIsoDate(endDate)
       ? endDate.trim()
       : getTodayIsoInTimezone(prefs.timezone);
+
+    const [latestEntryRow] = await db
+      .select({ maxDate: sql<string | null>`MAX(${cycleEntries.date})` })
+      .from(cycleEntries)
+      .where(and(eq(cycleEntries.userId, userId), eq(cycleEntries.cycleId, cycleId)));
+    const lastRecordDate = latestEntryRow?.maxDate || null;
+    const minAllowedCloseDate =
+      lastRecordDate && lastRecordDate > existing[0].startDate
+        ? lastRecordDate
+        : existing[0].startDate;
+    if (closeDate < minAllowedCloseDate) {
+      return res.status(400).json({
+        error:
+          lastRecordDate && lastRecordDate >= existing[0].startDate
+            ? `Closing date (${closeDate}) cannot be earlier than the last record date (${lastRecordDate}).`
+            : `Closing date (${closeDate}) cannot be earlier than the cycle start date (${existing[0].startDate}).`,
+      });
+    }
 
     const resolvedAction: 'CARRY_FORWARD' | 'SAVING' | 'NONE' =
       closingAction === 'SAVING' || closingAction === 'CARRY_FORWARD' || closingAction === 'NONE'
@@ -957,6 +1169,7 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
             targetSavingType = createdType;
           }
 
+          const nextClosingSort = await getNextCycleEntrySortOrder(tx, userId, cycleId);
           await tx.insert(cycleEntries).values({
             userId,
             cycleId,
@@ -966,6 +1179,7 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
             name: 'Cycle Closing Savings',
             value: roundedSaving,
             note: `Saved remaining balance on close of ${updatedClosedTitle}`.slice(0, 400),
+            sortOrder: nextClosingSort,
           });
         }
       }
@@ -991,6 +1205,7 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
           targetCarryType = createdCarryType;
         }
 
+        const nextCarrySort = await getNextCycleEntrySortOrder(tx, userId, cycleId);
         await tx.insert(cycleEntries).values({
           userId,
           cycleId,
@@ -1000,6 +1215,7 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
           name: 'Carry Forward to Next Cycle',
           value: roundedRollover,
           note: `Carried forward from ${updatedClosedTitle} to ${cleanNextTitle}`.slice(0, 400),
+          sortOrder: nextCarrySort,
         });
       }
 
@@ -1009,6 +1225,7 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
           title: updatedClosedTitle,
           status: 'CLOSED',
           endDate: closeDate,
+          expectedEnd: closeDate,
         })
         .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, userId)))
         .returning();
@@ -1045,6 +1262,7 @@ apiRouter.patch('/cycles/:id/close', async (req: AuthRequest, res) => {
               name: 'Previous Cycle Rollover',
               value: roundedRollover,
               note: `Carried forward from ${updatedClosedTitle}`.slice(0, 400),
+              sortOrder: 1,
             });
           }
         }
@@ -1076,23 +1294,110 @@ apiRouter.delete('/cycles/:id', async (req: AuthRequest, res) => {
     if (!existingCycle) return res.status(404).json({ error: 'Cycle not found' });
 
     const deleted = await db.transaction(async (tx) => {
-      const cycleTodoRows = await tx
-        .select({ id: todoItems.id, ledgerEntryId: todoItems.ledgerEntryId })
-        .from(todoItems)
-        .where(and(eq(todoItems.cycleId, cycleId), eq(todoItems.userId, userId)));
+      const [cycleTodoRows, cycleEntryRows, userTypeRows] = await Promise.all([
+        tx
+          .select({
+            id: todoItems.id,
+            typeId: todoItems.typeId,
+            isPaid: todoItems.isPaid,
+            ledgerEntryId: todoItems.ledgerEntryId,
+            sourceEntryId: todoItems.sourceEntryId,
+          })
+          .from(todoItems)
+          .where(and(eq(todoItems.cycleId, cycleId), eq(todoItems.userId, userId))),
+        tx
+          .select({ id: cycleEntries.id })
+          .from(cycleEntries)
+          .where(and(eq(cycleEntries.cycleId, cycleId), eq(cycleEntries.userId, userId))),
+        tx.select().from(customTypes).where(eq(customTypes.userId, userId)),
+      ]);
 
-      const linkedEntryIds = cycleTodoRows
-        .map((r) => r.ledgerEntryId)
-        .filter((id): id is number => typeof id === 'number' && id > 0);
+      const cycleEntryIdSet = new Set(cycleEntryRows.map((r) => r.id));
+      const typeMap = new Map(userTypeRows.map((t) => [t.id, t]));
 
-      await tx
-        .delete(todoItems)
-        .where(and(eq(todoItems.cycleId, cycleId), eq(todoItems.userId, userId)));
+      const sourceIds = Array.from(
+        new Set(
+          cycleTodoRows
+            .map((r) => r.sourceEntryId)
+            .filter((id): id is number => typeof id === 'number' && id > 0),
+        ),
+      );
+      const sourceEntryCycleMap = new Map<number, number>();
+      if (sourceIds.length > 0) {
+        const sourceRows = await tx
+          .select({ id: cycleEntries.id, cycleId: cycleEntries.cycleId })
+          .from(cycleEntries)
+          .where(and(eq(cycleEntries.userId, userId), inArray(cycleEntries.id, sourceIds)));
+        for (const s of sourceRows) {
+          sourceEntryCycleMap.set(s.id, s.cycleId);
+        }
+      }
 
-      if (linkedEntryIds.length > 0) {
+      const preserveResetPaidIds: number[] = [];
+      const preserveDetachOnlyIds: number[] = [];
+      const deleteTodoIds: number[] = [];
+      const deleteLinkedEntryIds: number[] = [];
+
+      for (const todo of cycleTodoRows) {
+        const hasSurvivingSourceEntry =
+          todo.sourceEntryId !== null &&
+          sourceEntryCycleMap.has(todo.sourceEntryId) &&
+          sourceEntryCycleMap.get(todo.sourceEntryId) !== cycleId;
+        const isUnpaidStandaloneDebt =
+          todo.sourceEntryId === null &&
+          !todo.isPaid &&
+          isDebtRepaymentType(typeMap.get(todo.typeId));
+
+        if (hasSurvivingSourceEntry || isUnpaidStandaloneDebt) {
+          if (todo.ledgerEntryId !== null && cycleEntryIdSet.has(todo.ledgerEntryId)) {
+            preserveResetPaidIds.push(todo.id);
+          } else {
+            preserveDetachOnlyIds.push(todo.id);
+          }
+        } else {
+          deleteTodoIds.push(todo.id);
+          if (todo.ledgerEntryId !== null && cycleEntryIdSet.has(todo.ledgerEntryId)) {
+            deleteLinkedEntryIds.push(todo.ledgerEntryId);
+          }
+        }
+      }
+
+      if (preserveResetPaidIds.length > 0) {
+        await tx
+          .update(todoItems)
+          .set({
+            cycleId: null,
+            isPaid: false,
+            actualDate: null,
+            actualAmount: null,
+            ledgerEntryId: null,
+          })
+          .where(and(eq(todoItems.userId, userId), inArray(todoItems.id, preserveResetPaidIds)));
+      }
+
+      if (preserveDetachOnlyIds.length > 0) {
+        await tx
+          .update(todoItems)
+          .set({ cycleId: null })
+          .where(and(eq(todoItems.userId, userId), inArray(todoItems.id, preserveDetachOnlyIds)));
+      }
+
+      if (deleteTodoIds.length > 0) {
+        await tx
+          .delete(todoItems)
+          .where(and(eq(todoItems.userId, userId), inArray(todoItems.id, deleteTodoIds)));
+      }
+
+      if (deleteLinkedEntryIds.length > 0) {
         await tx
           .delete(cycleEntries)
-          .where(and(eq(cycleEntries.userId, userId), inArray(cycleEntries.id, linkedEntryIds)));
+          .where(
+            and(
+              eq(cycleEntries.userId, userId),
+              eq(cycleEntries.cycleId, cycleId),
+              inArray(cycleEntries.id, deleteLinkedEntryIds),
+            ),
+          );
       }
 
       return tx
@@ -1102,6 +1407,7 @@ apiRouter.delete('/cycles/:id', async (req: AuthRequest, res) => {
     });
 
     if (!deleted[0]) return res.status(404).json({ error: 'Cycle not found' });
+    await syncRecurringTodosForUserCycles(userId);
     res.json({ ok: true });
   } catch (error) {
     console.error('Delete cycle error:', error);
@@ -1222,6 +1528,7 @@ apiRouter.post('/cycles/:id/entries', async (req: AuthRequest, res) => {
     }
 
     const { created, scheduledTodo } = await db.transaction(async (tx) => {
+      const nextEntrySort = await getNextCycleEntrySortOrder(tx, userId, cycleId);
       const [entry] = await tx
         .insert(cycleEntries)
         .values({
@@ -1233,6 +1540,7 @@ apiRouter.post('/cycles/:id/entries', async (req: AuthRequest, res) => {
           name: cleanName,
           value: numVal,
           note: cleanNote,
+          sortOrder: nextEntrySort,
         })
         .returning();
 
@@ -1245,6 +1553,7 @@ apiRouter.post('/cycles/:id/entries', async (req: AuthRequest, res) => {
         const repayDesc = cleanNote
           ? `Debt repayment (${cleanDate}) · ${cleanNote}`.slice(0, 400)
           : `Debt repayment for ${cleanName} (borrowed ${cleanDate})`.slice(0, 400);
+        const nextTodoSort = await getNextTodoSortOrder(tx, userId);
 
         const [insertedTodo] = await tx
           .insert(todoItems)
@@ -1263,6 +1572,7 @@ apiRouter.post('/cycles/:id/entries', async (req: AuthRequest, res) => {
             isFrozen: repayFrozen !== false,
             ledgerEntryId: null,
             sourceEntryId: entry.id,
+            sortOrder: nextTodoSort,
           })
           .returning();
         todo = insertedTodo;
@@ -1465,6 +1775,7 @@ apiRouter.patch('/entries/:entryId', async (req: AuthRequest, res) => {
             typeof repayTitle === 'string' && repayTitle.trim()
               ? repayTitle.trim().slice(0, 120)
               : defaultNewRepayName;
+          const nextTodoSort = await getNextTodoSortOrder(tx, userId);
           const [insertedTodo] = await tx
             .insert(todoItems)
             .values({
@@ -1482,6 +1793,7 @@ apiRouter.patch('/entries/:entryId', async (req: AuthRequest, res) => {
               isFrozen: repayFrozen !== false,
               ledgerEntryId: null,
               sourceEntryId: row.id,
+              sortOrder: nextTodoSort,
             })
             .returning();
           if (insertedTodo) syncedTodos.push(insertedTodo);
@@ -1580,6 +1892,59 @@ apiRouter.post('/entries/bulk-delete', async (req: AuthRequest, res) => {
   }
 });
 
+apiRouter.patch('/cycles/:id/entries/reorder', async (req: AuthRequest, res) => {
+  try {
+    const cycleId = parsePositiveInt(req.params.id);
+    if (!cycleId) {
+      return res.status(400).json({ error: 'Invalid cycle ID' });
+    }
+    const userId = getWorkspaceUserId(req);
+    const orderedIds = sanitizeOrderedIds(req.body?.entryIds);
+    if (orderedIds.length === 0) {
+      return res.status(400).json({ error: 'Valid entryIds array is required.' });
+    }
+
+    const [cycleRow] = await db
+      .select({ id: billingCycles.id })
+      .from(billingCycles)
+      .where(and(eq(billingCycles.id, cycleId), eq(billingCycles.userId, userId)));
+    if (!cycleRow) return res.status(404).json({ error: 'Cycle not found' });
+
+    await db.transaction(async (tx) => {
+      const existing = await tx
+        .select({ id: cycleEntries.id })
+        .from(cycleEntries)
+        .where(and(eq(cycleEntries.userId, userId), eq(cycleEntries.cycleId, cycleId)))
+        .orderBy(asc(cycleEntries.sortOrder), asc(cycleEntries.date), asc(cycleEntries.id));
+
+      const finalOrder = computeSlotPreservingOrder(
+        existing.map((e) => e.id),
+        orderedIds,
+      );
+
+      await Promise.all(
+        finalOrder.map((id, idx) =>
+          tx
+            .update(cycleEntries)
+            .set({ sortOrder: idx + 1 })
+            .where(
+              and(
+                eq(cycleEntries.id, id),
+                eq(cycleEntries.userId, userId),
+                eq(cycleEntries.cycleId, cycleId),
+              ),
+            ),
+        ),
+      );
+    });
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Reorder entries error:', error);
+    res.status(500).json({ error: 'Failed to save entry row order' });
+  }
+});
+
 // Bulk Sheet Import (entries or To-Do matrix) with undo batch recording
 apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
   try {
@@ -1660,10 +2025,14 @@ apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
         let checkoffIds: number[] = [];
 
         if (itemsToInsert.length > 0) {
+          const nextMatrixSort = await getNextMatrixSortOrder(tx, userId);
           const insertedItems = await tx
             .insert(fixedMatrixItems)
             .values(
-              itemsToInsert.map(({ checks: _c, ...rest }) => rest),
+              itemsToInsert.map(({ checks: _c, ...rest }, idx) => ({
+                ...rest,
+                sortOrder: nextMatrixSort + idx,
+              })),
             )
             .returning({ id: fixedMatrixItems.id });
           itemIds = insertedItems.map((it) => it.id);
@@ -1791,9 +2160,15 @@ apiRouter.post('/import/sheet', async (req: AuthRequest, res) => {
       let batchPayload = null;
       if (toInsert.length > 0) {
         const result = await db.transaction(async (tx) => {
+          const nextEntrySort = await getNextCycleEntrySortOrder(tx, userId, cycleRow.id);
           const inserted = await tx
             .insert(cycleEntries)
-            .values(toInsert)
+            .values(
+              toInsert.map((item, idx) => ({
+                ...item,
+                sortOrder: nextEntrySort + idx,
+              })),
+            )
             .returning({ id: cycleEntries.id });
           const ids = inserted.map((x) => x.id);
 
@@ -1992,10 +2367,7 @@ apiRouter.post('/matrix', async (req: AuthRequest, res) => {
       .where(and(eq(customTypes.id, cleanTypeId), eq(customTypes.userId, userId)));
     if (!typeRow) return res.status(400).json({ error: 'Type not found' });
 
-    const existing = await db
-      .select({ id: fixedMatrixItems.id })
-      .from(fixedMatrixItems)
-      .where(eq(fixedMatrixItems.userId, userId));
+    const nextMatrixSort = await getNextMatrixSortOrder(db, userId);
 
     const [created] = await db
       .insert(fixedMatrixItems)
@@ -2005,7 +2377,7 @@ apiRouter.post('/matrix', async (req: AuthRequest, res) => {
         name: cleanName,
         plannedValue: numVal,
         isActive: true,
-        sortOrder: existing.length + 1,
+        sortOrder: nextMatrixSort,
       })
       .returning();
 
@@ -2013,6 +2385,43 @@ apiRouter.post('/matrix', async (req: AuthRequest, res) => {
   } catch (error) {
     console.error('Create matrix item error:', error);
     res.status(500).json({ error: 'Failed to add matrix item' });
+  }
+});
+
+apiRouter.patch('/matrix/reorder', async (req: AuthRequest, res) => {
+  try {
+    const userId = getWorkspaceUserId(req);
+    const orderedIds = sanitizeOrderedIds(req.body?.itemIds);
+    if (orderedIds.length === 0) {
+      return res.status(400).json({ error: 'Valid itemIds array is required.' });
+    }
+
+    await db.transaction(async (tx) => {
+      const existing = await tx
+        .select({ id: fixedMatrixItems.id })
+        .from(fixedMatrixItems)
+        .where(eq(fixedMatrixItems.userId, userId))
+        .orderBy(asc(fixedMatrixItems.sortOrder), asc(fixedMatrixItems.id));
+
+      const finalOrder = computeSlotPreservingOrder(
+        existing.map((m) => m.id),
+        orderedIds,
+      );
+
+      await Promise.all(
+        finalOrder.map((id, idx) =>
+          tx
+            .update(fixedMatrixItems)
+            .set({ sortOrder: idx + 1 })
+            .where(and(eq(fixedMatrixItems.id, id), eq(fixedMatrixItems.userId, userId))),
+        ),
+      );
+    });
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Reorder matrix error:', error);
+    res.status(500).json({ error: 'Failed to save matrix row order' });
   }
 });
 
@@ -3020,7 +3429,7 @@ apiRouter.get('/admin/users/:userId/details', requireAdmin, async (req: AuthRequ
         .select()
         .from(cycleEntries)
         .where(eq(cycleEntries.userId, targetUserId))
-        .orderBy(desc(cycleEntries.date), desc(cycleEntries.id)),
+        .orderBy(asc(cycleEntries.sortOrder), desc(cycleEntries.date), desc(cycleEntries.id)),
       db
         .select()
         .from(financialPlans)
@@ -3413,6 +3822,7 @@ apiRouter.post('/dev/seed-yoy', requireDev, async (req: AuthRequest, res) => {
           name: 'Historical Payroll (Test)',
           value: tpl.income,
           note: 'Dev YoY test seed',
+          sortOrder: 1,
         },
         {
           userId: targetUserId,
@@ -3423,6 +3833,7 @@ apiRouter.post('/dev/seed-yoy', requireDev, async (req: AuthRequest, res) => {
           name: 'Historical Savings (Test)',
           value: tpl.savings,
           note: 'Dev YoY test seed',
+          sortOrder: 2,
         },
         {
           userId: targetUserId,
@@ -3433,6 +3844,7 @@ apiRouter.post('/dev/seed-yoy', requireDev, async (req: AuthRequest, res) => {
           name: 'Historical Groceries (Test)',
           value: tpl.food,
           note: 'Dev YoY test seed',
+          sortOrder: 3,
         },
         {
           userId: targetUserId,
@@ -3443,6 +3855,7 @@ apiRouter.post('/dev/seed-yoy', requireDev, async (req: AuthRequest, res) => {
           name: 'Historical Utilities (Test)',
           value: tpl.housing,
           note: 'Dev YoY test seed',
+          sortOrder: 4,
         },
       ]);
       createdCycles++;
@@ -3806,6 +4219,7 @@ apiRouter.post('/todos', async (req: AuthRequest, res) => {
 
     if (mode === 'ONCE') {
       const covering = findCoveringCycle(userCycles, cleanPlannedDate);
+      const nextTodoSort = await getNextTodoSortOrder(db, userId);
 
       const [created] = await db
         .insert(todoItems)
@@ -3823,6 +4237,7 @@ apiRouter.post('/todos', async (req: AuthRequest, res) => {
           isPaid: false,
           isFrozen: cleanFrozen,
           ledgerEntryId: null,
+          sortOrder: nextTodoSort,
         })
         .returning();
 
@@ -3876,6 +4291,43 @@ apiRouter.post('/todos', async (req: AuthRequest, res) => {
   } catch (error) {
     console.error('Create todo error:', error);
     res.status(500).json({ error: 'Failed to create To-Do item' });
+  }
+});
+
+apiRouter.patch('/todos/reorder', async (req: AuthRequest, res) => {
+  try {
+    const userId = getWorkspaceUserId(req);
+    const orderedIds = sanitizeOrderedIds(req.body?.todoIds);
+    if (orderedIds.length === 0) {
+      return res.status(400).json({ error: 'Valid todoIds array is required.' });
+    }
+
+    await db.transaction(async (tx) => {
+      const existing = await tx
+        .select({ id: todoItems.id })
+        .from(todoItems)
+        .where(eq(todoItems.userId, userId))
+        .orderBy(asc(todoItems.sortOrder), asc(todoItems.plannedDate), asc(todoItems.id));
+
+      const finalOrder = computeSlotPreservingOrder(
+        existing.map((t) => t.id),
+        orderedIds,
+      );
+
+      await Promise.all(
+        finalOrder.map((id, idx) =>
+          tx
+            .update(todoItems)
+            .set({ sortOrder: idx + 1 })
+            .where(and(eq(todoItems.id, id), eq(todoItems.userId, userId))),
+        ),
+      );
+    });
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Reorder todos error:', error);
+    res.status(500).json({ error: 'Failed to save To-Do row order' });
   }
 });
 
@@ -4297,6 +4749,7 @@ apiRouter.patch('/todos/:id/pay', async (req: AuthRequest, res) => {
     }
 
     if (!ledgerEntryId) {
+      const nextEntrySort = await getNextCycleEntrySortOrder(db, userId, targetCycle.id);
       const [insertedEntry] = await db
         .insert(cycleEntries)
         .values({
@@ -4308,6 +4761,7 @@ apiRouter.patch('/todos/:id/pay', async (req: AuthRequest, res) => {
           name: existing.name,
           value: resolvedActualAmount,
           note: noteText,
+          sortOrder: nextEntrySort,
         })
         .returning({ id: cycleEntries.id });
       ledgerEntryId = insertedEntry.id;

@@ -2,6 +2,9 @@ import { AnimatePresence, motion } from "motion/react";
 import { CARD_HOVER, FINPULSE_EASE } from "../lib/motion";
 import {
   Archive,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   CalendarPlus,
   Check,
   ExternalLink,
@@ -9,6 +12,7 @@ import {
   Plus,
   PlusCircle,
   RotateCcw,
+  Save,
   Trash2,
   Upload,
   X,
@@ -55,6 +59,7 @@ interface MatrixViewProps {
   ) => Promise<void>;
   onDeleteItem: (itemId: number) => Promise<void>;
   onBulkDeleteItems: (itemIds: number[]) => Promise<void>;
+  onReorderItems?: (itemIds: number[]) => Promise<void>;
   onOpenImporter: () => void;
   onOpenItemDetail: (itemId: number) => void;
   latestImportBatch?: ImportBatchItem | null;
@@ -95,6 +100,7 @@ export function MatrixView({
   onUpdateItem,
   onDeleteItem,
   onBulkDeleteItems,
+  onReorderItems,
   onOpenImporter,
   onOpenItemDetail,
   latestImportBatch,
@@ -146,6 +152,7 @@ export function MatrixView({
 
   const matrixAccessors = useMemo(() => {
     const map: Record<string, (row: MatrixRowItem) => SortValue> = {
+      sortOrder: (r) => r.sortOrder ?? 0,
       name: (r) => r.name,
       plannedValue: (r) => r.plannedValue,
       rowTotalPaid: (r) => r.rowTotalPaid,
@@ -167,7 +174,94 @@ export function MatrixView({
     sortKey: matrixSortKey,
     sortDir: matrixSortDir,
     toggleSort: toggleMatrixSort,
-  } = useTableSort(visibleItems, matrixAccessors);
+    resetSort: resetMatrixSort,
+  } = useTableSort(visibleItems, matrixAccessors, "sortOrder", "asc");
+
+  const [reorderingMatrix, setReorderingMatrix] = useState(false);
+  const [draftItemIds, setDraftItemIds] = useState<number[] | null>(null);
+  const [savingMatrixOrder, setSavingMatrixOrder] = useState(false);
+  const [matrixOrderError, setMatrixOrderError] = useState<string | null>(null);
+  const matrixReorderInFlightRef = useRef(false);
+
+  const displayedItems = useMemo(() => {
+    if (!reorderingMatrix || !draftItemIds) return sortedItems;
+    const byId = new Map(sortedItems.map((i) => [i.id, i]));
+    const ordered: MatrixRowItem[] = [];
+    const seen = new Set<number>();
+    for (const id of draftItemIds) {
+      const found = byId.get(id);
+      if (found) {
+        ordered.push(found);
+        seen.add(id);
+      }
+    }
+    for (const item of sortedItems) {
+      if (!seen.has(item.id)) ordered.push(item);
+    }
+    return ordered;
+  }, [reorderingMatrix, draftItemIds, sortedItems]);
+
+  const savedMatrixOrderIds = useMemo(
+    () =>
+      [...visibleItems]
+        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id - b.id)
+        .map((i) => i.id),
+    [visibleItems],
+  );
+
+  const matrixOrderChanged = useMemo(
+    () =>
+      displayedItems.length > 1 &&
+      displayedItems.some((item, idx) => item.id !== savedMatrixOrderIds[idx]),
+    [displayedItems, savedMatrixOrderIds],
+  );
+
+  const startMatrixReorder = () => {
+    setMatrixOrderError(null);
+    setDraftItemIds(displayedItems.map((i) => i.id));
+    setReorderingMatrix(true);
+  };
+
+  const cancelMatrixReorder = () => {
+    setReorderingMatrix(false);
+    setDraftItemIds(null);
+  };
+
+  const moveMatrixDraft = (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= displayedItems.length) return;
+    const ids = displayedItems.map((i) => i.id);
+    const [moved] = ids.splice(index, 1);
+    ids.splice(nextIdx, 0, moved);
+    setDraftItemIds(ids);
+  };
+
+  const handleSaveMatrixOrder = async () => {
+    if (
+      !onReorderItems ||
+      matrixReorderInFlightRef.current ||
+      savingMatrixOrder ||
+      displayedItems.length === 0
+    ) {
+      return;
+    }
+    matrixReorderInFlightRef.current = true;
+    setSavingMatrixOrder(true);
+    setMatrixOrderError(null);
+    try {
+      await onReorderItems(displayedItems.map((i) => i.id));
+      setReorderingMatrix(false);
+      setDraftItemIds(null);
+      resetMatrixSort("sortOrder", "asc");
+    } catch (err: unknown) {
+      setMatrixOrderError(
+        err instanceof Error ? err.message : "Failed to save matrix row order",
+      );
+    } finally {
+      matrixReorderInFlightRef.current = false;
+      setSavingMatrixOrder(false);
+    }
+  };
 
   const latestMonth = sortedMonths[sortedMonths.length - 1];
   const latestPaid = latestMonth ? matrix.monthlyTotals[latestMonth] || 0 : 0;
@@ -482,6 +576,37 @@ export function MatrixView({
             }}
           />
 
+          {onReorderItems && displayedItems.length > 1 && (
+            <>
+              {matrixOrderChanged && (
+                <button
+                  type="button"
+                  disabled={savingMatrixOrder}
+                  onClick={() => void handleSaveMatrixOrder()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-500/25 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingMatrixOrder ? "Saving Order..." : "Save Row Order"}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={savingMatrixOrder}
+                onClick={() =>
+                  reorderingMatrix ? cancelMatrixReorder() : startMatrixReorder()
+                }
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                  reorderingMatrix
+                    ? "border-amber-400/60 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200"
+                    : "border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                }`}
+              >
+                <ArrowUpDown className="w-3.5 h-3.5" />
+                <span>{reorderingMatrix ? "Cancel Reorder" : "Reorder"}</span>
+              </button>
+            </>
+          )}
+
           <button
             type="button"
             onClick={() => setAddOpen(true)}
@@ -567,6 +692,19 @@ export function MatrixView({
 
       {/* Interactive Matrix Section (Month Toggle + Desktop/Mobile Grids) */}
       <div data-tour="matrix-grid" className="space-y-4">
+        {matrixOrderError && (
+          <div className="p-3 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
+            <span>{matrixOrderError}</span>
+            <button
+              type="button"
+              onClick={() => setMatrixOrderError(null)}
+              aria-label="Dismiss error"
+              className="p-0.5 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         {/* Month visibility toggle */}
         {sortedMonths.length > 3 && (
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -636,13 +774,24 @@ export function MatrixView({
                   className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer"
                 />
               </th>
-              <th className="py-3 px-2 font-medium w-10">#</th>
+              <th className="py-3 px-2 font-medium w-16 whitespace-nowrap">
+                <SortButton
+                  label={`# (${displayedItems.length})`}
+                  active={matrixSortKey === "sortOrder"}
+                  direction={matrixSortDir}
+                  onClick={() => {
+                    if (!reorderingMatrix) toggleMatrixSort("sortOrder");
+                  }}
+                />
+              </th>
               <th className="py-3 px-4 font-medium">
                 <SortButton
                   label="Fixed Obligation"
                   active={matrixSortKey === "name"}
                   direction={matrixSortDir}
-                  onClick={() => toggleMatrixSort("name")}
+                  onClick={() => {
+                    if (!reorderingMatrix) toggleMatrixSort("name");
+                  }}
                 />
               </th>
               <th className="py-3 px-4 font-medium text-right">
@@ -651,7 +800,9 @@ export function MatrixView({
                   align="right"
                   active={matrixSortKey === "plannedValue"}
                   direction={matrixSortDir}
-                  onClick={() => toggleMatrixSort("plannedValue")}
+                  onClick={() => {
+                    if (!reorderingMatrix) toggleMatrixSort("plannedValue");
+                  }}
                 />
               </th>
               {visibleMonths.map((m) => (
@@ -668,7 +819,9 @@ export function MatrixView({
                       align="center"
                       active={matrixSortKey === `month:${m}`}
                       direction={matrixSortDir}
-                      onClick={() => toggleMatrixSort(`month:${m}`)}
+                      onClick={() => {
+                        if (!reorderingMatrix) toggleMatrixSort(`month:${m}`);
+                      }}
                     />
                     <button
                       type="button"
@@ -689,16 +842,20 @@ export function MatrixView({
                   align="right"
                   active={matrixSortKey === "rowTotalPaid"}
                   direction={matrixSortDir}
-                  onClick={() => toggleMatrixSort("rowTotalPaid")}
+                  onClick={() => {
+                    if (!reorderingMatrix) toggleMatrixSort("rowTotalPaid");
+                  }}
                 />
               </th>
               <th className="py-3 px-4 font-medium text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
-            {sortedItems.map((item, idx) => {
+            {displayedItems.map((item, idx) => {
               const t = typeMap.get(item.typeId);
               const isSelected = selectedItemSet.has(item.id);
+              const savedRowNo =
+                item.sortOrder && item.sortOrder > 0 ? item.sortOrder : idx + 1;
               return (
                 <tr
                   key={item.id}
@@ -718,7 +875,13 @@ export function MatrixView({
                     />
                   </td>
                   <td className="py-3 px-2 font-mono text-xs tabular-nums text-slate-400">
-                    {idx + 1}
+                    {reorderingMatrix ? (
+                      <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                        {idx + 1}
+                      </span>
+                    ) : (
+                      savedRowNo
+                    )}
                   </td>
                   <td className="py-3 px-4">
                     <button
@@ -850,32 +1013,55 @@ export function MatrixView({
                   </td>
 
                   <td className="py-3 px-4 text-right whitespace-nowrap">
-                    <div className="inline-flex items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={busyItemIds.has(item.id)}
-                        onClick={() => handleConfirmToggleArchive(item)}
-                        title={item.isActive ? "Archive item" : "Restore item"}
-                        aria-label={
-                          item.isActive
-                            ? `Archive ${item.name}`
-                            : `Restore ${item.name}`
-                        }
-                        className="p-1.5 rounded-md text-slate-500 hover:text-amber-500 cursor-pointer disabled:opacity-40"
-                      >
-                        <Archive className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyItemIds.has(item.id)}
-                        onClick={() => handleConfirmDeleteItem(item)}
-                        title="Delete item"
-                        aria-label={`Delete ${item.name}`}
-                        className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-40"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                    {reorderingMatrix ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={idx === 0 || savingMatrixOrder}
+                          onClick={() => moveMatrixDraft(idx, -1)}
+                          aria-label={`Move ${item.name} up`}
+                          className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-35"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === displayedItems.length - 1 || savingMatrixOrder}
+                          onClick={() => moveMatrixDraft(idx, 1)}
+                          aria-label={`Move ${item.name} down`}
+                          className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-35"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={busyItemIds.has(item.id)}
+                          onClick={() => handleConfirmToggleArchive(item)}
+                          title={item.isActive ? "Archive item" : "Restore item"}
+                          aria-label={
+                            item.isActive
+                              ? `Archive ${item.name}`
+                              : `Restore ${item.name}`
+                          }
+                          className="p-1.5 rounded-md text-slate-500 hover:text-amber-500 cursor-pointer disabled:opacity-40"
+                        >
+                          <Archive className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyItemIds.has(item.id)}
+                          onClick={() => handleConfirmDeleteItem(item)}
+                          title="Delete item"
+                          aria-label={`Delete ${item.name}`}
+                          className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </td>
                 </tr>
               );
@@ -908,7 +1094,7 @@ export function MatrixView({
 
       {/* Mobile Card-Based Matrix */}
       <div className="md:hidden space-y-3">
-        {sortedItems.length > 0 && (
+        {displayedItems.length > 0 && (
           <div className="px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 no-print">
             <label className="inline-flex items-center gap-2 cursor-pointer">
               <input
@@ -917,14 +1103,16 @@ export function MatrixView({
                 onChange={toggleSelectAllItems}
                 className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer"
               />
-              <span>Select all ({sortedItems.length})</span>
+              <span>Select all ({displayedItems.length})</span>
             </label>
-            <span className="font-mono text-[11px]">#1–{sortedItems.length}</span>
+            <span className="font-mono text-[11px]">{displayedItems.length} rows</span>
           </div>
         )}
-        {sortedItems.map((item, idx) => {
+        {displayedItems.map((item, idx) => {
           const t = typeMap.get(item.typeId);
           const isSelected = selectedItemSet.has(item.id);
+          const savedRowNo =
+            item.sortOrder && item.sortOrder > 0 ? item.sortOrder : idx + 1;
           return (
             <div
               key={item.id}
@@ -949,8 +1137,8 @@ export function MatrixView({
                     className="min-w-0 text-left cursor-pointer group"
                   >
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-[11px] tabular-nums text-slate-400 shrink-0">
-                        #{idx + 1}
+                      <span className={`font-mono text-[11px] tabular-nums shrink-0 ${reorderingMatrix ? "font-semibold text-emerald-600 dark:text-emerald-400" : "text-slate-400"}`}>
+                        #{reorderingMatrix ? idx + 1 : savedRowNo}
                       </span>
                       <span
                         className="w-2.5 h-2.5 rounded-sm shrink-0"
@@ -970,55 +1158,80 @@ export function MatrixView({
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    disabled={busyItemIds.has(item.id)}
-                    title="Edit amount for latest month"
-                    aria-label={`Edit amount for ${item.name}`}
-                    onClick={() => {
-                      const monthKey =
-                        sortedMonths[sortedMonths.length - 1] ?? "";
-                      if (!monthKey) return;
-                      const cell = item.checkoffs[monthKey];
-                      setCellEditor({
-                        item,
-                        monthKey,
-                        isPaid: cell?.isPaid || false,
-                        actualStr:
-                          cell?.actualAmount !== null &&
-                          cell?.actualAmount !== undefined
-                            ? String(cell.actualAmount)
-                            : String(item.plannedValue),
-                      });
-                    }}
-                    className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-40"
-                  >
-                    <PenLine className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyItemIds.has(item.id)}
-                    title={item.isActive ? "Archive item" : "Restore item"}
-                    aria-label={
-                      item.isActive
-                        ? `Archive ${item.name}`
-                        : `Restore ${item.name}`
-                    }
-                    onClick={() => handleConfirmToggleArchive(item)}
-                    className="p-1.5 rounded-md text-slate-500 hover:text-amber-500 cursor-pointer disabled:opacity-40"
-                  >
-                    <Archive className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyItemIds.has(item.id)}
-                    title="Delete item"
-                    aria-label={`Delete ${item.name}`}
-                    onClick={() => handleConfirmDeleteItem(item)}
-                    className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-40"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {reorderingMatrix ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={idx === 0 || savingMatrixOrder}
+                        onClick={() => moveMatrixDraft(idx, -1)}
+                        aria-label={`Move ${item.name} up`}
+                        className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer disabled:opacity-35"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === displayedItems.length - 1 || savingMatrixOrder}
+                        onClick={() => moveMatrixDraft(idx, 1)}
+                        aria-label={`Move ${item.name} down`}
+                        className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer disabled:opacity-35"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busyItemIds.has(item.id)}
+                        title="Edit amount for latest month"
+                        aria-label={`Edit amount for ${item.name}`}
+                        onClick={() => {
+                          const monthKey =
+                            sortedMonths[sortedMonths.length - 1] ?? "";
+                          if (!monthKey) return;
+                          const cell = item.checkoffs[monthKey];
+                          setCellEditor({
+                            item,
+                            monthKey,
+                            isPaid: cell?.isPaid || false,
+                            actualStr:
+                              cell?.actualAmount !== null &&
+                              cell?.actualAmount !== undefined
+                                ? String(cell.actualAmount)
+                                : String(item.plannedValue),
+                          });
+                        }}
+                        className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-40"
+                      >
+                        <PenLine className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyItemIds.has(item.id)}
+                        title={item.isActive ? "Archive item" : "Restore item"}
+                        aria-label={
+                          item.isActive
+                            ? `Archive ${item.name}`
+                            : `Restore ${item.name}`
+                        }
+                        onClick={() => handleConfirmToggleArchive(item)}
+                        className="p-1.5 rounded-md text-slate-500 hover:text-amber-500 cursor-pointer disabled:opacity-40"
+                      >
+                        <Archive className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyItemIds.has(item.id)}
+                        title="Delete item"
+                        aria-label={`Delete ${item.name}`}
+                        onClick={() => handleConfirmDeleteItem(item)}
+                        className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-40"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
 

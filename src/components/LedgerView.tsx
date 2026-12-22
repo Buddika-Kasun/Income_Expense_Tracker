@@ -3,6 +3,9 @@ import { CARD_HOVER, FINPULSE_EASE } from "../lib/motion";
 import {
   Activity,
   AreaChart as AreaIcon,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   BarChart2,
   CalendarClock,
   CalendarDays,
@@ -16,6 +19,7 @@ import {
   Plus,
   Printer,
   RotateCcw,
+  Save,
   Search,
   Settings2,
   Snowflake,
@@ -147,6 +151,7 @@ interface LedgerViewProps {
   ) => Promise<void>;
   onDeleteEntry: (entryId: number) => Promise<void>;
   onBulkDeleteEntries: (entryIds: number[]) => Promise<void>;
+  onReorderEntries?: (cycleId: number, entryIds: number[]) => Promise<void>;
   onOpenImporter: () => void;
   openCycleModalOnMount?: boolean;
   onCycleModalOpened?: () => void;
@@ -184,6 +189,7 @@ interface LedgerViewProps {
   onUpdateTodo: (todoId: number, payload: UpdateTodoPayload) => Promise<void>;
   onPayTodo: (todoId: number, payload: PayTodoPayload) => Promise<void>;
   onDeleteTodo: (todoId: number) => Promise<void>;
+  onReorderTodos?: (todoIds: number[]) => Promise<void>;
 }
 
 /** All analytics cards start hidden until the user clicks a title bar. */
@@ -232,6 +238,7 @@ export function LedgerView({
   onSaveEntry,
   onDeleteEntry,
   onBulkDeleteEntries,
+  onReorderEntries,
   onOpenImporter,
   openCycleModalOnMount,
   onCycleModalOpened,
@@ -253,6 +260,7 @@ export function LedgerView({
   onUpdateTodo,
   onPayTodo,
   onDeleteTodo,
+  onReorderTodos,
 }: LedgerViewProps) {
   const activeCycle =
     cycles.find((c) => c.id === selectedCycleId) ||
@@ -379,6 +387,21 @@ export function LedgerView({
     return entries.filter((e) => e.cycleId === activeCycle.id);
   }, [entries, activeCycle]);
 
+  const latestCycleEntryDate = useMemo(() => {
+    let maxDate = "";
+    for (const e of cycleEntries) {
+      if (e.date && e.date > maxDate) maxDate = e.date;
+    }
+    return maxDate;
+  }, [cycleEntries]);
+
+  const minCloseDate = useMemo(() => {
+    if (!activeCycle) return "";
+    return latestCycleEntryDate && latestCycleEntryDate > activeCycle.startDate
+      ? latestCycleEntryDate
+      : activeCycle.startDate;
+  }, [activeCycle, latestCycleEntryDate]);
+
   const cycleTodos = useMemo(() => {
     if (!activeCycle) return [];
     return todos.filter((t) => t.cycleId === activeCycle.id);
@@ -445,6 +468,7 @@ export function LedgerView({
 
   const entryAccessors = useMemo(
     () => ({
+      sortOrder: (e: CycleEntryItem) => e.sortOrder ?? 0,
       date: (e: CycleEntryItem) => e.date,
       name: (e: CycleEntryItem) => e.name,
       type: (e: CycleEntryItem) => typeMap.get(e.typeId)?.name || "Other",
@@ -458,7 +482,97 @@ export function LedgerView({
     sortKey: entrySortKey,
     sortDir: entrySortDir,
     toggleSort: toggleEntrySort,
-  } = useTableSort(filteredEntries, entryAccessors, "date", "desc");
+    resetSort: resetEntrySort,
+  } = useTableSort(filteredEntries, entryAccessors, "sortOrder", "desc");
+
+  const [reorderingEntries, setReorderingEntries] = useState(false);
+  const [reorderDir, setReorderDir] = useState<"asc" | "desc">("desc");
+  const [draftEntryIds, setDraftEntryIds] = useState<number[] | null>(null);
+  const [savingEntryOrder, setSavingEntryOrder] = useState(false);
+  const entryReorderInFlightRef = useRef(false);
+
+  useEffect(() => {
+    setReorderingEntries(false);
+    setDraftEntryIds(null);
+  }, [activeCycle?.id]);
+
+  const displayedEntries = useMemo(() => {
+    if (!reorderingEntries || !draftEntryIds) return sortedEntries;
+    const byId = new Map(sortedEntries.map((e) => [e.id, e]));
+    const ordered: CycleEntryItem[] = [];
+    const seen = new Set<number>();
+    for (const id of draftEntryIds) {
+      const found = byId.get(id);
+      if (found) {
+        ordered.push(found);
+        seen.add(id);
+      }
+    }
+    for (const entry of sortedEntries) {
+      if (!seen.has(entry.id)) ordered.push(entry);
+    }
+    return ordered;
+  }, [reorderingEntries, draftEntryIds, sortedEntries]);
+
+  const savedEntryOrderIds = useMemo(
+    () =>
+      [...filteredEntries]
+        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id - b.id)
+        .map((e) => e.id),
+    [filteredEntries],
+  );
+
+  const savedEntryDescOrderIds = useMemo(
+    () => [...savedEntryOrderIds].reverse(),
+    [savedEntryOrderIds],
+  );
+
+  const savedSlotNumbers = useMemo(() => {
+    const nums = [...filteredEntries]
+      .map((e, i) => (e.sortOrder && e.sortOrder > 0 ? e.sortOrder : i + 1))
+      .sort((a, b) => a - b);
+    return reorderDir === "desc" ? [...nums].reverse() : nums;
+  }, [filteredEntries, reorderDir]);
+
+  const entryOrderChanged = useMemo(() => {
+    if (displayedEntries.length <= 1) return false;
+    if (reorderingEntries) {
+      const baseline =
+        reorderDir === "desc" ? savedEntryDescOrderIds : savedEntryOrderIds;
+      return displayedEntries.some((e, idx) => e.id !== baseline[idx]);
+    }
+    if (entrySortKey === "sortOrder") return false;
+    return displayedEntries.some((e, idx) => e.id !== savedEntryOrderIds[idx]);
+  }, [
+    displayedEntries,
+    reorderingEntries,
+    reorderDir,
+    entrySortKey,
+    savedEntryOrderIds,
+    savedEntryDescOrderIds,
+  ]);
+
+  const startEntryReorder = () => {
+    const currentDir: "asc" | "desc" =
+      entrySortKey === "sortOrder" && entrySortDir === "desc" ? "desc" : "asc";
+    setReorderDir(currentDir);
+    setDraftEntryIds(displayedEntries.map((e) => e.id));
+    setReorderingEntries(true);
+  };
+
+  const cancelEntryReorder = () => {
+    setReorderingEntries(false);
+    setDraftEntryIds(null);
+  };
+
+  const moveEntryDraft = (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= displayedEntries.length) return;
+    const ids = displayedEntries.map((e) => e.id);
+    const [moved] = ids.splice(index, 1);
+    ids.splice(nextIdx, 0, moved);
+    setDraftEntryIds(ids);
+  };
 
   const confirm = useConfirm();
   const [selectedEntryIds, setSelectedEntryIds] = useState<number[]>([]);
@@ -470,6 +584,38 @@ export function LedgerView({
     number | null
   >(null);
   const [todoNavNotice, setTodoNavNotice] = useState<string | null>(null);
+
+  const handleSaveEntryOrder = async () => {
+    if (
+      !activeCycle ||
+      !onReorderEntries ||
+      entryReorderInFlightRef.current ||
+      savingEntryOrder ||
+      displayedEntries.length === 0
+    ) {
+      return;
+    }
+    entryReorderInFlightRef.current = true;
+    setSavingEntryOrder(true);
+    setTodoNavNotice(null);
+    const saveAsDesc = reorderingEntries && reorderDir === "desc";
+    const idsToPersist = saveAsDesc
+      ? [...displayedEntries].reverse().map((e) => e.id)
+      : displayedEntries.map((e) => e.id);
+    try {
+      await onReorderEntries(activeCycle.id, idsToPersist);
+      setReorderingEntries(false);
+      setDraftEntryIds(null);
+      resetEntrySort("sortOrder", saveAsDesc ? "desc" : "asc");
+    } catch (err: unknown) {
+      setTodoNavNotice(
+        err instanceof Error ? err.message : "Failed to save row order",
+      );
+    } finally {
+      entryReorderInFlightRef.current = false;
+      setSavingEntryOrder(false);
+    }
+  };
 
   const visibleEntryIds = useMemo(
     () => filteredEntries.map((e) => e.id),
@@ -706,13 +852,32 @@ export function LedgerView({
   const handleConfirmDeleteCycle = async (closeEditModalOnSuccess = false) => {
     if (!activeCycle || deletingCycle || cycleSubmitting) return;
     const entryCount = cycleEntries.length;
-    const todoCount = cycleTodos.length;
+    const cycleEntryIds = new Set(cycleEntries.map((e) => e.id));
+    let preservedDebtCount = 0;
+    let deletableTodoCount = 0;
+    for (const t of cycleTodos) {
+      const hasSurvivingSource =
+        t.sourceEntryId !== null && !cycleEntryIds.has(t.sourceEntryId);
+      const isUnpaidStandaloneDebt =
+        t.sourceEntryId === null &&
+        !t.isPaid &&
+        isDebtRepaymentType(typeMap.get(t.typeId));
+      if (hasSurvivingSource || isUnpaidStandaloneDebt) {
+        preservedDebtCount += 1;
+      } else {
+        deletableTodoCount += 1;
+      }
+    }
+    const preserveSuffix =
+      preservedDebtCount > 0
+        ? ` (${preservedDebtCount} debt repayment ${preservedDebtCount === 1 ? "schedule" : "schedules"} will remain queued for future cycles.)`
+        : "";
     const ok = await confirm({
       title: "Delete Pay Cycle?",
       description:
-        entryCount > 0 || todoCount > 0
-          ? `Are you sure you want to permanently delete "${activeCycle.title}", ${entryCount} ledger ${entryCount === 1 ? "entry" : "entries"}, and ${todoCount} scheduled To-Do ${todoCount === 1 ? "item" : "items"} in it? This action cannot be undone.`
-          : `Are you sure you want to permanently delete "${activeCycle.title}"? This action cannot be undone.`,
+        entryCount > 0 || deletableTodoCount > 0
+          ? `Are you sure you want to permanently delete "${activeCycle.title}", ${entryCount} ledger ${entryCount === 1 ? "entry" : "entries"}, and ${deletableTodoCount} scheduled To-Do ${deletableTodoCount === 1 ? "item" : "items"} in it?${preserveSuffix} This action cannot be undone.`
+          : `Are you sure you want to permanently delete "${activeCycle.title}"?${preserveSuffix} This action cannot be undone.`,
       confirmText: "Delete Cycle",
     });
     if (!ok) return;
@@ -992,7 +1157,10 @@ export function LedgerView({
               data-coach="close-cycle-btn"
               onClick={() => {
                 setCloseModalError(null);
-                const initialCloseDate = resolvedTodayIso;
+                const initialCloseDate =
+                  minCloseDate && resolvedTodayIso < minCloseDate
+                    ? minCloseDate
+                    : resolvedTodayIso;
                 setCloseDate(initialCloseDate);
                 setNextTitle(buildCycleTitle(initialCloseDate, ""));
                 setCloseBalanceAction(
@@ -2219,6 +2387,7 @@ export function LedgerView({
           onUpdateTodo={onUpdateTodo}
           onPayTodo={onPayTodo}
           onDeleteTodo={onDeleteTodo}
+          onReorderTodos={onReorderTodos}
           onSelectItem={handleSelectLedgerTodoItem}
           itemSelectTitle="Jump to linked record in the main Ledger table"
         />
@@ -2268,6 +2437,37 @@ export function LedgerView({
               </option>
             ))}
           </select>
+
+          {activeCycle && onReorderEntries && displayedEntries.length > 1 && (
+            <>
+              {entryOrderChanged && (
+                <button
+                  type="button"
+                  disabled={savingEntryOrder}
+                  onClick={() => void handleSaveEntryOrder()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-500/25 cursor-pointer whitespace-nowrap disabled:opacity-50 no-print"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingEntryOrder ? "Saving Order..." : "Save Row Order"}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={savingEntryOrder}
+                onClick={() =>
+                  reorderingEntries ? cancelEntryReorder() : startEntryReorder()
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap disabled:opacity-50 no-print ${
+                  reorderingEntries
+                    ? "border-amber-400/60 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200"
+                    : "border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                }`}
+              >
+                <ArrowUpDown className="w-3.5 h-3.5" />
+                <span>{reorderingEntries ? "Cancel Reorder" : "Reorder"}</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -2349,13 +2549,28 @@ export function LedgerView({
                         className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer"
                       />
                     </th>
-                    <th className="py-3 px-2 font-medium w-10">#</th>
+                    <th className="py-3 px-2 font-medium w-16 whitespace-nowrap">
+                      <SortButton
+                        label={
+                          filteredEntries.length === cycleEntries.length
+                            ? `# (${cycleEntries.length})`
+                            : `# (${filteredEntries.length}/${cycleEntries.length})`
+                        }
+                        active={entrySortKey === "sortOrder"}
+                        direction={entrySortDir}
+                        onClick={() => {
+                          if (!reorderingEntries) toggleEntrySort("sortOrder");
+                        }}
+                      />
+                    </th>
                     <th className="py-3 px-4 font-medium">
                       <SortButton
                         label="Date"
                         active={entrySortKey === "date"}
                         direction={entrySortDir}
-                        onClick={() => toggleEntrySort("date")}
+                        onClick={() => {
+                          if (!reorderingEntries) toggleEntrySort("date");
+                        }}
                       />
                     </th>
                     <th className="py-3 px-4 font-medium">
@@ -2363,7 +2578,9 @@ export function LedgerView({
                         label="Description"
                         active={entrySortKey === "name"}
                         direction={entrySortDir}
-                        onClick={() => toggleEntrySort("name")}
+                        onClick={() => {
+                          if (!reorderingEntries) toggleEntrySort("name");
+                        }}
                       />
                     </th>
                     <th className="py-3 px-4 font-medium">
@@ -2371,7 +2588,9 @@ export function LedgerView({
                         label="Type"
                         active={entrySortKey === "type"}
                         direction={entrySortDir}
-                        onClick={() => toggleEntrySort("type")}
+                        onClick={() => {
+                          if (!reorderingEntries) toggleEntrySort("type");
+                        }}
                       />
                     </th>
                     <th className="py-3 px-4 font-medium">
@@ -2379,7 +2598,9 @@ export function LedgerView({
                         label="Note"
                         active={entrySortKey === "note"}
                         direction={entrySortDir}
-                        onClick={() => toggleEntrySort("note")}
+                        onClick={() => {
+                          if (!reorderingEntries) toggleEntrySort("note");
+                        }}
                       />
                     </th>
                     <th className="py-3 px-4 font-medium text-right">
@@ -2388,7 +2609,9 @@ export function LedgerView({
                         align="right"
                         active={entrySortKey === "value"}
                         direction={entrySortDir}
-                        onClick={() => toggleEntrySort("value")}
+                        onClick={() => {
+                          if (!reorderingEntries) toggleEntrySort("value");
+                        }}
                       />
                     </th>
                     <th className="py-3 px-4 font-medium text-right no-print">
@@ -2397,11 +2620,13 @@ export function LedgerView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
-                  {sortedEntries.map((entry, idx) => {
+                  {displayedEntries.map((entry, idx) => {
                     const t = typeMap.get(entry.typeId);
                     const Icon = getTypeIcon(t?.icon || "Tag");
                     const isSelected = selectedEntrySet.has(entry.id);
                     const isHighlighted = highlightedEntryId === entry.id;
+                    const savedRowNo =
+                      entry.sortOrder && entry.sortOrder > 0 ? entry.sortOrder : idx + 1;
                     return (
                       <tr
                         key={entry.id}
@@ -2424,7 +2649,13 @@ export function LedgerView({
                           />
                         </td>
                         <td className="py-2.5 px-2 font-mono text-xs tabular-nums text-slate-400">
-                          {idx + 1}
+                          {reorderingEntries ? (
+                            <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                              {savedSlotNumbers[idx] ?? idx + 1}
+                            </span>
+                          ) : (
+                            savedRowNo
+                          )}
                         </td>
                         <td className="py-2.5 px-4 font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
                           {formatDisplayDate(
@@ -2475,30 +2706,53 @@ export function LedgerView({
                           {formatCurrency(entry.value, preferences)}
                         </td>
                         <td className="py-2.5 px-4 text-right whitespace-nowrap no-print">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              disabled={deletingEntryId === entry.id || bulkDeletingEntries}
-                              onClick={() => openEditEntry(entry)}
-                              aria-label={`Edit ${entry.name}`}
-                              className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-40"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={deletingEntryId === entry.id || bulkDeletingEntries}
-                              onClick={() => handleConfirmDeleteEntry(entry)}
-                              aria-label={`Delete ${entry.name}`}
-                              className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-40"
-                            >
-                              {deletingEntryId === entry.id ? (
-                                <span className="inline-block w-3.5 h-3.5 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
-                              ) : (
-                                <Trash2 className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          </div>
+                          {reorderingEntries ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={idx === 0 || savingEntryOrder}
+                                onClick={() => moveEntryDraft(idx, -1)}
+                                aria-label={`Move ${entry.name} up`}
+                                className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-35"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === displayedEntries.length - 1 || savingEntryOrder}
+                                onClick={() => moveEntryDraft(idx, 1)}
+                                aria-label={`Move ${entry.name} down`}
+                                className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-35"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={deletingEntryId === entry.id || bulkDeletingEntries}
+                                onClick={() => openEditEntry(entry)}
+                                aria-label={`Edit ${entry.name}`}
+                                className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-40"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingEntryId === entry.id || bulkDeletingEntries}
+                                onClick={() => handleConfirmDeleteEntry(entry)}
+                                aria-label={`Delete ${entry.name}`}
+                                className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-40"
+                              >
+                                {deletingEntryId === entry.id ? (
+                                  <span className="inline-block w-3.5 h-3.5 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );
@@ -2516,14 +2770,18 @@ export function LedgerView({
                     onChange={toggleSelectAllEntries}
                     className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500 cursor-pointer"
                   />
-                  <span>Select all ({sortedEntries.length})</span>
+                  <span>Select all ({displayedEntries.length})</span>
                 </label>
-                <span className="font-mono text-[11px]">#1–{sortedEntries.length}</span>
+                <span className="font-mono text-[11px]">
+                  {displayedEntries.length} rows
+                </span>
               </div>
-              {sortedEntries.map((entry, idx) => {
+              {displayedEntries.map((entry, idx) => {
                 const t = typeMap.get(entry.typeId);
                 const isSelected = selectedEntrySet.has(entry.id);
                 const isHighlighted = highlightedEntryId === entry.id;
+                const savedRowNo =
+                  entry.sortOrder && entry.sortOrder > 0 ? entry.sortOrder : idx + 1;
                 return (
                   <div
                     key={entry.id}
@@ -2546,8 +2804,8 @@ export function LedgerView({
                       />
                       <div className="min-w-0 space-y-1">
                         <div className="font-medium text-sm text-slate-900 dark:text-slate-100 flex items-center gap-1.5 flex-wrap">
-                          <span className="font-mono text-xs text-slate-400 tabular-nums">
-                            #{idx + 1}
+                          <span className={`font-mono text-xs tabular-nums ${reorderingEntries ? "font-semibold text-emerald-600 dark:text-emerald-400" : "text-slate-400"}`}>
+                            #{reorderingEntries ? (savedSlotNumbers[idx] ?? idx + 1) : savedRowNo}
                           </span>
                           <span className="truncate">{entry.name}</span>
                           {isDebtIncomeType(t) && (
@@ -2589,22 +2847,47 @@ export function LedgerView({
                         {formatCurrency(entry.value, preferences)}
                       </div>
                       <div className="flex items-center justify-end gap-2 no-print">
-                        <button
-                          type="button"
-                          disabled={deletingEntryId === entry.id || bulkDeletingEntries}
-                          onClick={() => openEditEntry(entry)}
-                          className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-40"
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          disabled={deletingEntryId === entry.id || bulkDeletingEntries}
-                          onClick={() => handleConfirmDeleteEntry(entry)}
-                          className="text-xs text-red-500 cursor-pointer disabled:opacity-40"
-                        >
-                          {deletingEntryId === entry.id ? "Deleting..." : "Delete"}
-                        </button>
+                        {reorderingEntries ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={idx === 0 || savingEntryOrder}
+                              onClick={() => moveEntryDraft(idx, -1)}
+                              aria-label={`Move ${entry.name} up`}
+                              className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer disabled:opacity-35"
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === displayedEntries.length - 1 || savingEntryOrder}
+                              onClick={() => moveEntryDraft(idx, 1)}
+                              aria-label={`Move ${entry.name} down`}
+                              className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer disabled:opacity-35"
+                            >
+                              <ArrowDown className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={deletingEntryId === entry.id || bulkDeletingEntries}
+                              onClick={() => openEditEntry(entry)}
+                              className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-40"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingEntryId === entry.id || bulkDeletingEntries}
+                              onClick={() => handleConfirmDeleteEntry(entry)}
+                              className="text-xs text-red-500 cursor-pointer disabled:opacity-40"
+                            >
+                              {deletingEntryId === entry.id ? "Deleting..." : "Delete"}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -3247,6 +3530,18 @@ export function LedgerView({
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (closeSubmitting || disableCloseConfirm || closeInFlightRef.current) return;
+                if (!closeDate) {
+                  setCloseModalError("Select a closing date.");
+                  return;
+                }
+                if (minCloseDate && closeDate < minCloseDate) {
+                  setCloseModalError(
+                    latestCycleEntryDate && latestCycleEntryDate >= activeCycle.startDate
+                      ? `Closing date cannot be earlier than the last record date (${formatDisplayDate(latestCycleEntryDate, preferences.dateFormat)}).`
+                      : `Closing date cannot be earlier than the cycle start date (${formatDisplayDate(activeCycle.startDate, preferences.dateFormat)}).`,
+                  );
+                  return;
+                }
                 closeInFlightRef.current = true;
                 setCloseSubmitting(true);
                 setCloseModalError(null);
@@ -3296,14 +3591,27 @@ export function LedgerView({
                 <input
                   type="date"
                   required
+                  min={minCloseDate || undefined}
                   value={closeDate}
                   onChange={(e) => {
                     const val = e.target.value;
                     setCloseDate(val);
+                    setCloseModalError(null);
                     if (val) setNextTitle(buildCycleTitle(val, ""));
                   }}
                   className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
+                {minCloseDate && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Earliest allowed closing date:{" "}
+                    <span className="font-mono font-medium">
+                      {formatDisplayDate(minCloseDate, preferences.dateFormat)}
+                    </span>{" "}
+                    {latestCycleEntryDate && latestCycleEntryDate >= activeCycle.startDate
+                      ? "(last record date)"
+                      : "(cycle start date)"}
+                  </p>
+                )}
               </div>
 
               <div data-coach="close-cycle-actions" className="space-y-3 min-w-0">
