@@ -1,6 +1,9 @@
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   CalendarClock,
   Check,
   Coins,
@@ -11,6 +14,7 @@ import {
   Pencil,
   Plus,
   Repeat,
+  Save,
   Snowflake,
   Trash2,
   Undo2,
@@ -19,6 +23,7 @@ import {
 import { useMemo, useRef, useState } from 'react';
 import { formatCurrency, formatDisplayDate, getTypeIcon } from '../lib/formatters';
 import { FINPULSE_EASE } from '../lib/motion';
+import { SortButton, SortValue, useTableSort } from '../lib/tableSort';
 import {
   EntryFormMode,
   findDebtRepaymentType,
@@ -93,6 +98,7 @@ interface TodoSectionProps {
   onUpdateTodo: (todoId: number, payload: UpdateTodoPayload) => Promise<void>;
   onPayTodo: (todoId: number, payload: PayTodoPayload) => Promise<void>;
   onDeleteTodo: (todoId: number) => Promise<void>;
+  onReorderTodos?: (todoIds: number[]) => Promise<void>;
   onSelectItem?: (item: TodoItemRecord) => void;
   itemSelectTitle?: string;
 }
@@ -145,6 +151,7 @@ export function TodoSection({
   onUpdateTodo,
   onPayTodo,
   onDeleteTodo,
+  onReorderTodos,
   onSelectItem,
   itemSelectTitle,
 }: TodoSectionProps) {
@@ -217,6 +224,110 @@ export function TodoSection({
   const addInFlightRef = useRef(false);
   const editInFlightRef = useRef(false);
   const payInFlightRef = useRef(false);
+  const reorderInFlightRef = useRef(false);
+
+  const [reorderingTodos, setReorderingTodos] = useState(false);
+  const [draftTodoIds, setDraftTodoIds] = useState<number[] | null>(null);
+  const [savingTodoOrder, setSavingTodoOrder] = useState(false);
+
+  const todoAccessors = useMemo<Record<string, (t: TodoItemRecord) => SortValue>>(
+    () => ({
+      sortOrder: (t) => t.sortOrder ?? 0,
+      plannedDate: (t) => (t.isPaid && t.actualDate ? t.actualDate : t.plannedDate),
+      name: (t) => t.name,
+      category: (t) => typeMap.get(t.typeId)?.name || 'Other',
+      amount: (t) =>
+        t.isPaid && t.actualAmount !== null ? t.actualAmount : t.plannedAmount,
+    }),
+    [typeMap],
+  );
+
+  const {
+    sortedRows: sortedTodos,
+    sortKey: todoSortKey,
+    sortDir: todoSortDir,
+    toggleSort: toggleTodoSort,
+    resetSort: resetTodoSort,
+  } = useTableSort(todos, todoAccessors, 'sortOrder', 'asc');
+
+  const displayedTodos = useMemo(() => {
+    if (!reorderingTodos || !draftTodoIds) return sortedTodos;
+    const byId = new Map(sortedTodos.map((t) => [t.id, t]));
+    const ordered: TodoItemRecord[] = [];
+    const seen = new Set<number>();
+    for (const id of draftTodoIds) {
+      const found = byId.get(id);
+      if (found) {
+        ordered.push(found);
+        seen.add(id);
+      }
+    }
+    for (const item of sortedTodos) {
+      if (!seen.has(item.id)) ordered.push(item);
+    }
+    return ordered;
+  }, [reorderingTodos, draftTodoIds, sortedTodos]);
+
+  const savedTodoOrderIds = useMemo(
+    () =>
+      [...todos]
+        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id - b.id)
+        .map((t) => t.id),
+    [todos],
+  );
+
+  const todoOrderChanged = useMemo(
+    () =>
+      displayedTodos.length > 1 &&
+      displayedTodos.some((t, idx) => t.id !== savedTodoOrderIds[idx]),
+    [displayedTodos, savedTodoOrderIds],
+  );
+
+  const startTodoReorder = () => {
+    setDraftTodoIds(displayedTodos.map((t) => t.id));
+    setReorderingTodos(true);
+  };
+
+  const cancelTodoReorder = () => {
+    setReorderingTodos(false);
+    setDraftTodoIds(null);
+  };
+
+  const moveTodoDraft = (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= displayedTodos.length) return;
+    const ids = displayedTodos.map((t) => t.id);
+    const [moved] = ids.splice(index, 1);
+    ids.splice(nextIdx, 0, moved);
+    setDraftTodoIds(ids);
+  };
+
+  const handleSaveTodoOrder = async () => {
+    if (
+      !onReorderTodos ||
+      reorderInFlightRef.current ||
+      savingTodoOrder ||
+      displayedTodos.length === 0
+    ) {
+      return;
+    }
+    reorderInFlightRef.current = true;
+    setSavingTodoOrder(true);
+    setNoticeMessage(null);
+    try {
+      await onReorderTodos(displayedTodos.map((t) => t.id));
+      setReorderingTodos(false);
+      setDraftTodoIds(null);
+      resetTodoSort('sortOrder', 'asc');
+    } catch (err: unknown) {
+      setNoticeMessage(
+        err instanceof Error ? err.message : 'Failed to save To-Do row order',
+      );
+    } finally {
+      reorderInFlightRef.current = false;
+      setSavingTodoOrder(false);
+    }
+  };
 
   const overdueCount = useMemo(
     () =>
@@ -499,7 +610,48 @@ export function TodoSection({
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onReorderTodos && todos.length > 1 && !collapsed && (
+            <>
+              {todoOrderChanged && (
+                <button
+                  type="button"
+                  disabled={savingTodoOrder}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleSaveTodoOrder();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-500/25 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingTodoOrder ? 'Saving Order...' : 'Save Row Order'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={savingTodoOrder}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (reorderingTodos) cancelTodoReorder();
+                  else startTodoReorder();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                  reorderingTodos
+                    ? 'border-amber-400/60 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <ArrowUpDown className="w-3.5 h-3.5" />
+                <span>{reorderingTodos ? 'Cancel Reorder' : 'Reorder'}</span>
+              </button>
+            </>
+          )}
           <button
             type="button"
             data-coach="add-todo-btn"
@@ -566,16 +718,63 @@ export function TodoSection({
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-                      <th className="py-2.5 px-4 font-medium">Pay Date</th>
-                      <th className="py-2.5 px-4 font-medium">Item &amp; Details</th>
-                      <th className="py-2.5 px-4 font-medium">Category</th>
-                      <th className="py-2.5 px-4 font-medium text-right">Amount</th>
+                      <th className="py-2.5 pl-4 pr-2 font-medium w-16 whitespace-nowrap">
+                        <SortButton
+                          label={`# (${displayedTodos.length})`}
+                          active={todoSortKey === 'sortOrder'}
+                          direction={todoSortDir}
+                          onClick={() => {
+                            if (!reorderingTodos) toggleTodoSort('sortOrder');
+                          }}
+                        />
+                      </th>
+                      <th className="py-2.5 px-4 font-medium">
+                        <SortButton
+                          label="Pay Date"
+                          active={todoSortKey === 'plannedDate'}
+                          direction={todoSortDir}
+                          onClick={() => {
+                            if (!reorderingTodos) toggleTodoSort('plannedDate');
+                          }}
+                        />
+                      </th>
+                      <th className="py-2.5 px-4 font-medium">
+                        <SortButton
+                          label="Item & Details"
+                          active={todoSortKey === 'name'}
+                          direction={todoSortDir}
+                          onClick={() => {
+                            if (!reorderingTodos) toggleTodoSort('name');
+                          }}
+                        />
+                      </th>
+                      <th className="py-2.5 px-4 font-medium">
+                        <SortButton
+                          label="Category"
+                          active={todoSortKey === 'category'}
+                          direction={todoSortDir}
+                          onClick={() => {
+                            if (!reorderingTodos) toggleTodoSort('category');
+                          }}
+                        />
+                      </th>
+                      <th className="py-2.5 px-4 font-medium text-right">
+                        <SortButton
+                          label="Amount"
+                          align="right"
+                          active={todoSortKey === 'amount'}
+                          direction={todoSortDir}
+                          onClick={() => {
+                            if (!reorderingTodos) toggleTodoSort('amount');
+                          }}
+                        />
+                      </th>
                       <th className="py-2.5 px-4 font-medium text-center">Budget Freeze</th>
                       <th className="py-2.5 px-4 font-medium text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-sm">
-                    {todos.map((item) => {
+                    {displayedTodos.map((item, idx) => {
                       const t = typeMap.get(item.typeId);
                       const Icon = getTypeIcon(t?.icon || 'Tag');
                       const displayDate =
@@ -603,6 +802,8 @@ export function TodoSection({
                         item.isPaid &&
                         item.actualAmount !== null &&
                         Math.abs(item.actualAmount - item.plannedAmount) >= 0.01;
+                      const savedRowNo =
+                        item.sortOrder && item.sortOrder > 0 ? item.sortOrder : idx + 1;
 
                       return (
                         <tr
@@ -615,6 +816,15 @@ export function TodoSection({
                                 : 'hover:bg-slate-50 dark:hover:bg-slate-800/30'
                           }`}
                         >
+                          <td className="py-2.5 pl-4 pr-2 font-mono text-xs tabular-nums align-top text-slate-400">
+                            {reorderingTodos ? (
+                              <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                {idx + 1}
+                              </span>
+                            ) : (
+                              savedRowNo
+                            )}
+                          </td>
                           <td className="py-2.5 px-4 whitespace-nowrap align-top">
                             <div className="font-mono text-xs tabular-nums font-medium text-slate-800 dark:text-slate-200">
                               {formatDisplayDate(
@@ -759,54 +969,77 @@ export function TodoSection({
                           </td>
 
                           <td className="py-2.5 px-4 text-right whitespace-nowrap align-top">
-                            <div className="inline-flex items-center gap-1.5">
-                              {item.isPaid ? (
+                            {reorderingTodos ? (
+                              <div className="inline-flex items-center gap-1">
                                 <button
                                   type="button"
-                                  disabled={busyTodoId !== null}
-                                  onClick={() => handleUnpay(item)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs font-medium hover:opacity-90 cursor-pointer disabled:opacity-50"
+                                  disabled={idx === 0 || savingTodoOrder}
+                                  onClick={() => moveTodoDraft(idx, -1)}
+                                  aria-label={`Move ${item.name} up`}
+                                  className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-35"
                                 >
-                                  {isBusy ? (
-                                    <span className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin" />
-                                  ) : (
-                                    <Undo2 className="w-3 h-3" />
-                                  )}
-                                  <span>{isBusy ? 'Updating...' : 'Unpay'}</span>
+                                  <ArrowUp className="w-3.5 h-3.5" />
                                 </button>
-                              ) : (
                                 <button
                                   type="button"
-                                  disabled={busyTodoId !== null}
-                                  onClick={() => openPayModal(item)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold hover:opacity-95 cursor-pointer disabled:opacity-50"
+                                  disabled={idx === displayedTodos.length - 1 || savingTodoOrder}
+                                  onClick={() => moveTodoDraft(idx, 1)}
+                                  aria-label={`Move ${item.name} down`}
+                                  className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-35"
                                 >
-                                  <Check className="w-3 h-3" />
-                                  <span>Pay</span>
+                                  <ArrowDown className="w-3.5 h-3.5" />
                                 </button>
-                              )}
+                              </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5">
+                                {item.isPaid ? (
+                                  <button
+                                    type="button"
+                                    disabled={busyTodoId !== null}
+                                    onClick={() => handleUnpay(item)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs font-medium hover:opacity-90 cursor-pointer disabled:opacity-50"
+                                  >
+                                    {isBusy ? (
+                                      <span className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                                    ) : (
+                                      <Undo2 className="w-3 h-3" />
+                                    )}
+                                    <span>{isBusy ? 'Updating...' : 'Unpay'}</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={busyTodoId !== null}
+                                    onClick={() => openPayModal(item)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold hover:opacity-95 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Check className="w-3 h-3" />
+                                    <span>Pay</span>
+                                  </button>
+                                )}
 
-                              <button
-                                type="button"
-                                disabled={busyTodoId !== null}
-                                onClick={() => openEditModal(item)}
-                                aria-label={`Edit ${item.name}`}
-                                title="Edit this record only"
-                                className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-50"
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busyTodoId !== null}
-                                onClick={() => handleDelete(item)}
-                                aria-label={`Delete ${item.name}`}
-                                title="Delete this record only"
-                                className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-50"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
+                                <button
+                                  type="button"
+                                  disabled={busyTodoId !== null}
+                                  onClick={() => openEditModal(item)}
+                                  aria-label={`Edit ${item.name}`}
+                                  title="Edit this record only"
+                                  className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-50"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyTodoId !== null}
+                                  onClick={() => handleDelete(item)}
+                                  aria-label={`Delete ${item.name}`}
+                                  title="Delete this record only"
+                                  className="p-1.5 rounded-md text-slate-500 hover:text-red-500 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
                           </td>
                         </tr>
                       );
@@ -815,7 +1048,7 @@ export function TodoSection({
                   <tfoot>
                     <tr className="border-t-2 border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 text-xs">
                       <td
-                        colSpan={3}
+                        colSpan={4}
                         className="py-3 px-4 font-semibold text-slate-700 dark:text-slate-200"
                       >
                         <span>
@@ -850,7 +1083,7 @@ export function TodoSection({
 
               {/* Mobile Cards */}
               <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/80">
-                {todos.map((item) => {
+                {displayedTodos.map((item, idx) => {
                   const t = typeMap.get(item.typeId);
                   const Icon = getTypeIcon(t?.icon || 'Tag');
                   const displayDate =
@@ -878,6 +1111,8 @@ export function TodoSection({
                     item.isPaid &&
                     item.actualAmount !== null &&
                     Math.abs(item.actualAmount - item.plannedAmount) >= 0.01;
+                  const savedRowNo =
+                    item.sortOrder && item.sortOrder > 0 ? item.sortOrder : idx + 1;
 
                   return (
                     <div
@@ -893,6 +1128,9 @@ export function TodoSection({
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 space-y-1">
                           <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className={`font-mono text-xs tabular-nums ${reorderingTodos ? 'font-semibold text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}`}>
+                              #{reorderingTodos ? idx + 1 : savedRowNo}
+                            </span>
                             {onSelectItem ? (
                               <button
                                 type="button"
@@ -1003,49 +1241,74 @@ export function TodoSection({
                           <span>{item.isFrozen ? 'Frozen' : 'Unfrozen'}</span>
                         </button>
 
-                        <div className="flex items-center gap-1.5">
-                          {item.isPaid ? (
+                        {reorderingTodos ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={idx === 0 || savingTodoOrder}
+                              onClick={() => moveTodoDraft(idx, -1)}
+                              aria-label={`Move ${item.name} up`}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 cursor-pointer disabled:opacity-35"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                              <span>Up</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === displayedTodos.length - 1 || savingTodoOrder}
+                              onClick={() => moveTodoDraft(idx, 1)}
+                              aria-label={`Move ${item.name} down`}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 cursor-pointer disabled:opacity-35"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                              <span>Down</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            {item.isPaid ? (
+                              <button
+                                type="button"
+                                disabled={busyTodoId !== null}
+                                onClick={() => handleUnpay(item)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs font-medium cursor-pointer disabled:opacity-50"
+                              >
+                                {isBusy ? (
+                                  <span className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                                ) : (
+                                  <Undo2 className="w-3 h-3" />
+                                )}
+                                <span>{isBusy ? 'Updating...' : 'Unpay'}</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busyTodoId !== null}
+                                onClick={() => openPayModal(item)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                <Check className="w-3 h-3" />
+                                <span>Pay</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={busyTodoId !== null}
-                              onClick={() => handleUnpay(item)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs font-medium cursor-pointer disabled:opacity-50"
+                              onClick={() => openEditModal(item)}
+                              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 cursor-pointer disabled:opacity-50"
                             >
-                              {isBusy ? (
-                                <span className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin" />
-                              ) : (
-                                <Undo2 className="w-3 h-3" />
-                              )}
-                              <span>{isBusy ? 'Updating...' : 'Unpay'}</span>
+                              Edit
                             </button>
-                          ) : (
                             <button
                               type="button"
                               disabled={busyTodoId !== null}
-                              onClick={() => openPayModal(item)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                              onClick={() => handleDelete(item)}
+                              className="px-2 py-1 rounded-lg border border-red-200 dark:border-red-900/60 text-xs text-red-600 dark:text-red-400 cursor-pointer disabled:opacity-50"
                             >
-                              <Check className="w-3 h-3" />
-                              <span>Pay</span>
+                              Delete
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={busyTodoId !== null}
-                            onClick={() => openEditModal(item)}
-                            className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 cursor-pointer disabled:opacity-50"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyTodoId !== null}
-                            onClick={() => handleDelete(item)}
-                            className="px-2 py-1 rounded-lg border border-red-200 dark:border-red-900/60 text-xs text-red-600 dark:text-red-400 cursor-pointer disabled:opacity-50"
-                          >
-                            Delete
-                          </button>
-                        </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   );

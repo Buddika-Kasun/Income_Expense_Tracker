@@ -50,6 +50,7 @@ interface TodoWorkspaceViewProps {
   onUpdateTodo: (todoId: number, payload: UpdateTodoPayload) => Promise<void>;
   onPayTodo: (todoId: number, payload: PayTodoPayload) => Promise<void>;
   onDeleteTodo: (todoId: number) => Promise<void>;
+  onReorderTodos?: (todoIds: number[]) => Promise<void>;
   onUpdateTodoSchedule: (
     scheduleId: number,
     payload: UpdateTodoSchedulePayload,
@@ -84,6 +85,7 @@ interface TodoWorkspaceViewProps {
   ) => Promise<void>;
   onDeleteMatrixItem: (itemId: number) => Promise<void>;
   onBulkDeleteMatrixItems: (itemIds: number[]) => Promise<void>;
+  onReorderMatrix?: (itemIds: number[]) => Promise<void>;
   onOpenImporter: () => void;
   latestImportBatch?: ImportBatchItem | null;
   onUndoImport?: (batchId: number) => Promise<void>;
@@ -134,6 +136,7 @@ export function TodoWorkspaceView({
   onUpdateTodo,
   onPayTodo,
   onDeleteTodo,
+  onReorderTodos,
   onUpdateTodoSchedule,
   onStopTodoSchedule,
   matrix,
@@ -146,6 +149,7 @@ export function TodoWorkspaceView({
   onUpdateMatrixItem,
   onDeleteMatrixItem,
   onBulkDeleteMatrixItems,
+  onReorderMatrix,
   onOpenImporter,
   latestImportBatch,
   onUndoImport,
@@ -469,6 +473,7 @@ export function TodoWorkspaceView({
             onUpdateTodo={onUpdateTodo}
             onPayTodo={onPayTodo}
             onDeleteTodo={onDeleteTodo}
+            onReorderTodos={onReorderTodos}
             onSelectItem={(item) =>
               onSelectTodoDetail({
                 itemId: item.id,
@@ -629,6 +634,7 @@ export function TodoWorkspaceView({
                 onUpdateItem={onUpdateMatrixItem}
                 onDeleteItem={onDeleteMatrixItem}
                 onBulkDeleteItems={onBulkDeleteMatrixItems}
+                onReorderItems={onReorderMatrix}
                 onOpenImporter={onOpenImporter}
                 onOpenItemDetail={(id) => onSelectMatrixDetailItem(id)}
                 latestImportBatch={latestImportBatch}
@@ -660,6 +666,7 @@ export function TodoWorkspaceView({
           onUpdateItem={onUpdateMatrixItem}
           onDeleteItem={onDeleteMatrixItem}
           onBulkDeleteItems={onBulkDeleteMatrixItems}
+          onReorderItems={onReorderMatrix}
           onOpenImporter={onOpenImporter}
           onOpenItemDetail={(id) => onSelectMatrixDetailItem(id)}
           latestImportBatch={latestImportBatch}

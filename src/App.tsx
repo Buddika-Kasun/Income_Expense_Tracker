@@ -748,6 +748,15 @@ export default function App() {
     await loadWorkspace(selectedCycleId);
   };
 
+  const handleReorderEntries = async (cycleId: number, entryIds: number[]) => {
+    if (entryIds.length === 0) return;
+    await apiRequest(`/api/cycles/${cycleId}/entries/reorder`, {
+      method: "PATCH",
+      body: JSON.stringify({ entryIds }),
+    });
+    await loadWorkspace(selectedCycleId);
+  };
+
   const handleToggleCheckoff = async (
     itemId: number,
     monthKey: string,
@@ -822,6 +831,15 @@ export default function App() {
     await loadWorkspace(selectedCycleId);
   };
 
+  const handleReorderMatrix = async (itemIds: number[]) => {
+    if (itemIds.length === 0) return;
+    await apiRequest("/api/matrix/reorder", {
+      method: "PATCH",
+      body: JSON.stringify({ itemIds }),
+    });
+    await loadWorkspace(selectedCycleId);
+  };
+
   const handleCreateTodo = async (
     payload: CreateTodoPayload,
   ): Promise<CreateTodoResult> => {
@@ -854,6 +872,15 @@ export default function App() {
 
   const handleDeleteTodo = async (todoId: number) => {
     await apiRequest(`/api/todos/${todoId}`, { method: "DELETE" });
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const handleReorderTodos = async (todoIds: number[]) => {
+    if (todoIds.length === 0) return;
+    await apiRequest("/api/todos/reorder", {
+      method: "PATCH",
+      body: JSON.stringify({ todoIds }),
+    });
     await loadWorkspace(selectedCycleId);
   };
 
@@ -1670,6 +1697,7 @@ export default function App() {
                     onSaveEntry={handleSaveEntry}
                     onDeleteEntry={handleDeleteEntry}
                     onBulkDeleteEntries={handleBulkDeleteEntries}
+                    onReorderEntries={handleReorderEntries}
                     onOpenImporter={() => setImporterOpen(true)}
                     openCycleModalOnMount={requestCycleModal}
                     onCycleModalOpened={() => setRequestCycleModal(false)}
@@ -1695,6 +1723,7 @@ export default function App() {
                     onUpdateTodo={handleUpdateTodo}
                     onPayTodo={handlePayTodo}
                     onDeleteTodo={handleDeleteTodo}
+                    onReorderTodos={handleReorderTodos}
                   />
                 )}
 
@@ -1712,6 +1741,7 @@ export default function App() {
                     onUpdateTodo={handleUpdateTodo}
                     onPayTodo={handlePayTodo}
                     onDeleteTodo={handleDeleteTodo}
+                    onReorderTodos={handleReorderTodos}
                     onUpdateTodoSchedule={handleUpdateTodoSchedule}
                     onStopTodoSchedule={handleStopTodoSchedule}
                     matrix={workspace.matrix}
@@ -1724,6 +1754,7 @@ export default function App() {
                     onUpdateMatrixItem={handleUpdateMatrixItem}
                     onDeleteMatrixItem={handleDeleteMatrixItem}
                     onBulkDeleteMatrixItems={handleBulkDeleteMatrixItems}
+                    onReorderMatrix={handleReorderMatrix}
                     onOpenImporter={() => setImporterOpen(true)}
                     latestImportBatch={latestMatrixImportBatch}
                     onUndoImport={handleUndoImportBatch}

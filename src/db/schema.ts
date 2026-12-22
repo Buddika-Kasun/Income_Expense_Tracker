@@ -102,6 +102,7 @@ export const cycleEntries = pgTable(
     name: text('name').notNull(),
     value: doublePrecision('value').notNull(),
     note: text('note').notNull().default(''),
+    sortOrder: integer('sort_order').notNull().default(0),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [index('cycle_entries_cycle_date_idx').on(table.cycleId, table.date)]
@@ -289,6 +290,7 @@ export const todoItems = pgTable(
     sourceEntryId: integer('source_entry_id').references(() => cycleEntries.id, {
       onDelete: 'set null',
     }),
+    sortOrder: integer('sort_order').notNull().default(0),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [

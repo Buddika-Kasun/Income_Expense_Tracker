@@ -206,6 +206,7 @@ export interface CycleEntryItem {
   name: string;
   value: number;
   note: string;
+  sortOrder?: number;
 }
 
 export interface MatrixCheckoffCell {
@@ -284,6 +285,7 @@ export interface TodoItemRecord {
   isFrozen: boolean;
   ledgerEntryId: number | null;
   sourceEntryId?: number | null;
+  sortOrder?: number;
   scheduleType?: TodoScheduleType;
   frequency?: TodoFrequency | null;
   customIntervalDays?: number | null;

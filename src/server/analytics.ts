@@ -395,18 +395,13 @@ export function addOneMonthSameDay(startIso: string): string {
 }
 
 function resolveExpectedCycleEnd(cycle: BillingCycleItem): string {
-  if (cycle.status === 'RUNNING' && !cycle.endDate) {
-    if (cycle.expectedEnd && cycle.expectedEnd > cycle.startDate) {
-      return cycle.expectedEnd;
-    }
-    return addOneMonthSameDay(cycle.startDate);
+  if (cycle.status === 'CLOSED' && cycle.endDate) {
+    return cycle.endDate >= cycle.startDate ? cycle.endDate : cycle.startDate;
   }
   if (cycle.expectedEnd && cycle.expectedEnd > cycle.startDate) {
     return cycle.expectedEnd;
   }
-  return cycle.endDate && cycle.endDate > cycle.startDate
-    ? cycle.endDate
-    : addOneMonthSameDay(cycle.startDate);
+  return addOneMonthSameDay(cycle.startDate);
 }
 
 export function getTodayIsoInTimezone(timezone?: string): string {
@@ -498,7 +493,7 @@ export function computeCycleAnalytics(params: {
   const expectedCycleDays = diffDaysSpan(cycle.startDate, resolvedExpectedEnd);
   const totalDays =
     cycle.status === 'CLOSED' && cycle.endDate
-      ? Math.min(expectedCycleDays, diffDaysSpan(cycle.startDate, cycle.endDate))
+      ? expectedCycleDays
       : Math.min(expectedCycleDays, diffDaysInclusive(cycle.startDate, effectiveEnd));
 
   const expenseDays = expenseDateSet.size;
