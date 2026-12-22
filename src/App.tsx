@@ -83,6 +83,7 @@ import {
   UserPreferences,
   WidgetPage,
   WorkspaceBootstrap,
+  isImportUndoAvailable,
 } from "./shared/types";
 import { usePullToRefresh } from "./lib/usePullToRefresh";
 import { PullToRefreshSpinner } from "./components/PullToRefreshSpinner";
@@ -1045,7 +1046,10 @@ export default function App() {
   const latestLedgerImportBatch = useMemo(
     () =>
       (workspace?.importBatches || []).find(
-        (b) => !b.isUndone && b.target === "entries",
+        (b) =>
+          !b.isUndone &&
+          b.target === "entries" &&
+          isImportUndoAvailable(b.createdAt),
       ) || null,
     [workspace?.importBatches],
   );
@@ -1053,7 +1057,10 @@ export default function App() {
   const latestMatrixImportBatch = useMemo(
     () =>
       (workspace?.importBatches || []).find(
-        (b) => !b.isUndone && b.target === "matrix",
+        (b) =>
+          !b.isUndone &&
+          b.target === "matrix" &&
+          isImportUndoAvailable(b.createdAt),
       ) || null,
     [workspace?.importBatches],
   );
@@ -1594,7 +1601,9 @@ export default function App() {
                   <span>{importBanner.message}</span>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  {importBanner.batch && !importBanner.batch.isUndone && (
+                  {importBanner.batch &&
+                    !importBanner.batch.isUndone &&
+                    isImportUndoAvailable(importBanner.batch.createdAt) && (
                     <ConfirmUndoImportButton
                       batch={importBanner.batch}
                       disabled={undoingBatchId !== null}

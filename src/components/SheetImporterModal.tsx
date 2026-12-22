@@ -17,7 +17,12 @@ import {
   parseSpreadsheetDate,
 } from '../lib/dateImport';
 import { FINPULSE_EASE } from '../lib/motion';
-import { BillingCycleItem, ImportBatchItem } from '../shared/types';
+import {
+  BillingCycleItem,
+  IMPORT_UNDO_WINDOW_DAYS,
+  ImportBatchItem,
+  isImportUndoAvailable,
+} from '../shared/types';
 import { useConfirm } from './ConfirmDialog';
 
 const MAX_SPREADSHEET_BYTES = 5 * 1024 * 1024;
@@ -453,7 +458,9 @@ export function SheetImporterModal({
   };
 
   const recentBatches = importBatches.slice(0, 6);
-  const activeBatchCount = recentBatches.filter((b) => !b.isUndone).length;
+  const activeBatchCount = recentBatches.filter(
+    (b) => !b.isUndone && isImportUndoAvailable(b.createdAt),
+  ).length;
 
   return (
     <motion.div
@@ -513,13 +520,15 @@ export function SheetImporterModal({
             >
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3 space-y-2">
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  <span>Recent Sheet Imports (Undo Anytime)</span>
+                  <span>Recent Sheet Imports (Undo within {IMPORT_UNDO_WINDOW_DAYS} days)</span>
                   <span className="text-[11px] font-normal text-slate-500">
                     Removes imported rows safely
                   </span>
                 </div>
                 <div className="divide-y divide-slate-200/70 dark:divide-slate-800 max-h-44 overflow-y-auto">
-                  {recentBatches.map((batch) => (
+                  {recentBatches.map((batch) => {
+                    const canUndo = !batch.isUndone && isImportUndoAvailable(batch.createdAt);
+                    return (
                     <div
                       key={batch.id}
                       className="py-2 flex items-center justify-between gap-3 text-xs"
@@ -536,6 +545,10 @@ export function SheetImporterModal({
                         <span className="text-[11px] font-medium text-slate-400 shrink-0">
                           Undone
                         </span>
+                      ) : !canUndo ? (
+                        <span className="text-[11px] font-medium text-slate-400 shrink-0">
+                          Expired
+                        </span>
                       ) : (
                         <button
                           type="button"
@@ -550,7 +563,8 @@ export function SheetImporterModal({
                         </button>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             </motion.div>

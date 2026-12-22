@@ -552,6 +552,19 @@ export interface ImportBatchItem {
   undoneAt: string | null;
 }
 
+export const IMPORT_UNDO_WINDOW_DAYS = 7;
+export const IMPORT_UNDO_WINDOW_MS = IMPORT_UNDO_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+
+export function isImportUndoAvailable(
+  createdAt: string | Date,
+  nowMs: number = Date.now(),
+): boolean {
+  const createdMs =
+    createdAt instanceof Date ? createdAt.getTime() : Date.parse(createdAt);
+  if (!Number.isFinite(createdMs)) return false;
+  return nowMs - createdMs <= IMPORT_UNDO_WINDOW_MS;
+}
+
 export interface WorkspaceBootstrap {
   user: UserProfile;
   activeTestAccount: {

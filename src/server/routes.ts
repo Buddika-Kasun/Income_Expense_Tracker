@@ -44,6 +44,7 @@ import {
   FeedbackCategory,
   FeedbackStatus,
   FinancialPlanItem,
+  IMPORT_UNDO_WINDOW_DAYS,
   MatrixPayload,
   MatrixRowItem,
   TodoFrequency,
@@ -52,6 +53,7 @@ import {
   TodoScheduleType,
   UserFeedbackItem,
   UserPreferences,
+  isImportUndoAvailable,
 } from '../shared/types.ts';
 import {
   addOneMonthSameDay,
@@ -2261,6 +2263,11 @@ apiRouter.post('/import/batches/:batchId/undo', async (req: AuthRequest, res) =>
     }
     if (batch.isUndone) {
       return res.status(409).json({ error: 'This import has already been undone.' });
+    }
+    if (!isImportUndoAvailable(batch.createdAt)) {
+      return res.status(409).json({
+        error: `Undo is only available for ${IMPORT_UNDO_WINDOW_DAYS} days after importing.`,
+      });
     }
 
     const { removedCount, updated } = await db.transaction(async (tx) => {
