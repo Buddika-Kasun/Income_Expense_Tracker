@@ -55,16 +55,17 @@ export function WelcomeSplashScreen({
           </div>
 
           <div className="w-48 space-y-2.5">
-            <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+            <div className="relative h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
               <motion.div
-                initial={{ x: '-65%' }}
-                animate={{ x: '130%' }}
+                initial={{ x: '-100%' }}
+                animate={{ x: '200%' }}
                 transition={{
-                  duration: 1.25,
+                  duration: 1.4,
                   repeat: Infinity,
-                  ease: 'easeInOut',
+                  repeatType: 'loop',
+                  ease: 'linear',
                 }}
-                className="h-full w-1/2 rounded-full bg-gradient-to-r from-emerald-400 via-emerald-500 to-sky-500"
+                className="h-full w-1/2 rounded-full bg-gradient-to-r from-emerald-400 via-emerald-500 to-sky-500 will-change-transform"
               />
             </div>
             <div className="inline-flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -183,16 +184,17 @@ export function WelcomeSplashScreen({
                 </span>
               </div>
             </div>
-            <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+            <div className="relative h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
               <motion.div
-                initial={{ x: '-65%' }}
-                animate={{ x: '130%' }}
+                initial={{ x: '-100%' }}
+                animate={{ x: '200%' }}
                 transition={{
-                  duration: 1.35,
+                  duration: 1.5,
                   repeat: Infinity,
-                  ease: 'easeInOut',
+                  repeatType: 'loop',
+                  ease: 'linear',
                 }}
-                className="h-full w-1/2 rounded-full bg-gradient-to-r from-emerald-400 via-emerald-500 to-sky-500"
+                className="h-full w-1/2 rounded-full bg-gradient-to-r from-emerald-400 via-emerald-500 to-sky-500 will-change-transform"
               />
             </div>
           </div>
