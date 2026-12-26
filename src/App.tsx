@@ -17,15 +17,18 @@ import {
   BookOpen,
   CalendarCheck2,
   CheckCircle2,
+  Coins,
   Download,
   HelpCircle,
   LayoutDashboard,
+  Lock,
   LogOut,
   Moon,
   Plus,
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
+  Snowflake,
   Sun,
   Terminal,
   Trash2,
@@ -40,16 +43,31 @@ import { DevView } from "./components/DevView";
 import { GuidedTourModal, TourTargetTab } from "./components/GuidedTourModal";
 import { LedgerView } from "./components/LedgerView";
 import { ManualView } from "./components/ManualView";
-import { MatrixView } from "./components/MatrixView";
+import { TermsConditionsView } from "./components/TermsConditionsView";
+import { CoachStepId, OnboardingCoach } from "./components/OnboardingCoach";
 import { OverviewView } from "./components/OverviewView";
 import { SheetImporterModal } from "./components/SheetImporterModal";
+import {
+  CreateTodoPayload,
+  CreateTodoResult,
+  PayTodoPayload,
+  UpdateTodoPayload,
+} from "./components/TodoSection";
+import { TodoDetailTarget } from "./components/TodoItemDetailView";
+import { TodoWorkspaceView } from "./components/TodoWorkspaceView";
+import { WelcomeSplashScreen } from "./components/WelcomeSplashScreen";
 import {
   apiRequest,
   setAuthTokenProvider,
   setDevTestAccountId,
 } from "./lib/api";
 import { auth, googleAuthProvider } from "./lib/firebase";
-import { formatCurrency } from "./lib/formatters";
+import { formatCurrency, getTodayIsoInTimezone } from "./lib/formatters";
+import {
+  EntryFormMode,
+  findDebtIncomeType,
+  getTypesForMode,
+} from "./shared/debt";
 import {
   BudgetBucket,
   ChartVariant,
@@ -61,14 +79,15 @@ import {
   SafeCardConfig,
   ThemeMode,
   TypeNature,
+  UpdateTodoSchedulePayload,
   UserPreferences,
   WidgetPage,
   WorkspaceBootstrap,
+  isImportUndoAvailable,
 } from "./shared/types";
-import { MatrixItemDetailView } from "./components/MatrixItemDetailView";
 import { usePullToRefresh } from "./lib/usePullToRefresh";
 import { PullToRefreshSpinner } from "./components/PullToRefreshSpinner";
-import { ConfirmProvider } from "./components/ConfirmDialog";
+import { ConfirmProvider, useConfirm } from "./components/ConfirmDialog";
 import { usePWAInstall } from "./lib/usePWAInstall";
 import {
   PWAAppModal,
@@ -77,6 +96,39 @@ import {
 } from "./components/PWAInstallControl";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 
+function ConfirmUndoImportButton({
+  batch,
+  disabled,
+  isUndoing,
+  onConfirmUndo,
+}: {
+  batch: ImportBatchItem;
+  disabled: boolean;
+  isUndoing: boolean;
+  onConfirmUndo: (batchId: number) => Promise<void>;
+}) {
+  const confirm = useConfirm();
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={async () => {
+        const ok = await confirm({
+          title: "Undo Spreadsheet Import?",
+          description: `Revert "${batch.fileName}" (${batch.summary})? All entries or items created by this import will be removed.`,
+          confirmText: "Undo Import",
+          tone: "warning",
+        });
+        if (ok) await onConfirmUndo(batch.id);
+      }}
+      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+    >
+      <RotateCcw className={`w-3 h-3 ${isUndoing ? "animate-spin" : ""}`} />
+      <span>{isUndoing ? "Undoing..." : "Undo Import"}</span>
+    </button>
+  );
+}
+
 type ActiveTab =
   | "overview"
   | "ledger"
@@ -84,6 +136,7 @@ type ActiveTab =
   | "analytics"
   | "customize"
   | "manual"
+  | "terms"
   | "admin"
   | "dev";
 
@@ -104,8 +157,8 @@ const BASE_NAV_ITEMS: NavItem[] = [
   { id: "ledger", label: "Ledger", mobileLabel: "Ledger", icon: BookOpen },
   {
     id: "matrix",
-    label: "To-Do Matrix",
-    mobileLabel: "Matrix",
+    label: "To-Do",
+    mobileLabel: "To-Do",
     icon: CalendarCheck2,
   },
   {
@@ -143,18 +196,26 @@ export default function App() {
   const [localTheme, setLocalTheme] = useState<ThemeMode>("dark");
 
   const [quickEntryOpen, setQuickEntryOpen] = useState(false);
+  const [qeMode, setQeMode] = useState<EntryFormMode>("EXPENSE");
   const [qeDate, setQeDate] = useState(() =>
-    new Date().toISOString().slice(0, 10),
+    getTodayIsoInTimezone(workspace?.preferences.timezone),
   );
   const [qeName, setQeName] = useState("");
   const [qeValue, setQeValue] = useState("");
   const [qeTypeId, setQeTypeId] = useState<number>(0);
   const [qeNote, setQeNote] = useState("");
+  const [qeScheduleRepayment, setQeScheduleRepayment] = useState(true);
+  const [qeRepayDate, setQeRepayDate] = useState(() =>
+    getTodayIsoInTimezone(workspace?.preferences.timezone),
+  );
+  const [qeRepayFrozen, setQeRepayFrozen] = useState(true);
   const [qeSubmitting, setQeSubmitting] = useState(false);
   const [qeError, setQeError] = useState<string | null>(null);
 
   const loadSeqRef = useRef(0);
   const skipNextCycleEffectRef = useRef(false);
+  const qeInFlightRef = useRef(false);
+  const undoInFlightRef = useRef(false);
 
   const [importerOpen, setImporterOpen] = useState(false);
   const [importBanner, setImportBanner] = useState<{
@@ -172,11 +233,18 @@ export default function App() {
   const [matrixDetailItemId, setMatrixDetailItemId] = useState<number | null>(
     null,
   );
+  const [todoDetailTarget, setTodoDetailTarget] =
+    useState<TodoDetailTarget | null>(null);
 
   // Guided Tour state (auto-launches once for first-time users, replayable anytime from Help & Manual)
   const [tourOpen, setTourOpen] = useState(false);
   const [tourAutoTriggered, setTourAutoTriggered] = useState(false);
   const [tourIsFirstTime, setTourIsFirstTime] = useState(false);
+
+  // Interactive New-User Setup Coach state
+  const [setupCoachOpen, setSetupCoachOpen] = useState(false);
+  const [coachStepId, setCoachStepId] = useState<CoachStepId>("click-nav-ledger");
+  const [setupCoachMandatory, setSetupCoachMandatory] = useState(false);
 
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -325,6 +393,7 @@ export default function App() {
   useEffect(() => {
     if (activeTab !== "matrix") {
       setMatrixDetailItemId(null);
+      setTodoDetailTarget(null);
     }
   }, [activeTab]);
 
@@ -338,15 +407,17 @@ export default function App() {
     }
   }, [firebaseUser, selectedCycleId, loadWorkspace]);
 
-  // Trigger optional onboarding tour automatically on first login
+  // Trigger optional onboarding tour automatically on first login,
+  // or resume interactive setup coach if tour finished with 0 cycles
   useEffect(() => {
     if (!workspace || workspace.activeTestAccount || tourAutoTriggered) return;
+    setTourAutoTriggered(true);
     if (workspace.preferences.hasCompletedTour === false) {
-      setTourAutoTriggered(true);
       setTourIsFirstTime(true);
       setTourOpen(true);
-    } else {
-      setTourAutoTriggered(true);
+    } else if (workspace.cycles.length === 0) {
+      setSetupCoachMandatory(true);
+      setSetupCoachOpen(true);
     }
   }, [workspace, tourAutoTriggered]);
 
@@ -370,6 +441,7 @@ export default function App() {
     setProfileMenuOpen(false);
     setDevTestAccountId(null);
     setTourOpen(false);
+    setSetupCoachOpen(false);
     setTourAutoTriggered(false);
     await signOut(auth);
     setSelectedCycleId(null);
@@ -380,6 +452,7 @@ export default function App() {
     navigateToOverview = false,
   ) => {
     setMatrixDetailItemId(null);
+    setTodoDetailTarget(null);
     setDevTestAccountId(testUserId);
     if (selectedCycleId !== null) {
       skipNextCycleEffectRef.current = true;
@@ -393,6 +466,7 @@ export default function App() {
 
   const handleExitTestAccount = async () => {
     setMatrixDetailItemId(null);
+    setTodoDetailTarget(null);
     setDevTestAccountId(null);
     if (selectedCycleId !== null) {
       skipNextCycleEffectRef.current = true;
@@ -403,32 +477,75 @@ export default function App() {
 
   const handleUpdatePreferences = async (patch: Partial<UserPreferences>) => {
     if (!workspace) return;
-    setWorkspace({
-      ...workspace,
-      preferences: { ...workspace.preferences, ...patch },
-    });
-    await apiRequest("/api/preferences", {
-      method: "PATCH",
-      body: JSON.stringify(patch),
-    });
-    await loadWorkspace(selectedCycleId);
+    const prevPreferences = workspace.preferences;
+    const needsAnalyticsReload =
+      patch.includeSavingsInPace !== undefined ||
+      patch.timezone !== undefined ||
+      patch.country !== undefined;
+    setWorkspace((prev) =>
+      prev
+        ? {
+            ...prev,
+            preferences: { ...prev.preferences, ...patch },
+          }
+        : prev,
+    );
+    try {
+      const updatedPrefs = await apiRequest<UserPreferences>("/api/preferences", {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      setWorkspace((prev) =>
+        prev ? { ...prev, preferences: updatedPrefs } : prev,
+      );
+      if (needsAnalyticsReload) {
+        await loadWorkspace(selectedCycleId);
+      }
+    } catch (err) {
+      setWorkspace((prev) =>
+        prev ? { ...prev, preferences: prevPreferences } : prev,
+      );
+      throw err;
+    }
   };
 
   const handleToggleTheme = () => {
     const nextTheme: ThemeMode = resolvedDark ? "light" : "dark";
     setLocalTheme(nextTheme);
     if (workspace) {
-      handleUpdatePreferences({ theme: nextTheme });
+      setWorkspace((prev) =>
+        prev
+          ? {
+              ...prev,
+              preferences: { ...prev.preferences, theme: nextTheme },
+            }
+          : prev,
+      );
+      apiRequest<UserPreferences>("/api/preferences", {
+        method: "PATCH",
+        body: JSON.stringify({ theme: nextTheme }),
+      }).catch(() => {
+        // Keep responsive local toggle even if transient error occurs
+      });
     }
   };
 
   const handleUpdateWidgets = async (nextWidgets: DashboardWidgetItem[]) => {
     if (!workspace) return;
-    setWorkspace({ ...workspace, widgets: nextWidgets });
-    await apiRequest("/api/widgets/layout", {
-      method: "PUT",
-      body: JSON.stringify({ widgets: nextWidgets }),
-    });
+    const prevWidgets = workspace.widgets;
+    setWorkspace((prev) => (prev ? { ...prev, widgets: nextWidgets } : prev));
+    try {
+      const saved = await apiRequest<DashboardWidgetItem[]>("/api/widgets/layout", {
+        method: "PUT",
+        body: JSON.stringify({ widgets: nextWidgets }),
+      });
+      if (Array.isArray(saved)) {
+        setWorkspace((prev) => (prev ? { ...prev, widgets: saved } : prev));
+      }
+    } catch (err) {
+      setWorkspace((prev) => (prev ? { ...prev, widgets: prevWidgets } : prev));
+      throw err;
+    }
   };
 
   const handleAddWidget = async (payload: {
@@ -439,11 +556,13 @@ export default function App() {
     page?: WidgetPage;
     config: SafeCardConfig;
   }) => {
-    await apiRequest("/api/widgets", {
+    const created = await apiRequest<DashboardWidgetItem>("/api/widgets", {
       method: "POST",
       body: JSON.stringify(payload),
     });
-    await loadWorkspace(selectedCycleId);
+    setWorkspace((prev) =>
+      prev ? { ...prev, widgets: [...prev.widgets, created] } : prev,
+    );
   };
 
   const handlePatchWidget = async (
@@ -456,24 +575,45 @@ export default function App() {
       config?: SafeCardConfig;
     },
   ) => {
-    await apiRequest(`/api/widgets/${id}`, {
+    const updated = await apiRequest<DashboardWidgetItem>(`/api/widgets/${id}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
     });
-    await loadWorkspace(selectedCycleId);
+    setWorkspace((prev) =>
+      prev
+        ? {
+            ...prev,
+            widgets: prev.widgets.map((w) => (w.id === id ? updated : w)),
+          }
+        : prev,
+    );
   };
 
   const handleDeleteWidget = async (id: number) => {
     await apiRequest(`/api/widgets/${id}`, { method: "DELETE" });
-    await loadWorkspace(selectedCycleId);
+    setWorkspace((prev) =>
+      prev
+        ? { ...prev, widgets: prev.widgets.filter((w) => w.id !== id) }
+        : prev,
+    );
   };
 
   const handleResetWidgets = async () => {
-    await apiRequest("/api/widgets/reset", {
+    const inserted = await apiRequest<DashboardWidgetItem[]>("/api/widgets/reset", {
       method: "POST",
       body: JSON.stringify({ page: "overview" }),
     });
-    await loadWorkspace(selectedCycleId);
+    setWorkspace((prev) =>
+      prev
+        ? {
+            ...prev,
+            widgets: [
+              ...inserted,
+              ...prev.widgets.filter((w) => w.page !== "overview"),
+            ],
+          }
+        : prev,
+    );
   };
 
   const handleCreateCycle = async (payload: {
@@ -574,6 +714,11 @@ export default function App() {
       name: string;
       value: number;
       note: string;
+      mode?: EntryFormMode;
+      isDebt?: boolean;
+      scheduleRepayment?: boolean;
+      repayDate?: string;
+      repayFrozen?: boolean;
     },
   ) => {
     if (payload.id) {
@@ -600,6 +745,15 @@ export default function App() {
     await apiRequest("/api/entries/bulk-delete", {
       method: "POST",
       body: JSON.stringify({ ids: entryIds }),
+    });
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const handleReorderEntries = async (cycleId: number, entryIds: number[]) => {
+    if (entryIds.length === 0) return;
+    await apiRequest(`/api/cycles/${cycleId}/entries/reorder`, {
+      method: "PATCH",
+      body: JSON.stringify({ entryIds }),
     });
     await loadWorkspace(selectedCycleId);
   };
@@ -678,6 +832,91 @@ export default function App() {
     await loadWorkspace(selectedCycleId);
   };
 
+  const handleReorderMatrix = async (itemIds: number[]) => {
+    if (itemIds.length === 0) return;
+    await apiRequest("/api/matrix/reorder", {
+      method: "PATCH",
+      body: JSON.stringify({ itemIds }),
+    });
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const handleCreateTodo = async (
+    payload: CreateTodoPayload,
+  ): Promise<CreateTodoResult> => {
+    const res = await apiRequest<CreateTodoResult>("/api/todos", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    await loadWorkspace(selectedCycleId);
+    return res;
+  };
+
+  const handleUpdateTodo = async (
+    todoId: number,
+    payload: UpdateTodoPayload,
+  ) => {
+    await apiRequest(`/api/todos/${todoId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const handlePayTodo = async (todoId: number, payload: PayTodoPayload) => {
+    await apiRequest(`/api/todos/${todoId}/pay`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const handleDeleteTodo = async (todoId: number) => {
+    await apiRequest(`/api/todos/${todoId}`, { method: "DELETE" });
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const handleReorderTodos = async (todoIds: number[]) => {
+    if (todoIds.length === 0) return;
+    await apiRequest("/api/todos/reorder", {
+      method: "PATCH",
+      body: JSON.stringify({ todoIds }),
+    });
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const handleUpdateTodoSchedule = async (
+    scheduleId: number,
+    payload: UpdateTodoSchedulePayload,
+  ) => {
+    await apiRequest(`/api/todo-schedules/${scheduleId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const handleStopTodoSchedule = async (
+    scheduleId: number,
+    deleteUnpaid: boolean,
+  ) => {
+    await apiRequest(
+      `/api/todo-schedules/${scheduleId}?deleteUnpaid=${deleteUnpaid ? "true" : "false"}`,
+      { method: "DELETE" },
+    );
+    await loadWorkspace(selectedCycleId);
+  };
+
+  const resolvedTodayIso = useMemo(() => {
+    if (workspace?.analytics?.dailyBudgetPace?.todayIso) {
+      return workspace.analytics.dailyBudgetPace.todayIso;
+    }
+    return getTodayIsoInTimezone(workspace?.preferences.timezone);
+  }, [
+    workspace?.analytics?.dailyBudgetPace?.todayIso,
+    workspace?.preferences.timezone,
+  ]);
+
   const handleCreateType = async (payload: {
     kind: TypeNature;
     name: string;
@@ -708,6 +947,32 @@ export default function App() {
     await loadWorkspace(selectedCycleId);
   };
 
+  const applyPlanStateUpdate = (nextPlans: FinancialPlanItem[]) => {
+    const sorted = [...nextPlans].sort(
+      (a, b) => a.targetDate.localeCompare(b.targetDate) || a.id - b.id,
+    );
+    const plansTotalTarget = sorted.reduce((acc, p) => acc + p.targetAmount, 0);
+    const plansTotalSaved = sorted.reduce((acc, p) => acc + p.currentAmount, 0);
+    const plansCompletionPct =
+      plansTotalTarget > 0
+        ? Math.min(100, Math.round((plansTotalSaved / plansTotalTarget) * 100))
+        : 0;
+    setWorkspace((prev) =>
+      prev
+        ? {
+            ...prev,
+            plans: sorted,
+            overall: {
+              ...prev.overall,
+              plansTotalTarget,
+              plansTotalSaved,
+              plansCompletionPct,
+            },
+          }
+        : prev,
+    );
+  };
+
   const handleCreatePlan = async (payload: {
     title: string;
     targetAmount: number;
@@ -716,27 +981,31 @@ export default function App() {
     color: string;
     note: string;
   }) => {
-    await apiRequest("/api/plans", {
+    const created = await apiRequest<FinancialPlanItem>("/api/plans", {
       method: "POST",
       body: JSON.stringify(payload),
     });
-    await loadWorkspace(selectedCycleId);
+    applyPlanStateUpdate([...(workspace?.plans || []), created]);
   };
 
   const handleUpdatePlan = async (
     id: number,
     payload: Partial<FinancialPlanItem>,
   ) => {
-    await apiRequest(`/api/plans/${id}`, {
+    const updated = await apiRequest<FinancialPlanItem>(`/api/plans/${id}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
     });
-    await loadWorkspace(selectedCycleId);
+    applyPlanStateUpdate(
+      (workspace?.plans || []).map((p) => (p.id === id ? updated : p)),
+    );
   };
 
   const handleDeletePlan = async (id: number) => {
     await apiRequest(`/api/plans/${id}`, { method: "DELETE" });
-    await loadWorkspace(selectedCycleId);
+    applyPlanStateUpdate(
+      (workspace?.plans || []).filter((p) => p.id !== id),
+    );
   };
 
   const handleClaimInitialRoles = async () => {
@@ -745,6 +1014,8 @@ export default function App() {
   };
 
   const handleUndoImportBatch = async (batchId: number) => {
+    if (undoInFlightRef.current || undoingBatchId !== null) return;
+    undoInFlightRef.current = true;
     setUndoingBatchId(batchId);
     setBannerError(null);
     try {
@@ -767,6 +1038,7 @@ export default function App() {
         err instanceof Error ? err.message : "Failed to undo import batch",
       );
     } finally {
+      undoInFlightRef.current = false;
       setUndoingBatchId(null);
     }
   };
@@ -774,7 +1046,10 @@ export default function App() {
   const latestLedgerImportBatch = useMemo(
     () =>
       (workspace?.importBatches || []).find(
-        (b) => !b.isUndone && b.target === "entries",
+        (b) =>
+          !b.isUndone &&
+          b.target === "entries" &&
+          isImportUndoAvailable(b.createdAt),
       ) || null,
     [workspace?.importBatches],
   );
@@ -782,7 +1057,10 @@ export default function App() {
   const latestMatrixImportBatch = useMemo(
     () =>
       (workspace?.importBatches || []).find(
-        (b) => !b.isUndone && b.target === "matrix",
+        (b) =>
+          !b.isUndone &&
+          b.target === "matrix" &&
+          isImportUndoAvailable(b.createdAt),
       ) || null,
     [workspace?.importBatches],
   );
@@ -817,6 +1095,11 @@ export default function App() {
           // Non-blocking: tour still dismisses cleanly
         }
       }
+      // Force first-cycle & first-entry interactive coach if account has no cycles yet
+      if (workspace && !workspace.activeTestAccount && workspace.cycles.length === 0) {
+        setSetupCoachMandatory(true);
+        setSetupCoachOpen(true);
+      }
     },
     [workspace],
   );
@@ -826,12 +1109,16 @@ export default function App() {
     setTourOpen(true);
   }, []);
 
+  const handleStartSetupCoach = useCallback(() => {
+    setTourOpen(false);
+    setSetupCoachMandatory(false);
+    setSetupCoachOpen(true);
+  }, []);
+
   if (!authReady) {
     return (
       <MotionConfig reducedMotion="user">
-        <div className="min-h-screen bg-slate-50 dark:bg-[#090d14] flex items-center justify-center">
-          <div className="w-6 h-6 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-        </div>
+        <WelcomeSplashScreen statusMessage="Welcome! Checking your session..." />
       </MotionConfig>
     );
   }
@@ -891,6 +1178,13 @@ export default function App() {
                 <motion.button
                   key={item.id}
                   type="button"
+                  data-coach={
+                    item.id === "ledger"
+                      ? "nav-ledger"
+                      : item.id === "matrix"
+                        ? "nav-todo"
+                        : undefined
+                  }
                   initial={{ opacity: 0, x: -22 }}
                   animate={{ opacity: 1, x: 0 }}
                   transition={{
@@ -901,7 +1195,10 @@ export default function App() {
                   whileHover={{ x: 3 }}
                   whileTap={{ scale: 0.98 }}
                   onClick={() => {
-                    if (item.id === "matrix") setMatrixDetailItemId(null);
+                    if (item.id === "matrix") {
+                      setMatrixDetailItemId(null);
+                      setTodoDetailTarget(null);
+                    }
                     setActiveTab(item.id);
                   }}
                   className={`relative w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
@@ -987,13 +1284,15 @@ export default function App() {
                 transition={LOGO_PULSE_TRANSITION}
                 className="w-7 h-7 rounded object-contain shrink-0 will-change-transform"
               />
-              <span className="-ml-1 font-display text-[15px] font-bold tracking-tight whitespace-nowrap">
+              <span className="-ml-0.5 font-display text-[15px] font-bold tracking-tight whitespace-nowrap">
                 FinPulse
               </span>
             </motion.div>
             <span className="hidden md:inline text-sm font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
-              {visibleNavItems.find((i) => i.id === activeTab)?.label ||
-                "Overview"}
+              {activeTab === "terms"
+                ? "Terms & Conditions"
+                : visibleNavItems.find((i) => i.id === activeTab)?.label ||
+                  "Overview"}
             </span>
           </div>
 
@@ -1004,7 +1303,10 @@ export default function App() {
                 data-tour="quick-entry"
                 whileHover={{ scale: 1.03 }}
                 whileTap={{ scale: 0.96 }}
-                onClick={() => setQuickEntryOpen(true)}
+                onClick={() => {
+                  setQeDate(resolvedTodayIso);
+                  setQuickEntryOpen(true);
+                }}
                 className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-emerald-500 text-slate-950 text-[11px] sm:text-xs font-semibold hover:opacity-95 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -1184,12 +1486,20 @@ export default function App() {
           )}
 
           {(() => {
-            const pace = workspace?.analytics?.dailyBudgetPace;
+            const warnAnalytics = workspace?.runningAnalytics;
+            const pace = warnAnalytics?.dailyBudgetPace;
             const warnLevel = pace?.incomeWarningLevel;
-            if (!workspace?.analytics || !pace || !warnLevel || warnLevel === "NONE") {
+            if (
+              !warnAnalytics ||
+              warnAnalytics.cycle.status === "CLOSED" ||
+              !pace ||
+              pace.isCycleClosed ||
+              !warnLevel ||
+              warnLevel === "NONE"
+            ) {
               return null;
             }
-            const warnKey = `${workspace.analytics.cycle.id}:${warnLevel}`;
+            const warnKey = `${warnAnalytics.cycle.id}:${warnLevel}`;
             if (dismissedIncomeWarnKey === warnKey) return null;
             const isExceeded = warnLevel === "EXCEEDED";
             return (
@@ -1207,21 +1517,21 @@ export default function App() {
                     {isExceeded ? (
                       <>
                         <strong>Income Ceiling Exceeded:</strong>{" "}
-                        {workspace.analytics.cycle.title} has used{" "}
+                        {warnAnalytics.cycle.title} has used{" "}
                         <strong className="font-mono tabular-nums">
                           {pace.cycleIncomeUsedPct}%
                         </strong>{" "}
                         of total income (
                         <span className="font-mono tabular-nums">
                           {formatCurrency(
-                            workspace.analytics.summary.totalOutflow,
+                            warnAnalytics.summary.totalOutflow,
                             workspace.preferences,
                           )}
                         </span>{" "}
                         /{" "}
                         <span className="font-mono tabular-nums">
                           {formatCurrency(
-                            workspace.analytics.summary.totalIncome,
+                            warnAnalytics.summary.totalIncome,
                             workspace.preferences,
                           )}
                         </span>
@@ -1230,14 +1540,14 @@ export default function App() {
                     ) : (
                       <>
                         <strong>95% Total Income Warning:</strong>{" "}
-                        {workspace.analytics.cycle.title} has reached{" "}
+                        {warnAnalytics.cycle.title} has reached{" "}
                         <strong className="font-mono tabular-nums">
                           {pace.cycleIncomeUsedPct}%
                         </strong>{" "}
                         of total income —{" "}
                         <span className="font-mono tabular-nums font-semibold">
                           {formatCurrency(
-                            Math.max(0, workspace.analytics.summary.remainingBalance),
+                            Math.max(0, warnAnalytics.summary.remainingBalance),
                             workspace.preferences,
                           )}
                         </span>{" "}
@@ -1291,20 +1601,15 @@ export default function App() {
                   <span>{importBanner.message}</span>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  {importBanner.batch && !importBanner.batch.isUndone && (
-                    <button
-                      type="button"
+                  {importBanner.batch &&
+                    !importBanner.batch.isUndone &&
+                    isImportUndoAvailable(importBanner.batch.createdAt) && (
+                    <ConfirmUndoImportButton
+                      batch={importBanner.batch}
                       disabled={undoingBatchId !== null}
-                      onClick={() => handleUndoImportBatch(importBanner.batch!.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>
-                        {undoingBatchId === importBanner.batch.id
-                          ? "Undoing..."
-                          : "Undo Import"}
-                      </span>
-                    </button>
+                      isUndoing={undoingBatchId === importBanner.batch.id}
+                      onConfirmUndo={handleUndoImportBatch}
+                    />
                   )}
                   <button
                     type="button"
@@ -1320,14 +1625,11 @@ export default function App() {
           </AnimatePresence>
 
           {loadingWorkspace && !workspace ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <div
-                  key={i}
-                  className="h-28 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] animate-pulse"
-                />
-              ))}
-            </div>
+            <WelcomeSplashScreen
+              compact={true}
+              userName={firebaseUser.displayName}
+              statusMessage="Loading your pay cycles, ledger entries, and analytics..."
+            />
           ) : workspace ? (
             <AnimatePresence mode="wait">
               <motion.div
@@ -1341,6 +1643,7 @@ export default function App() {
                 {activeTab === "overview" && (
                   <OverviewView
                     analytics={workspace.analytics}
+                    runningAnalytics={workspace.runningAnalytics}
                     overall={workspace.overall}
                     cycles={workspace.cycles}
                     entries={workspace.entries}
@@ -1355,7 +1658,29 @@ export default function App() {
                     onPatchWidget={handlePatchWidget}
                     onDeleteWidget={handleDeleteWidget}
                     onResetWidgets={handleResetWidgets}
-                    onOpenQuickEntry={() => setQuickEntryOpen(true)}
+                    onOpenQuickEntry={() => {
+                      const today = resolvedTodayIso;
+                      const activeCycleObj =
+                        workspace.cycles.find((c) => c.id === selectedCycleId) ||
+                        workspace.cycles.find((c) => c.status === "RUNNING") ||
+                        workspace.cycles[0];
+                      const expTypes = getTypesForMode(workspace.types, "EXPENSE", "ledger");
+                      setQeMode("EXPENSE");
+                      setQeDate(today);
+                      setQeName("");
+                      setQeValue("");
+                      setQeNote("");
+                      setQeTypeId(expTypes[0]?.id || workspace.types[0]?.id || 0);
+                      setQeScheduleRepayment(true);
+                      setQeRepayDate(
+                        activeCycleObj?.expectedEnd && activeCycleObj.expectedEnd >= today
+                          ? activeCycleObj.expectedEnd
+                          : today,
+                      );
+                      setQeRepayFrozen(true);
+                      setQeError(null);
+                      setQuickEntryOpen(true);
+                    }}
                     onCreateFirstCycle={handleCreateFirstCycle}
                     onInspectLedger={() => setActiveTab("ledger")}
                   />
@@ -1381,6 +1706,7 @@ export default function App() {
                     onSaveEntry={handleSaveEntry}
                     onDeleteEntry={handleDeleteEntry}
                     onBulkDeleteEntries={handleBulkDeleteEntries}
+                    onReorderEntries={handleReorderEntries}
                     onOpenImporter={() => setImporterOpen(true)}
                     openCycleModalOnMount={requestCycleModal}
                     onCycleModalOpened={() => setRequestCycleModal(false)}
@@ -1395,67 +1721,55 @@ export default function App() {
                     latestImportBatch={latestLedgerImportBatch}
                     onUndoImport={handleUndoImportBatch}
                     undoingImport={undoingBatchId !== null}
+                    todos={workspace.todos || []}
+                    todayIso={resolvedTodayIso}
+                    disableCloseConfirm={
+                      setupCoachOpen &&
+                      (coachStepId === "inspect-close-options" ||
+                        coachStepId === "force-cancel-close")
+                    }
+                    onCreateTodo={handleCreateTodo}
+                    onUpdateTodo={handleUpdateTodo}
+                    onPayTodo={handlePayTodo}
+                    onDeleteTodo={handleDeleteTodo}
+                    onReorderTodos={handleReorderTodos}
                   />
                 )}
 
-                {activeTab === "matrix" &&
-                  (matrixDetailItemId !== null ? (
-                    (() => {
-                      const item = workspace.matrix.items.find(
-                        (i) => i.id === matrixDetailItemId,
-                      );
-                      if (!item) {
-                        // Item was deleted — fall back to the matrix list
-                        return (
-                          <MatrixView
-                            matrix={workspace.matrix}
-                            types={workspace.types}
-                            preferences={workspace.preferences}
-                            onToggleCheckoff={handleToggleCheckoff}
-                            onAddMonth={handleAddMonth}
-                            onRemoveMonth={handleRemoveMonth}
-                            onCreateItem={handleCreateMatrixItem}
-                            onUpdateItem={handleUpdateMatrixItem}
-                            onDeleteItem={handleDeleteMatrixItem}
-                            onBulkDeleteItems={handleBulkDeleteMatrixItems}
-                            onOpenImporter={() => setImporterOpen(true)}
-                            onOpenItemDetail={(id) => setMatrixDetailItemId(id)}
-                            latestImportBatch={latestMatrixImportBatch}
-                            onUndoImport={handleUndoImportBatch}
-                            undoingImport={undoingBatchId !== null}
-                          />
-                        );
-                      }
-                      return (
-                        <MatrixItemDetailView
-                          item={item}
-                          allMonths={workspace.matrix.activeMonths}
-                          types={workspace.types}
-                          preferences={workspace.preferences}
-                          onBack={() => setMatrixDetailItemId(null)}
-                          onToggleCheckoff={handleToggleCheckoff}
-                        />
-                      );
-                    })()
-                  ) : (
-                    <MatrixView
-                      matrix={workspace.matrix}
-                      types={workspace.types}
-                      preferences={workspace.preferences}
-                      onToggleCheckoff={handleToggleCheckoff}
-                      onAddMonth={handleAddMonth}
-                      onRemoveMonth={handleRemoveMonth}
-                      onCreateItem={handleCreateMatrixItem}
-                      onUpdateItem={handleUpdateMatrixItem}
-                      onDeleteItem={handleDeleteMatrixItem}
-                      onBulkDeleteItems={handleBulkDeleteMatrixItems}
-                      onOpenImporter={() => setImporterOpen(true)}
-                      onOpenItemDetail={(id) => setMatrixDetailItemId(id)}
-                      latestImportBatch={latestMatrixImportBatch}
-                      onUndoImport={handleUndoImportBatch}
-                      undoingImport={undoingBatchId !== null}
-                    />
-                  ))}
+                {activeTab === "matrix" && (
+                  <TodoWorkspaceView
+                    todos={workspace.todos || []}
+                    todoSchedules={workspace.todoSchedules || []}
+                    cycles={workspace.cycles}
+                    todayIso={resolvedTodayIso}
+                    types={workspace.types}
+                    preferences={workspace.preferences}
+                    todoDetailTarget={todoDetailTarget}
+                    onSelectTodoDetail={setTodoDetailTarget}
+                    onCreateTodo={handleCreateTodo}
+                    onUpdateTodo={handleUpdateTodo}
+                    onPayTodo={handlePayTodo}
+                    onDeleteTodo={handleDeleteTodo}
+                    onReorderTodos={handleReorderTodos}
+                    onUpdateTodoSchedule={handleUpdateTodoSchedule}
+                    onStopTodoSchedule={handleStopTodoSchedule}
+                    matrix={workspace.matrix}
+                    matrixDetailItemId={matrixDetailItemId}
+                    onSelectMatrixDetailItem={(id) => setMatrixDetailItemId(id)}
+                    onToggleCheckoff={handleToggleCheckoff}
+                    onAddMonth={handleAddMonth}
+                    onRemoveMonth={handleRemoveMonth}
+                    onCreateMatrixItem={handleCreateMatrixItem}
+                    onUpdateMatrixItem={handleUpdateMatrixItem}
+                    onDeleteMatrixItem={handleDeleteMatrixItem}
+                    onBulkDeleteMatrixItems={handleBulkDeleteMatrixItems}
+                    onReorderMatrix={handleReorderMatrix}
+                    onOpenImporter={() => setImporterOpen(true)}
+                    latestImportBatch={latestMatrixImportBatch}
+                    onUndoImport={handleUndoImportBatch}
+                    undoingImport={undoingBatchId !== null}
+                  />
+                )}
 
                 {activeTab === "analytics" && (
                   <AnalyticsPlansView
@@ -1470,6 +1784,8 @@ export default function App() {
                     plans={workspace.plans}
                     widgets={workspace.widgets}
                     preferences={workspace.preferences}
+                    user={workspace.user}
+                    todayIso={resolvedTodayIso}
                     isDark={resolvedDark}
                     onAddWidget={handleAddWidget}
                     onPatchWidget={handlePatchWidget}
@@ -1503,7 +1819,30 @@ export default function App() {
                     user={workspace.user}
                     preferences={workspace.preferences}
                     onStartTour={handleStartManualTour}
+                    onStartSetupCoach={handleStartSetupCoach}
                     onNavigateTab={(tab) => setActiveTab(tab)}
+                    onOpenTerms={() => {
+                      setActiveTab("terms");
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                  />
+                )}
+
+                {activeTab === "terms" && (
+                  <TermsConditionsView
+                    backLabel="Back to Help & Manual"
+                    onBack={() => {
+                      setActiveTab("manual");
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                    onOpenFeedback={() => {
+                      setActiveTab("manual");
+                      setTimeout(() => {
+                        document
+                          .getElementById("user-feedback")
+                          ?.scrollIntoView({ behavior: "smooth" });
+                      }, 220);
+                    }}
                   />
                 )}
 
@@ -1544,6 +1883,13 @@ export default function App() {
             <motion.button
               key={item.id}
               type="button"
+              data-coach={
+                item.id === "ledger"
+                  ? "nav-ledger"
+                  : item.id === "matrix"
+                    ? "nav-todo"
+                    : undefined
+              }
               initial={{ opacity: 0, x: -12 }}
               animate={{ opacity: 1, x: 0 }}
               transition={{
@@ -1553,7 +1899,10 @@ export default function App() {
               }}
               whileTap={{ scale: 0.9 }}
               onClick={() => {
-                if (item.id === "matrix") setMatrixDetailItemId(null);
+                if (item.id === "matrix") {
+                  setMatrixDetailItemId(null);
+                  setTodoDetailTarget(null);
+                }
                 setActiveTab(item.id);
               }}
               className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer min-w-0 ${
@@ -1580,7 +1929,21 @@ export default function App() {
       </nav>
 
       <AnimatePresence>
-      {quickEntryOpen && workspace && (
+      {quickEntryOpen && workspace && (() => {
+        const qeDebtType = findDebtIncomeType(workspace.types);
+        const qeRelevantTypes = getTypesForMode(workspace.types, qeMode, "ledger");
+        const handleSelectQeMode = (nextMode: EntryFormMode) => {
+          setQeMode(nextMode);
+          setQeError(null);
+          const list = getTypesForMode(workspace.types, nextMode, "ledger");
+          if (list.length > 0 && !list.some((t) => t.id === qeTypeId)) {
+            setQeTypeId(list[0].id);
+          }
+          if (nextMode === "DEBT" && (!qeRepayDate || qeRepayDate < qeDate)) {
+            setQeRepayDate(qeDate);
+          }
+        };
+        return (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -1601,8 +1964,7 @@ export default function App() {
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (qeSubmitting) return;
-                // ← NEW: guard when no cycles exist
+                if (qeSubmitting || qeInFlightRef.current) return;
                 if (!workspace.cycles.length) {
                   setBannerError(
                     "Create a pay cycle first before logging an entry.",
@@ -1612,23 +1974,43 @@ export default function App() {
                 }
                 const cycleId = selectedCycleId || workspace.cycles[0]?.id;
                 const val = Number(qeValue);
+                const resolvedTypeId =
+                  qeMode === "DEBT" ? (qeDebtType?.id || qeTypeId) : qeTypeId;
                 if (
                   !cycleId ||
                   !qeName.trim() ||
                   !Number.isFinite(val) ||
                   val <= 0 ||
-                  !qeTypeId
-                )
+                  (qeMode !== "DEBT" && !resolvedTypeId)
+                ) {
+                  setQeError("Please fill all required fields with a positive amount.");
                   return;
+                }
+                if (qeMode === "DEBT" && qeScheduleRepayment) {
+                  if (!qeRepayDate) {
+                    setQeError("Select a repay date to schedule repayment.");
+                    return;
+                  }
+                  if (qeRepayDate < qeDate) {
+                    setQeError("Repay date cannot be earlier than the borrowed date.");
+                    return;
+                  }
+                }
+                qeInFlightRef.current = true;
                 setQeSubmitting(true);
                 setQeError(null);
                 try {
                   await handleSaveEntry(cycleId, {
-                    typeId: qeTypeId,
+                    typeId: resolvedTypeId,
                     date: qeDate,
                     name: qeName.trim(),
                     value: val,
                     note: qeNote.trim(),
+                    mode: qeMode,
+                    isDebt: qeMode === "DEBT",
+                    scheduleRepayment: qeMode === "DEBT" ? qeScheduleRepayment : false,
+                    repayDate: qeMode === "DEBT" && qeScheduleRepayment ? qeRepayDate : undefined,
+                    repayFrozen: qeMode === "DEBT" && qeScheduleRepayment ? qeRepayFrozen : undefined,
                   });
                   setQeName("");
                   setQeValue("");
@@ -1639,11 +2021,48 @@ export default function App() {
                     err instanceof Error ? err.message : "Failed to save entry",
                   );
                 } finally {
+                  qeInFlightRef.current = false;
                   setQeSubmitting(false);
                 }
               }}
               className="space-y-3.5 min-w-0"
             >
+              {/* Top 3 filter buttons: Income, Expense (default), Debt */}
+              <div className="space-y-1 min-w-0">
+                <label className="block text-xs font-medium text-slate-500">
+                  Entry Type
+                </label>
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  {(
+                    [
+                      { value: "INCOME", label: "Income" },
+                      { value: "EXPENSE", label: "Expense" },
+                      { value: "DEBT", label: "Debt" },
+                    ] as const
+                  ).map((opt) => {
+                    const active = qeMode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => handleSelectQeMode(opt.value)}
+                        className={`py-1.5 px-2 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? opt.value === "INCOME"
+                              ? "bg-emerald-500 text-slate-950 shadow-xs"
+                              : opt.value === "DEBT"
+                                ? "bg-amber-500 text-slate-950 shadow-xs"
+                                : "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs"
+                            : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
                 <div className="space-y-1 min-w-0">
                   <label className="block text-xs font-medium text-slate-500">
@@ -1683,27 +2102,94 @@ export default function App() {
                   required
                   value={qeName}
                   onChange={(e) => setQeName(e.target.value)}
-                  placeholder="e.g., Groceries, Fuel, Class Income"
+                  placeholder={
+                    qeMode === "DEBT"
+                      ? "e.g., Friend Loan, Salary Advance, Emergency Borrow"
+                      : qeMode === "INCOME"
+                        ? "e.g., Salary, Class Income, Bonus"
+                        : "e.g., Groceries, Fuel, Utilities"
+                  }
                   className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
                 />
               </div>
 
               <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
-                  Type & Nature
+                  Type &amp; Nature
                 </label>
-                <select
-                  value={qeTypeId}
-                  onChange={(e) => setQeTypeId(Number(e.target.value))}
-                  className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
-                >
-                  {workspace.types.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name} ({t.kind})
-                    </option>
-                  ))}
-                </select>
+                {qeMode === "DEBT" ? (
+                  <div className="w-full px-3 py-2 rounded-lg border border-amber-300/70 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 text-xs flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-200">
+                      <Coins className="w-3.5 h-3.5 shrink-0" />
+                      <span>{qeDebtType?.name || "Debt"} (INCOME)</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
+                      <Lock className="w-3 h-3" />
+                      <span>Fixed · Added to cycle income</span>
+                    </span>
+                  </div>
+                ) : (
+                  <select
+                    value={qeTypeId}
+                    onChange={(e) => setQeTypeId(Number(e.target.value))}
+                    className="w-full min-w-0 max-w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-sm"
+                  >
+                    {qeRelevantTypes.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.kind})
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
+
+              {qeMode === "DEBT" && (
+                <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/50 dark:bg-amber-950/15 space-y-2.5 min-w-0">
+                  <label className="flex items-start gap-2 cursor-pointer text-xs">
+                    <input
+                      type="checkbox"
+                      checked={qeScheduleRepayment}
+                      onChange={(e) => setQeScheduleRepayment(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300 dark:border-slate-700 accent-amber-500 cursor-pointer shrink-0"
+                    />
+                    <div>
+                      <span className="font-semibold text-slate-800 dark:text-slate-100">
+                        Schedule repayment date in To-Do
+                      </span>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Adds an unpaid Debt Repayment reminder to To-Do (works even if the future cycle is not created yet).
+                      </p>
+                    </div>
+                  </label>
+                  {qeScheduleRepayment && (
+                    <div className="space-y-2 pt-1">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-slate-500">
+                          Repay Date
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          min={qeDate}
+                          value={qeRepayDate}
+                          onChange={(e) => setQeRepayDate(e.target.value)}
+                          className="w-full min-w-0 max-w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
+                        />
+                      </div>
+                      <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={qeRepayFrozen}
+                          onChange={(e) => setQeRepayFrozen(e.target.checked)}
+                          className="rounded border-slate-300 dark:border-slate-700 accent-sky-500 cursor-pointer"
+                        />
+                        <Snowflake className="w-3 h-3 text-sky-500 shrink-0" />
+                        <span>Freeze repayment from Smart Budget Limit</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-500">
@@ -1749,7 +2235,8 @@ export default function App() {
             </form>
           </motion.div>
         </motion.div>
-      )}
+        );
+      })()}
       </AnimatePresence>
 
       <AnimatePresence>
@@ -1819,8 +2306,26 @@ export default function App() {
         <GuidedTourModal
           open={tourOpen}
           isFirstTime={tourIsFirstTime}
+          hasCycles={workspace.cycles.length > 0}
           onNavigateTab={handleTourNavigate}
           onClose={handleCloseTour}
+        />
+      )}
+
+      {workspace && (
+        <OnboardingCoach
+          open={setupCoachOpen}
+          activeTab={activeTab}
+          cyclesCount={workspace.cycles.length}
+          entriesCount={workspace.entries.length}
+          todosCount={(workspace.todos || []).length}
+          schedulesCount={(workspace.todoSchedules || []).length}
+          requireMandatoryFirstEntry={setupCoachMandatory}
+          onStepChange={setCoachStepId}
+          onFinish={() => {
+            setSetupCoachOpen(false);
+            setSetupCoachMandatory(false);
+          }}
         />
       )}
 

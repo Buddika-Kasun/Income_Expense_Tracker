@@ -31,6 +31,7 @@ export interface SafeCardConfig {
   scope?: 'ALL_CYCLES' | 'ACTIVE_CYCLE';
   groupBy?: BuilderGroupBy;
   valueFormat?: 'currency' | 'number' | 'percent';
+  valueColor?: string;
 }
 
 export interface UserProfile {
@@ -166,6 +167,8 @@ export interface UserPreferences {
   decimalPlaces: number;
   dateFormat: 'yyyy-MMM-dd' | 'dd/MM/yyyy' | 'yyyy-MM-dd' | 'MMM d, yyyy';
   matrixDateFormat: 'MMM -yyyy' | 'MM/yyyy';
+  country: string;
+  timezone: string;
   includeSavingsInPace: boolean;
   hasCompletedTour: boolean;
   activeMonths: string[];
@@ -203,6 +206,7 @@ export interface CycleEntryItem {
   name: string;
   value: number;
   note: string;
+  sortOrder?: number;
 }
 
 export interface MatrixCheckoffCell {
@@ -232,6 +236,60 @@ export interface MatrixPayload {
   monthlyTotals: Record<string, number>;
   plannedMonthlyTotal: number;
   grandTotalPaid: number;
+}
+
+export type TodoScheduleType = 'ONCE' | 'REPEAT';
+export type TodoFrequency = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'CUSTOM';
+
+export interface TodoScheduleItem {
+  id: number;
+  userId: number;
+  typeId: number;
+  name: string;
+  description: string;
+  plannedAmount: number;
+  isFrozen: boolean;
+  startDate: string;
+  scheduleType: TodoScheduleType;
+  frequency: TodoFrequency | null;
+  customIntervalDays: number | null;
+  repeatEndDate: string | null;
+  excludedDates: string[];
+  isActive: boolean;
+}
+
+export interface UpdateTodoSchedulePayload {
+  name: string;
+  description: string;
+  typeId: number;
+  isFrozen: boolean;
+  startDate: string;
+  frequency: TodoFrequency;
+  customIntervalDays: number | null;
+  repeatEndDate: string | null;
+}
+
+export interface TodoItemRecord {
+  id: number;
+  userId: number;
+  scheduleId: number | null;
+  cycleId: number | null;
+  typeId: number;
+  name: string;
+  description: string;
+  plannedDate: string;
+  plannedAmount: number;
+  actualDate: string | null;
+  actualAmount: number | null;
+  isPaid: boolean;
+  isFrozen: boolean;
+  ledgerEntryId: number | null;
+  sourceEntryId?: number | null;
+  sortOrder?: number;
+  scheduleType?: TodoScheduleType;
+  frequency?: TodoFrequency | null;
+  customIntervalDays?: number | null;
+  repeatEndDate?: string | null;
 }
 
 export interface DashboardWidgetItem {
@@ -376,6 +434,10 @@ export interface DailyBudgetPace {
   safeIncomeRatio: number;
   warningIncomeRatio: number;
   safeBudgetCap: number;
+  frozenBudgetTotal: number;
+  frozenPaidTotal: number;
+  frozenUnpaidTotal: number;
+  discretionarySafeCap: number;
   cycleActiveSpend: number;
   cycleRemainingSafePool: number;
   cycleIncomeUsedPct: number;
@@ -409,6 +471,7 @@ export interface CycleAnalyticsPayload {
     remainingDaysInCycle: number;
     expenseDays: number;
     goodDays: number;
+    goodDayDates: string[];
     goodDaysPct: number;
     spentDaysPct: number;
     salaryUsagePct: number;
@@ -489,6 +552,19 @@ export interface ImportBatchItem {
   undoneAt: string | null;
 }
 
+export const IMPORT_UNDO_WINDOW_DAYS = 7;
+export const IMPORT_UNDO_WINDOW_MS = IMPORT_UNDO_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+
+export function isImportUndoAvailable(
+  createdAt: string | Date,
+  nowMs: number = Date.now(),
+): boolean {
+  const createdMs =
+    createdAt instanceof Date ? createdAt.getTime() : Date.parse(createdAt);
+  if (!Number.isFinite(createdMs)) return false;
+  return nowMs - createdMs <= IMPORT_UNDO_WINDOW_MS;
+}
+
 export interface WorkspaceBootstrap {
   user: UserProfile;
   activeTestAccount: {
@@ -501,9 +577,12 @@ export interface WorkspaceBootstrap {
   cycles: BillingCycleItem[];
   entries: CycleEntryItem[];
   matrix: MatrixPayload;
+  todos: TodoItemRecord[];
+  todoSchedules: TodoScheduleItem[];
   widgets: DashboardWidgetItem[];
   plans: FinancialPlanItem[];
   analytics: CycleAnalyticsPayload | null;
+  runningAnalytics: CycleAnalyticsPayload | null;
   overall: OverallAnalyticsPayload;
   importBatches: ImportBatchItem[];
 }

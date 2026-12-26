@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { motion } from 'motion/react';
 import { ArrowRight, BarChart3, CalendarCheck2, Moon, SlidersHorizontal, Sun } from 'lucide-react';
 import {
@@ -6,6 +7,7 @@ import {
   LOGO_PULSE_ANIMATE,
   LOGO_PULSE_TRANSITION,
 } from '../lib/motion';
+import { TermsConditionsView } from './TermsConditionsView';
 
 interface AuthGateProps {
   onSignIn: () => Promise<void>;
@@ -16,6 +18,28 @@ interface AuthGateProps {
 }
 
 export function AuthGate({ onSignIn, loading, error, isDark, onToggleTheme }: AuthGateProps) {
+  const [showTerms, setShowTerms] = useState(false);
+
+  const openTermsPage = () => {
+    setShowTerms(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  if (showTerms) {
+    return (
+      <TermsConditionsView
+        standalone
+        backLabel="Back to Sign In"
+        isDark={isDark}
+        onToggleTheme={onToggleTheme}
+        onBack={() => {
+          setShowTerms(false);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-dvh bg-slate-50 dark:bg-[#090d14] text-slate-900 dark:text-slate-100 flex flex-col justify-between px-4 py-4 sm:px-8">
       <header className="max-w-6xl w-full mx-auto flex items-center justify-between gap-8">
@@ -96,6 +120,18 @@ export function AuthGate({ onSignIn, loading, error, isDark, onToggleTheme }: Au
               Includes pre-loaded salary cycle & To-Do matrix starter workspace
             </span>
           </div>
+
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            By continuing, you agree to our{' '}
+            <button
+              type="button"
+              onClick={openTermsPage}
+              className="text-slate-700 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 underline underline-offset-2 font-medium cursor-pointer"
+            >
+              Terms &amp; Conditions
+            </button>
+            .
+          </p>
 
           {error && (
             <div className="p-3 rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
@@ -178,8 +214,18 @@ export function AuthGate({ onSignIn, loading, error, isDark, onToggleTheme }: Au
         </div>
       </main>
 
-      <footer className="max-w-6xl w-full mx-auto text-xs text-slate-500 dark:text-slate-500 flex items-center justify-between">
-        <span>FinPulse Personal Finance</span>
+      <footer className="max-w-6xl w-full mx-auto text-xs text-slate-500 dark:text-slate-500 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span>FinPulse Personal Finance</span>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            onClick={openTermsPage}
+            className="text-slate-600 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 underline-offset-2 hover:underline transition-colors cursor-pointer"
+          >
+            Terms &amp; Conditions
+          </button>
+        </div>
         <span>
           Developed by &nbsp;
           <a

@@ -133,3 +133,66 @@ export function formatMatrixMonthLabel(
   if (idx < 0) return monthKey;
   return `${String(idx + 1).padStart(2, '0')}/${match[2]}`;
 }
+
+export interface CountryTimezonePreset {
+  country: string;
+  timezone: string;
+  label: string;
+}
+
+export const COUNTRY_TIMEZONE_PRESETS: CountryTimezonePreset[] = [
+  { country: 'Sri Lanka', timezone: 'Asia/Colombo', label: 'Sri Lanka (UTC+05:30 · Colombo)' },
+  { country: 'India', timezone: 'Asia/Kolkata', label: 'India (UTC+05:30 · Kolkata)' },
+  { country: 'United Arab Emirates', timezone: 'Asia/Dubai', label: 'UAE (UTC+04:00 · Dubai)' },
+  { country: 'Saudi Arabia', timezone: 'Asia/Riyadh', label: 'Saudi Arabia (UTC+03:00 · Riyadh)' },
+  { country: 'Qatar', timezone: 'Asia/Qatar', label: 'Qatar (UTC+03:00 · Doha)' },
+  { country: 'Singapore', timezone: 'Asia/Singapore', label: 'Singapore (UTC+08:00)' },
+  { country: 'Malaysia', timezone: 'Asia/Kuala_Lumpur', label: 'Malaysia (UTC+08:00 · Kuala Lumpur)' },
+  { country: 'Japan', timezone: 'Asia/Tokyo', label: 'Japan (UTC+09:00 · Tokyo)' },
+  { country: 'United Kingdom', timezone: 'Europe/London', label: 'United Kingdom (London)' },
+  { country: 'Germany', timezone: 'Europe/Berlin', label: 'Germany (Berlin)' },
+  { country: 'France', timezone: 'Europe/Paris', label: 'France (Paris)' },
+  { country: 'United States (East)', timezone: 'America/New_York', label: 'United States — Eastern (New York)' },
+  { country: 'United States (Central)', timezone: 'America/Chicago', label: 'United States — Central (Chicago)' },
+  { country: 'United States (West)', timezone: 'America/Los_Angeles', label: 'United States — Pacific (Los Angeles)' },
+  { country: 'Canada (East)', timezone: 'America/Toronto', label: 'Canada — Eastern (Toronto)' },
+  { country: 'Australia (East)', timezone: 'Australia/Sydney', label: 'Australia — Eastern (Sydney)' },
+  { country: 'New Zealand', timezone: 'Pacific/Auckland', label: 'New Zealand (Auckland)' },
+];
+
+export function getTodayIsoInTimezone(timezone?: string): string {
+  const tz = timezone && timezone.trim() ? timezone.trim() : 'Asia/Colombo';
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // fallback below
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function formatTimestampInTimezone(date: Date, timezone?: string): string {
+  const tz = timezone && timezone.trim() ? timezone.trim() : 'Asia/Colombo';
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      year: 'numeric',
+      month: 'short',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+  }
+}
+

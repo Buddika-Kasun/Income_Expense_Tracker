@@ -8,7 +8,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   DateOrderMode,
@@ -17,7 +17,17 @@ import {
   parseSpreadsheetDate,
 } from '../lib/dateImport';
 import { FINPULSE_EASE } from '../lib/motion';
-import { BillingCycleItem, ImportBatchItem } from '../shared/types';
+import {
+  BillingCycleItem,
+  IMPORT_UNDO_WINDOW_DAYS,
+  ImportBatchItem,
+  isImportUndoAvailable,
+} from '../shared/types';
+import { useConfirm } from './ConfirmDialog';
+
+const MAX_SPREADSHEET_BYTES = 5 * 1024 * 1024;
+const MAX_PARSED_ROWS = 2500;
+const DISALLOWED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 interface ParsedPreviewEntry {
   date: string;
@@ -115,9 +125,12 @@ export function SheetImporterModal({
     rows: Array<{ name: string; plannedValue: number; checks: Record<string, boolean> }>;
   }>({ months: [], rows: [] });
   const [error, setError] = useState<string | null>(null);
+  const confirm = useConfirm();
   const [importing, setImporting] = useState(false);
   const [undoingBatchId, setUndoingBatchId] = useState<number | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const importInFlightRef = useRef(false);
+  const undoInFlightRef = useRef(false);
 
   const selectedCycleStartDate = useMemo(() => {
     const found = cycles.find((c) => c.id === cycleId) || cycles[0];
@@ -161,8 +174,12 @@ export function SheetImporterModal({
   );
 
   const handleFileChange = async (file: File | undefined) => {
-    if (!file) return;
+    if (!file || importing) return;
     setError(null);
+    if (file.size > MAX_SPREADSHEET_BYTES) {
+      setError('Spreadsheet file is too large (maximum 5 MB).');
+      return;
+    }
     setFileName(file.name);
     try {
       const buf = await file.arrayBuffer();
@@ -173,6 +190,10 @@ export function SheetImporterModal({
         raw: true,
         defval: '',
       });
+      if (rawRows.length > MAX_PARSED_ROWS + 50) {
+        setError(`Spreadsheet exceeds maximum limit of ${MAX_PARSED_ROWS} rows.`);
+        return;
+      }
       const formattedMatrixRows = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, {
         header: 1,
         raw: false,
@@ -197,7 +218,12 @@ export function SheetImporterModal({
           const normalized = normalizeMatrixMonthHeader(cell);
           const formattedFallback = normalizeMatrixMonthHeader(subFormatted[colIdx]);
           const txt = normalized || formattedFallback;
-          if (txt && colIdx >= 2 && !txt.toLowerCase().includes('total')) {
+          if (
+            txt &&
+            colIdx >= 2 &&
+            !txt.toLowerCase().includes('total') &&
+            !DISALLOWED_KEYS.has(txt)
+          ) {
             months.push(txt);
             monthColIndexes.push(colIdx);
           }
@@ -209,7 +235,8 @@ export function SheetImporterModal({
           checks: Record<string, boolean>;
         }> = [];
 
-        for (let r = headerRowIdx + 2; r < rawRows.length; r++) {
+        const rowLimit = Math.min(rawRows.length, headerRowIdx + 2 + MAX_PARSED_ROWS);
+        for (let r = headerRowIdx + 2; r < rowLimit; r++) {
           const row = rawRows[r];
           if (!Array.isArray(row)) continue;
           const itemName = String(row[0] || '').trim();
@@ -218,9 +245,11 @@ export function SheetImporterModal({
           if (!Number.isFinite(plannedValue) || plannedValue <= 0) continue;
           const checks: Record<string, boolean> = {};
           monthColIndexes.forEach((colIdx, mIdx) => {
+            const monthKey = months[mIdx];
+            if (!monthKey || DISALLOWED_KEYS.has(monthKey)) return;
             const rawCell = row[colIdx];
             const rawStr = String(rawCell ?? '').trim().toLowerCase();
-            checks[months[mIdx]] =
+            checks[monthKey] =
               rawCell === true ||
               rawCell === 1 ||
               rawStr === 'true' ||
@@ -294,7 +323,8 @@ export function SheetImporterModal({
         dateOrder === 'AUTO' ? inferred : dateOrder;
 
       const parsedEntries: ParsedPreviewEntry[] = [];
-      for (let i = 0; i < rawJsonRows.length; i++) {
+      const maxEntries = Math.min(rawJsonRows.length, MAX_PARSED_ROWS);
+      for (let i = 0; i < maxEntries; i++) {
         const row = rawJsonRows[i];
         const fRow = formattedJsonRows[i] || {};
 
@@ -371,6 +401,8 @@ export function SheetImporterModal({
   };
 
   const handleConfirmImport = async () => {
+    if (importing || importInFlightRef.current) return;
+    importInFlightRef.current = true;
     setImporting(true);
     setError(null);
     try {
@@ -398,24 +430,37 @@ export function SheetImporterModal({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Import failed. Please try again.');
     } finally {
+      importInFlightRef.current = false;
       setImporting(false);
     }
   };
 
-  const handleUndo = async (batchId: number) => {
-    setUndoingBatchId(batchId);
+  const handleUndo = async (batch: ImportBatchItem) => {
+    if (undoInFlightRef.current || undoingBatchId !== null) return;
+    const ok = await confirm({
+      title: 'Undo Spreadsheet Import?',
+      description: `Revert "${batch.fileName}" (${batch.summary})? All imported rows from this batch will be removed.`,
+      confirmText: 'Undo Import',
+      tone: 'warning',
+    });
+    if (!ok) return;
+    undoInFlightRef.current = true;
+    setUndoingBatchId(batch.id);
     setError(null);
     try {
-      await onUndoBatch(batchId);
+      await onUndoBatch(batch.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to undo import batch.');
     } finally {
+      undoInFlightRef.current = false;
       setUndoingBatchId(null);
     }
   };
 
   const recentBatches = importBatches.slice(0, 6);
-  const activeBatchCount = recentBatches.filter((b) => !b.isUndone).length;
+  const activeBatchCount = recentBatches.filter(
+    (b) => !b.isUndone && isImportUndoAvailable(b.createdAt),
+  ).length;
 
   return (
     <motion.div
@@ -454,9 +499,10 @@ export function SheetImporterModal({
             )}
             <button
               type="button"
+              disabled={importing}
               onClick={onClose}
               aria-label="Close importer"
-              className="p-1 text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+              className="p-1 text-slate-400 hover:text-slate-800 dark:hover:text-white cursor-pointer disabled:opacity-40"
             >
               <X className="w-4 h-4" />
             </button>
@@ -474,13 +520,15 @@ export function SheetImporterModal({
             >
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3 space-y-2">
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  <span>Recent Sheet Imports (Undo Anytime)</span>
+                  <span>Recent Sheet Imports (Undo within {IMPORT_UNDO_WINDOW_DAYS} days)</span>
                   <span className="text-[11px] font-normal text-slate-500">
                     Removes imported rows safely
                   </span>
                 </div>
                 <div className="divide-y divide-slate-200/70 dark:divide-slate-800 max-h-44 overflow-y-auto">
-                  {recentBatches.map((batch) => (
+                  {recentBatches.map((batch) => {
+                    const canUndo = !batch.isUndone && isImportUndoAvailable(batch.createdAt);
+                    return (
                     <div
                       key={batch.id}
                       className="py-2 flex items-center justify-between gap-3 text-xs"
@@ -497,28 +545,33 @@ export function SheetImporterModal({
                         <span className="text-[11px] font-medium text-slate-400 shrink-0">
                           Undone
                         </span>
+                      ) : !canUndo ? (
+                        <span className="text-[11px] font-medium text-slate-400 shrink-0">
+                          Expired
+                        </span>
                       ) : (
                         <button
                           type="button"
-                          disabled={undoingBatchId !== null}
-                          onClick={() => handleUndo(batch.id)}
+                          disabled={undoingBatchId !== null || importing}
+                          onClick={() => handleUndo(batch)}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 text-[11px] font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer shrink-0"
                         >
-                          <RotateCcw className="w-3 h-3" />
+                          <RotateCcw className={`w-3 h-3 ${undoingBatchId === batch.id ? 'animate-spin' : ''}`} />
                           <span>
                             {undoingBatchId === batch.id ? 'Undoing...' : 'Undo'}
                           </span>
                         </button>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             </motion.div>
           )}
         </AnimatePresence>
 
-        <label className="block p-5 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 transition-colors text-center cursor-pointer space-y-1.5">
+        <label className={`block p-5 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 transition-colors text-center space-y-1.5 ${importing ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}>
           <Upload className="w-6 h-6 mx-auto text-slate-400" />
           <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
             {fileName ? `Selected: ${fileName}` : 'Choose a .csv, .xlsx, or .ods spreadsheet'}
@@ -528,6 +581,7 @@ export function SheetImporterModal({
           </div>
           <input
             type="file"
+            disabled={importing}
             accept=".csv,.xlsx,.xls,.ods"
             onChange={(e) => handleFileChange(e.target.files?.[0])}
             className="hidden"
@@ -650,8 +704,9 @@ export function SheetImporterModal({
         <div className="flex justify-end gap-2 pt-2">
           <button
             type="button"
+            disabled={importing}
             onClick={onClose}
-            className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer"
+            className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer disabled:opacity-50"
           >
             Cancel
           </button>
@@ -663,9 +718,12 @@ export function SheetImporterModal({
               (target === 'matrix' && previewMatrix.rows.length === 0)
             }
             onClick={handleConfirmImport}
-            className="px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold disabled:opacity-50 cursor-pointer"
           >
-            {importing ? 'Importing...' : 'Confirm Import'}
+            {importing && (
+              <span className="w-3 h-3 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+            )}
+            <span>{importing ? 'Importing...' : 'Confirm Import'}</span>
           </button>
         </div>
       </motion.div>
