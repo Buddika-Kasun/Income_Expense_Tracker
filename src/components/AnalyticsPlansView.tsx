@@ -193,6 +193,10 @@ export function AnalyticsPlansView({
     fontSize: '12px',
     color: isDark ? '#f8fafc' : '#0f172a',
   };
+  const tooltipLabelStyle = {
+    color: isDark ? '#cbd5e1' : '#334155',
+    fontWeight: 600,
+  };
 
   const effectiveScope: 'cycle' | 'overall' = scope === 'cycle' && analytics ? 'cycle' : 'overall';
   const active503020 =
@@ -429,6 +433,7 @@ export function AnalyticsPlansView({
                       : formatCurrency(Number(val), preferences)
                   }
                   contentStyle={tooltipStyle}
+                  labelStyle={tooltipLabelStyle}
                 />
                 <Legend wrapperStyle={{ fontSize: '11px' }} />
                 <Bar yAxisId="amount" dataKey="income" name="Income" fill="#10b981" radius={[4, 4, 0, 0]} />
@@ -691,6 +696,7 @@ export function AnalyticsPlansView({
                   <Tooltip
                     formatter={(val: unknown) => `${Number(val)}%`}
                     contentStyle={tooltipStyle}
+                    labelStyle={tooltipLabelStyle}
                   />
                   <Legend wrapperStyle={{ fontSize: '11px' }} />
                   <Bar dataKey="targetPct" name="Standard %" fill="#64748b" radius={[4, 4, 0, 0]} />
@@ -1004,6 +1010,7 @@ export function AnalyticsPlansView({
                 <Tooltip
                   formatter={(val: unknown) => formatCurrency(Number(val), preferences)}
                   contentStyle={tooltipStyle}
+                  labelStyle={tooltipLabelStyle}
                 />
                 <Legend wrapperStyle={{ fontSize: '11px' }} />
                 <Bar dataKey="income" name="Income" fill="#10b981" radius={[4, 4, 0, 0]} />

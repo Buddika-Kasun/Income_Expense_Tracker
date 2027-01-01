@@ -294,6 +294,13 @@ export function DynamicChartCard({
     fontSize: '12px',
     color: isDark ? '#f8fafc' : '#0f172a',
   };
+  const tooltipItemStyle = {
+    color: isDark ? '#f8fafc' : '#0f172a',
+  };
+  const tooltipLabelStyle = {
+    color: isDark ? '#cbd5e1' : '#334155',
+    fontWeight: 600,
+  };
 
   return (
     <motion.div
@@ -525,7 +532,12 @@ export function DynamicChartCard({
                       <Cell key={`cell-${idx}`} fill={entry.color} stroke="none" />
                     ))}
                   </Pie>
-                  <Tooltip formatter={tooltipFormatter} contentStyle={tooltipStyle} />
+                  <Tooltip
+                    formatter={tooltipFormatter}
+                    contentStyle={tooltipStyle}
+                    itemStyle={tooltipItemStyle}
+                    labelStyle={tooltipLabelStyle}
+                  />
                   <Legend wrapperStyle={{ fontSize: '11px' }} />
                 </PieChart>
               </ResponsiveContainer>
@@ -535,7 +547,12 @@ export function DynamicChartCard({
                   <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
                   <XAxis dataKey={labelKey} tick={{ fill: tickColor, fontSize: 11 }} axisLine={false} tickLine={false} />
                   <YAxis tick={{ fill: tickColor, fontSize: 11 }} axisLine={false} tickLine={false} width={58} />
-                  <Tooltip formatter={tooltipFormatter} contentStyle={tooltipStyle} />
+                  <Tooltip
+                    formatter={tooltipFormatter}
+                    contentStyle={tooltipStyle}
+                    itemStyle={series.length <= 1 ? tooltipItemStyle : undefined}
+                    labelStyle={tooltipLabelStyle}
+                  />
                   <Legend wrapperStyle={{ fontSize: '11px' }} />
                   {series.map((s) => (
                     <Line
@@ -565,7 +582,12 @@ export function DynamicChartCard({
                   <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
                   <XAxis dataKey={labelKey} tick={{ fill: tickColor, fontSize: 11 }} axisLine={false} tickLine={false} />
                   <YAxis tick={{ fill: tickColor, fontSize: 11 }} axisLine={false} tickLine={false} width={58} />
-                  <Tooltip formatter={tooltipFormatter} contentStyle={tooltipStyle} />
+                  <Tooltip
+                    formatter={tooltipFormatter}
+                    contentStyle={tooltipStyle}
+                    itemStyle={series.length <= 1 ? tooltipItemStyle : undefined}
+                    labelStyle={tooltipLabelStyle}
+                  />
                   <Legend wrapperStyle={{ fontSize: '11px' }} />
                   {series.map((s) => (
                     <Area
@@ -586,7 +608,12 @@ export function DynamicChartCard({
                   <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" vertical={false} />
                   <XAxis dataKey={labelKey} tick={{ fill: tickColor, fontSize: 11 }} axisLine={false} tickLine={false} />
                   <YAxis tick={{ fill: tickColor, fontSize: 11 }} axisLine={false} tickLine={false} width={58} />
-                  <Tooltip formatter={tooltipFormatter} contentStyle={tooltipStyle} />
+                  <Tooltip
+                    formatter={tooltipFormatter}
+                    contentStyle={tooltipStyle}
+                    itemStyle={series.length <= 1 ? tooltipItemStyle : undefined}
+                    labelStyle={tooltipLabelStyle}
+                  />
                   <Legend wrapperStyle={{ fontSize: '11px' }} />
                   {series.map((s) => (
                     <Bar
