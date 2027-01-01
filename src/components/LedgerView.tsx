@@ -1053,6 +1053,13 @@ export function LedgerView({
     fontSize: "12px",
     color: isDark ? "#f8fafc" : "#0f172a",
   };
+  const tooltipItemStyle = {
+    color: isDark ? "#f8fafc" : "#0f172a",
+  };
+  const tooltipLabelStyle = {
+    color: isDark ? "#cbd5e1" : "#334155",
+    fontWeight: 600,
+  };
 
   const summary = analytics?.summary;
   const typeWise = analytics?.typeWiseBreakdown || [];
@@ -1869,6 +1876,8 @@ export function LedgerView({
                               formatCurrency(Number(v), preferences)
                             }
                             contentStyle={tooltipStyle}
+                            itemStyle={tooltipItemStyle}
+                            labelStyle={tooltipLabelStyle}
                           />
                           <Legend wrapperStyle={{ fontSize: "11px" }} />
                         </PieChart>
@@ -1899,6 +1908,8 @@ export function LedgerView({
                               formatCurrency(Number(v), preferences)
                             }
                             contentStyle={tooltipStyle}
+                            itemStyle={tooltipItemStyle}
+                            labelStyle={tooltipLabelStyle}
                           />
                           <Bar dataKey="amount" radius={[0, 4, 4, 0]}>
                             {typeNonZero.map((entry) => (
@@ -2005,6 +2016,8 @@ export function LedgerView({
                               formatCurrency(Number(v), preferences)
                             }
                             contentStyle={tooltipStyle}
+                            itemStyle={tooltipItemStyle}
+                            labelStyle={tooltipLabelStyle}
                           />
                           <Line
                             type="monotone"
@@ -2036,6 +2049,8 @@ export function LedgerView({
                               formatCurrency(Number(v), preferences)
                             }
                             contentStyle={tooltipStyle}
+                            itemStyle={tooltipItemStyle}
+                            labelStyle={tooltipLabelStyle}
                           />
                           <Area
                             type="monotone"
@@ -2068,6 +2083,8 @@ export function LedgerView({
                               formatCurrency(Number(v), preferences)
                             }
                             contentStyle={tooltipStyle}
+                            itemStyle={tooltipItemStyle}
+                            labelStyle={tooltipLabelStyle}
                           />
                           <Bar
                             dataKey="amount"
@@ -2281,6 +2298,8 @@ export function LedgerView({
                               formatCurrency(Number(v), preferences)
                             }
                             contentStyle={tooltipStyle}
+                            itemStyle={tooltipItemStyle}
+                            labelStyle={tooltipLabelStyle}
                           />
                           <Line
                             type="monotone"
@@ -2312,6 +2331,8 @@ export function LedgerView({
                               formatCurrency(Number(v), preferences)
                             }
                             contentStyle={tooltipStyle}
+                            itemStyle={tooltipItemStyle}
+                            labelStyle={tooltipLabelStyle}
                           />
                           <Area
                             type="monotone"
@@ -2344,6 +2365,8 @@ export function LedgerView({
                               formatCurrency(Number(v), preferences)
                             }
                             contentStyle={tooltipStyle}
+                            itemStyle={tooltipItemStyle}
+                            labelStyle={tooltipLabelStyle}
                           />
                           <Bar
                             dataKey="amount"
